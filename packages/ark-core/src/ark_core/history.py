@@ -4,6 +4,8 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 from ark_core.config import Config
 from ark_core.paths import resolve_for_write
 
@@ -14,6 +16,17 @@ _GIT = ["git", "-c", "user.name=ark", "-c", "user.email=ark@localhost", "--liter
 def _git(vault: Path, *args: str) -> str:
     out = subprocess.run([*_GIT, *args], cwd=vault, check=True, capture_output=True)
     return out.stdout.decode("utf-8")
+
+
+REVERT_PENDING = (
+    "an undo hit a conflict and the vault is still mid-revert: resolve the conflicted files and run "
+    "`git revert --continue`, or run `git revert --abort`, then try again"
+)
+
+
+def revert_in_progress(vault: Path) -> bool:
+    """True while a conflicted `git revert` waits for the user."""
+    return (vault / _git(vault, "rev-parse", "--git-path", "REVERT_HEAD").strip()).exists()
 
 
 def _commit(vault: Path, message: str, rels: list[str]) -> None:
@@ -46,8 +59,11 @@ def commit_paths(
     """Run one write touching `rels` (vault-relative, already guarded) and commit it.
 
     Uncommitted changes in `rels` are first saved as a snapshot commit; other files
-    are not touched. The commit message is `ark(<host>): <tool> <label>`.
+    are not touched. The commit message is `ark(<host>): <tool> <label>`. Refused while a
+    conflicted revert is pending.
     """
+    if revert_in_progress(config.vault):
+        raise ToolError(REVERT_PENDING)
     dirty = _dirty(config.vault, rels)
     if dirty:
         _commit(config.vault, f"ark({host}): snapshot {', '.join(dirty)}", dirty)

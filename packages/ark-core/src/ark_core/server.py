@@ -5,7 +5,7 @@ import sys
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from ark_core import links, vault, writing
+from ark_core import editing, index, links, rollback, vault, writing
 from ark_core.config import Config
 from ark_core.lock import instance_lock
 from ark_core.security import BearerAuthMiddleware, transport_security
@@ -14,8 +14,11 @@ from ark_core.security import BearerAuthMiddleware, transport_security
 def create_server(config: Config) -> MCPServer:
     mcp = MCPServer("ark")
     vault.register(mcp, config)
+    index.register(mcp, config)
     writing.register(mcp, config)
+    editing.register(mcp, config)
     links.register(mcp, config)
+    rollback.register(mcp, config)
     return mcp
 
 
