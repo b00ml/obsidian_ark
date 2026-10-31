@@ -110,3 +110,20 @@ def test_history_diff_shows_each_commits_change(ark_server):
     assert with_diff.index("write 笔记/新想法.md") < with_diff.index("+# 新想法")
     assert with_diff.index("+# 新想法") < with_diff.index("write 收件箱.md")
     assert with_diff.index("write 收件箱.md") < with_diff.index("+- 一")
+
+
+def test_undo_restores_content_with_a_new_commit(ark_server):
+    vault = ark_server.vault
+    original = read(vault, "收件箱.md")
+    ark_server.text("write", path="收件箱.md", content="# 改写\n", mode="overwrite")
+    written = sha_of(vault)
+    before = subjects(vault)
+
+    ark_server.text("undo", commit=written[:8], host="claude-code")
+
+    assert read(vault, "收件箱.md") == original
+    after = subjects(vault)
+    assert after[1:] == before  # nothing rewritten, one commit added on top
+    assert after[0].startswith("ark(claude-code): undo ")
+    assert git(vault, "status", "--porcelain", "--", "收件箱.md") == ""
+    assert sha_of(vault, written) == written  # the undone commit is still reachable
