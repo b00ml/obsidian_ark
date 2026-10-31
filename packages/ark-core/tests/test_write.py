@@ -94,3 +94,60 @@ def test_uncommitted_changes_in_other_files_stay_uncommitted(ark_server):
     assert "M 笔记/方舟计划.md" in status  # helper strips the leading space of the first entry
     assert "?? 新文件.md" in status
     assert other.read_text(encoding="utf-8") == "改过但没提交\n"
+
+
+def vault_files(vault) -> dict:
+    return {p: p.read_bytes() for p in vault.rglob("*") if p.is_file() and ".git" not in p.parts}
+
+
+def assert_refused_without_trace(ark_server, **call):
+    files, log = vault_files(ark_server.vault), subjects(ark_server.vault)
+
+    result = ark_server.call("write", **call)
+
+    assert result.is_error
+    assert vault_files(ark_server.vault) == files
+    assert subjects(ark_server.vault) == log
+    return result
+
+
+def test_write_into_readonly_raw_is_refused_without_trace(ark_server):
+    assert_refused_without_trace(ark_server, path="raw/原文.md", content="篡改", mode="overwrite")
+
+
+def test_creating_a_new_file_in_raw_is_refused_without_trace(ark_server):
+    assert_refused_without_trace(ark_server, path="raw/新素材.md", content="x", mode="create")
+
+
+def test_readonly_refusal_says_why(ark_server):
+    result = assert_refused_without_trace(ark_server, path="raw/原文.md", content="x", mode="append")
+
+    assert "raw/" in result.content[0].text
+
+
+def test_raw_stays_readable(ark_server):
+    assert "不可修改" in ark_server.text("read", path="raw/原文.md")
+
+
+def test_readonly_check_survives_dotdot_detours(ark_server):
+    assert_refused_without_trace(ark_server, path="笔记/../raw/原文.md", content="x", mode="overwrite")
+
+
+def test_write_outside_the_vault_is_refused_without_trace(ark_server):
+    assert_refused_without_trace(ark_server, path="../外面.md", content="x", mode="create")
+    assert not (ark_server.vault.parent / "外面.md").exists()
+
+
+def test_absolute_path_write_is_refused_without_trace(ark_server):
+    inside = str(ark_server.vault / "新.md")
+    assert_refused_without_trace(ark_server, path=inside, content="x", mode="create")
+
+
+def test_refused_write_does_not_snapshot_uncommitted_edits(ark_server):
+    (ark_server.vault / "raw/原文.md").write_text("手动改的素材\n", encoding="utf-8", newline="\n")
+    log = subjects(ark_server.vault)
+
+    result = ark_server.call("write", path="raw/原文.md", content="x", mode="overwrite")
+
+    assert result.is_error
+    assert subjects(ark_server.vault) == log

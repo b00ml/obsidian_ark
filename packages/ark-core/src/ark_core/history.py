@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ark_core.config import Config
-from ark_core.paths import resolve_in_vault
+from ark_core.paths import resolve_for_write
 
 # Used for every git call so commits work even when the vault has no git identity.
 _GIT = ["git", "-c", "user.name=ark", "-c", "user.email=ark@localhost", "--literal-pathspecs"]
@@ -30,12 +30,12 @@ def commit_write(
     apply: Callable[[Path], None],
     check: Callable[[Path], None] | None = None,
 ) -> None:
-    """Run one write: guard the path, check preconditions, apply the change, commit it.
+    """Run one write: guard the path (outside the vault, readonly dirs), check preconditions, apply the change, commit it.
 
     `check` runs after the guard and before anything touches the vault; it raises to
     refuse the write. The commit message is `ark(<host>): <tool> <path>`.
     """
-    target = resolve_in_vault(config.vault, path)
+    target = resolve_for_write(config.vault, path, config.readonly)
     if check:
         check(target)
     rel = target.relative_to(config.vault.resolve()).as_posix()
