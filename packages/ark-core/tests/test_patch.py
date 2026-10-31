@@ -62,3 +62,77 @@ def test_patch_on_a_missing_note_is_refused_without_trace(ark_server):
 
 def test_empty_find_is_refused_without_trace(ark_server):
     assert_refused_without_trace(ark_server, path="收件箱.md", find="", replace="x")
+
+
+STRUCTURED = (
+    "# 计划\n\n## 目标\n\n旧目标。\n\n### 细节\n\n旧细节。\n\n## 风险\n\n旧风险。\n"
+)
+
+
+def structured_note(ark_server, path="笔记/结构.md", text=STRUCTURED):
+    ark_server.text("write", path=path, content=text, mode="create")
+
+
+def test_heading_replaces_only_that_sections_content_and_commits(ark_server):
+    structured_note(ark_server)
+
+    ark_server.text("patch", path="笔记/结构.md", heading="目标", content="新目标。")
+
+    assert read(ark_server.vault, "笔记/结构.md") == (
+        "# 计划\n\n## 目标\n\n新目标。\n\n### 细节\n\n旧细节。\n\n## 风险\n\n旧风险。\n"
+    )
+    assert subjects(ark_server.vault)[0] == "ark(unknown): patch 笔记/结构.md"
+
+
+def test_heading_of_the_last_section_runs_to_the_end_of_the_note(ark_server):
+    structured_note(ark_server)
+
+    ark_server.text("patch", path="笔记/结构.md", heading="风险", content="新风险。\n第二行。\n")
+
+    assert read(ark_server.vault, "笔记/结构.md") == (
+        "# 计划\n\n## 目标\n\n旧目标。\n\n### 细节\n\n旧细节。\n\n## 风险\n\n新风险。\n第二行。\n"
+    )
+
+
+def test_heading_may_be_given_with_its_hashes_to_pick_the_level(ark_server):
+    structured_note(ark_server)
+
+    ark_server.text("patch", path="笔记/结构.md", heading="### 细节", content="新细节。")
+
+    assert "### 细节\n\n新细节。\n\n## 风险" in read(ark_server.vault, "笔记/结构.md")
+
+
+def test_heading_with_the_wrong_level_is_refused_without_trace(ark_server):
+    structured_note(ark_server)
+
+    assert_refused_without_trace(ark_server, path="笔记/结构.md", heading="### 目标", content="x")
+
+
+def test_missing_heading_is_refused_without_trace(ark_server):
+    structured_note(ark_server)
+
+    result = assert_refused_without_trace(ark_server, path="笔记/结构.md", heading="不存在", content="x")
+
+    assert "不存在" in result.content[0].text
+
+
+def test_ambiguous_heading_is_refused_without_trace(ark_server):
+    structured_note(ark_server, text="# 甲\n\n一\n\n# 甲\n\n二\n")
+
+    assert_refused_without_trace(ark_server, path="笔记/结构.md", heading="甲", content="x")
+
+
+def test_a_hash_line_inside_a_code_fence_is_not_a_heading(ark_server):
+    structured_note(ark_server, text="## 脚本\n\n```sh\n# 注释\n```\n\n## 尾\n\n结尾。\n")
+
+    ark_server.text("patch", path="笔记/结构.md", heading="脚本", content="无代码。")
+
+    assert read(ark_server.vault, "笔记/结构.md") == "## 脚本\n\n无代码。\n\n## 尾\n\n结尾。\n"
+
+
+def test_giving_both_forms_or_neither_is_refused_without_trace(ark_server):
+    assert_refused_without_trace(
+        ark_server, path="收件箱.md", find="待整理", replace="x", heading="收件箱", content="y"
+    )
+    assert_refused_without_trace(ark_server, path="收件箱.md")
+    assert_refused_without_trace(ark_server, path="收件箱.md", find="待整理")
