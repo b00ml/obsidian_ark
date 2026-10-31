@@ -7,6 +7,7 @@ from mcp.server.mcpserver import MCPServer
 
 from ark_core import vault
 from ark_core.config import Config
+from ark_core.lock import instance_lock
 from ark_core.security import BearerAuthMiddleware, transport_security
 
 
@@ -23,4 +24,5 @@ def serve(config: Config) -> None:
         transport_security=transport_security(config.allowed_hosts), host=config.host
     )
     app.add_middleware(BearerAuthMiddleware, token=config.token)
-    uvicorn.run(app, host=config.host, port=config.port, log_level="info")
+    with instance_lock(config.vault, config.port):
+        uvicorn.run(app, host=config.host, port=config.port, log_level="info")
