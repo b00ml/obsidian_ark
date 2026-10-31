@@ -101,3 +101,45 @@ Claude Code、Codex、dsh 三个宿主都通过 M0 验收并记录版本，是�
 5. 把结果记在 `.scratch/m0-core-qa/issues/11-codex-and-dsh.md` 的 Comments：宿主版本（`codex --version`、`dsh --version`）、日期、上面四步各自的结果，失败时写现象和日志。
 
 四步都通过后，才在 README 对应章节和 `docs/design.md` §10.2 的表里把该宿主标为已支持，并写上通过验收的版本。
+## 评测：题集与打分脚本
+
+回答质量用一套约 20 题的真实笔记题集评估。题集格式和打分脚本在本仓库的 `evals/`，题集内容含个人笔记信息，不进公开仓库。打分结果是验收指标，记录在任务 Comments 里，不接入 `pytest`，也不设门槛：分数再低，脚本也返回 0。
+
+### 准备题集
+
+题集是 JSONL，每行一题。把它放在被 git 忽略的位置，如 `evals/private/`（已在 `.gitignore`），或知识库目录内。
+
+```
+{"id": "q01", "type": "direct_lookup", "question": "...", "relevant_notes": ["笔记/某篇.md"], "rationale": "依据写在该笔记的哪一节"}
+```
+
+- `type` 四选一：`direct_lookup`（直接查找）、`cross_note`（跨笔记综合，至少标两篇）、`short_query`（一两个字的中文短查询）、`insufficient`（资料不足）。
+- `relevant_notes` 是相关笔记的知识库相对路径，回答必须引用这些笔记。`insufficient` 题必须为 `[]`，其 `rationale` 写明"应当回答没找到"的原因。
+- 每题都要有 `rationale`，说明为什么是这些笔记，或为什么知识库里没有答案。
+- 各类题数量建议：每类至少 3 到 5 题，合计约 20 题。题型参考 v1 golden，但 v1 的结果不是可比的检索基线。
+
+可以照 `evals/example/questions.jsonl` 写。那是一套虚构的示例题集，只用来演示格式和给脚本做测试。
+
+### 取得回答
+
+脚本不调用任何模型，也不连 Ark，只给已经产生的回答打分。让宿主（如装了 `ask` Skill 的 Claude Code）逐题回答，把结果存成 JSONL，每行 `{"id": "q01", "answer": "回答原文"}`。同一次比较里的各个版本必须用同一份题集、同一份知识库。
+
+### 运行
+
+```
+python evals/score.py \
+  --questions evals/private/questions.jsonl \
+  --answers runs/answers-2026-11-01.jsonl \
+  --materials "知识库 <路径>@<提交号>" \
+  --ark-version "<版本或提交号>" \
+  --model "<宿主所用模型>" \
+  --out runs/report-2026-11-01.json
+```
+
+- `--materials`、`--ark-version`、`--model` 写进报告的 `run` 部分，另有时间戳和题集文件的 SHA-256；比较不同版本时，这些条件以及题集哈希必须一致。
+- 每题记录：引用了哪些标注笔记（`cited`）、漏了哪些（`missing`）、是否拒答（`refused`）、是否通过（`passed`）。可回答的题要引用全部标注笔记才算通过；`insufficient` 题回答"没找到"才算通过。拒答用关键词判断（"没找到""未找到"等），报告出来后仍需人工抽查答案内容。
+- 引用只核对笔记路径是否出现在回答里，不判断结论是否被笔记支持。
+- `--out` 的 JSON 里还有按题型汇总的通过数。脚本只用 Python 标准库，不需要 `uv`。
+
+脚本自身的逻辑测试在 `packages/ark-core/tests/test_eval_score.py`，只用合成数据。
+
