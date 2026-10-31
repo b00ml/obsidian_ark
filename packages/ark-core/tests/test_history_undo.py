@@ -44,3 +44,28 @@ def test_history_lists_only_ark_commits_newest_first(ark_server):
     assert "ark(unknown): write 笔记/新想法.md" in listing[0]
     assert "ark(claude-code): write 收件箱.md" in listing[1]
     assert listing[0].startswith(sha_of(ark_server.vault)[:8])
+
+
+def test_history_filters_by_path(ark_server):
+    ark_server.text("write", path="收件箱.md", content="- 一\n", mode="append")
+    ark_server.text("write", path="笔记/新想法.md", content="# 新想法\n", mode="create")
+    ark_server.text("write", path="收件箱.md", content="- 二\n", mode="append")
+
+    listing = ark_server.text("history", path="收件箱.md").splitlines()
+
+    assert len(listing) == 2
+    assert all("收件箱.md" in line for line in listing)
+
+
+def test_history_path_may_be_a_directory(ark_server):
+    ark_server.text("write", path="收件箱.md", content="- 一\n", mode="append")
+    ark_server.text("write", path="笔记/新想法.md", content="# 新想法\n", mode="create")
+
+    listing = ark_server.text("history", path="笔记").splitlines()
+
+    assert len(listing) == 1
+    assert "笔记/新想法.md" in listing[0]
+
+
+def test_history_path_outside_the_vault_is_refused(ark_server):
+    assert ark_server.call("history", path="../外面.md").is_error
