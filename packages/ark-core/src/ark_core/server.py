@@ -1,20 +1,32 @@
 """The MCP server app. Tools are registered by `create_server`."""
 
+import sys
+
+import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from ark_core import editing, vault, writing
+from ark_core import editing, index, rollback, vault, writing
 from ark_core.config import Config
 from ark_core.lock import instance_lock
+from ark_core.security import BearerAuthMiddleware, transport_security
 
 
 def create_server(config: Config) -> MCPServer:
     mcp = MCPServer("ark")
     vault.register(mcp, config)
+    index.register(mcp, config)
     writing.register(mcp, config)
     editing.register(mcp, config)
+    rollback.register(mcp, config)
     return mcp
 
 
 def serve(config: Config) -> None:
+    if config.token is None:
+        sys.exit(f"no ARK_TOKEN in {config.vault / '.env'}: run `ark init` first")
+    app = create_server(config).streamable_http_app(
+        transport_security=transport_security(config.allowed_hosts), host=config.host
+    )
+    app.add_middleware(BearerAuthMiddleware, token=config.token)
     with instance_lock(config.vault, config.port):
-        create_server(config).run("streamable-http", host=config.host, port=config.port)
+        uvicorn.run(app, host=config.host, port=config.port, log_level="info")
