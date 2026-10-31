@@ -2,7 +2,7 @@
 
 from mcp.server.mcpserver import MCPServer
 
-from ark_core import vault, writing
+from ark_core import rollback, vault, writing
 from ark_core.config import Config
 from ark_core.lock import instance_lock
 
@@ -11,6 +11,7 @@ def create_server(config: Config) -> MCPServer:
     mcp = MCPServer("ark")
     vault.register(mcp, config)
     writing.register(mcp, config)
+    rollback.register(mcp, config)
     return mcp
 
 
