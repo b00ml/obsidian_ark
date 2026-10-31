@@ -1,0 +1,4 @@
+{"id": "q01", "type": "direct_lookup", "question": "浅烘咖啡豆的建议水温是多少？", "relevant_notes": ["示例/咖啡冲煮.md"], "rationale": "水温写在《咖啡冲煮》的「参数」一节。"}
+{"id": "q02", "type": "cross_note", "question": "结合冲煮参数和豆子库存，下周该先用哪一袋豆子？", "relevant_notes": ["示例/咖啡冲煮.md", "示例/豆子库存.md"], "rationale": "最佳赏味期在《咖啡冲煮》，各袋豆子的烘焙日期在《豆子库存》，要两篇合起来才能判断。"}
+{"id": "q03", "type": "short_query", "question": "养豆", "relevant_notes": ["示例/豆子库存.md"], "rationale": "两个字的查询，只在《豆子库存》里出现。"}
+{"id": "q04", "type": "insufficient", "question": "我上次在哪家咖啡馆买的杯子？", "relevant_notes": [], "rationale": "知识库里没有任何关于购买杯子的记录，应当回答没找到。"}
