@@ -105,7 +105,7 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 - **实例锁**：`ark serve` 启动时对 `<vault>/.ark/core.lock` 加文件锁，并写入 pid 和端口。锁已被占用就拒绝启动，报告占用它的进程。进程退出后锁由操作系统释放，不会残留。
 - 锁只防同一台机器上的重复启动。`.ark/` 不参与同步，所以另一台设备上误启动的 Core 挡不住，靠上面的单主机约定和安装文档说明。
-- **常驻方式**：交给操作系统的开机自启（Windows 任务计划程序、macOS launchd、Linux systemd 用户服务），文档给出示例。`ark serve` 只是前台进程，不自带守护、重启或进程管理。
+- **常驻方式**：交给操作系统的开机自启（Windows 任务计划程序、macOS launchd、Linux systemd 用户服务），配置示例见 [autostart.md](autostart.md)。`ark serve` 只是前台进程，不自带守护、重启或进程管理。
 
 ## 4. 四子系统接口
 
