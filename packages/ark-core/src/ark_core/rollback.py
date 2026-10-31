@@ -11,12 +11,19 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ark_core.config import Config
-from ark_core.history import _GIT, REVERT_PENDING, _git, revert_in_progress
+from ark_core.history import _GIT, REVERT_PENDING, SNAPSHOT_RE, WRITE_LOCK, _git, revert_in_progress
 from ark_core.paths import PathGuardError, resolve_in_vault
 
 # A commit is Ark's when its subject starts with this (see `commit_write`).
 ARK_PREFIX = "ark("
 SHA_WIDTH = 8
+
+
+def _is_ark(subject: str) -> bool:
+    """An Ark operation: not the snapshot that saves the user's own edits."""
+    return subject.startswith(ARK_PREFIX) and not SNAPSHOT_RE.match(subject)
+
+
 _REV = re.compile(r"[0-9a-fA-F]{4,40}")
 
 
@@ -32,7 +39,7 @@ def _ark_commit(vault: Path, rev: str) -> tuple[str, str]:
     if out.returncode != 0:
         raise ToolError(f"no such commit: {rev}")
     sha, subject = out.stdout.decode("utf-8").splitlines()[:2]
-    if not subject.startswith(ARK_PREFIX):
+    if not _is_ark(subject):
         raise ToolError(f"not an Ark commit, refusing to undo: {sha[:SHA_WIDTH]} {subject}")
     return sha, subject
 
@@ -45,7 +52,7 @@ def _ark_range(vault: Path, first: str, last: str) -> list[tuple[str, str]]:
         raise ToolError(f"`from` must be an ancestor of `to`: {first} {last}")
     revs = _git(vault, "log", "--format=%H%x09%s", f"{first_sha}^..{last_sha}").splitlines()
     pairs = [tuple(line.split("	", 1)) for line in revs]
-    return [(sha, subject) for sha, subject in pairs if subject.startswith(ARK_PREFIX)]
+    return [(sha, subject) for sha, subject in pairs if _is_ark(subject)]
 
 
 class _Conflict(Exception):
@@ -77,8 +84,8 @@ def _undo_one(vault: Path, host: str, sha: str, subject: str) -> str:
             raise ToolError(f"git revert failed: {reverted.stderr.decode('utf-8', 'replace').strip()}")
         # Leave the revert in progress: the conflicted files hold both sides for the user to settle.
         raise _Conflict(unmerged)
-    staged = _nul_list(_git(vault, "diff", "--cached", "--name-only", "-z"))
-    _git(vault, "commit", "-q", "-m", f"ark({host}): undo {sha[:SHA_WIDTH]} ({subject})", "--only", "--", *staged)
+    # Commit only what the reverted commit touched: files the user staged on their own stay staged.
+    _git(vault, "commit", "-q", "-m", f"ark({host}): undo {sha[:SHA_WIDTH]} ({subject})", "--only", "--", *touched)
     return _git(vault, "rev-parse", "HEAD").strip()[:SHA_WIDTH]
 
 
@@ -103,7 +110,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         rows = []
         for line in log.splitlines():
             sha, date, subject = line.split("\t", 2)
-            if not subject.startswith(ARK_PREFIX):
+            if not _is_ark(subject):
                 continue
             row = f"{sha[:SHA_WIDTH]}\t{date}\t{subject}"
             if diff:
@@ -132,6 +139,10 @@ def register(mcp: MCPServer, config: Config) -> None:
             chosen = _ark_range(config.vault, from_, to)
         else:
             raise ToolError("pass either `commit`, or `from` and `to`")
+        with WRITE_LOCK:
+            return _undo_all(config, host, chosen)
+
+    def _undo_all(config: Config, host: str, chosen: list[tuple[str, str]]) -> str:
         if revert_in_progress(config.vault):
             raise ToolError(REVERT_PENDING)
         done: list[str] = []

@@ -1,6 +1,8 @@
 """Git history for vault writes. Every write tool goes through `commit_write`."""
 
+import re
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,6 +19,14 @@ def _git(vault: Path, *args: str) -> str:
     out = subprocess.run([*_GIT, *args], cwd=vault, check=True, capture_output=True)
     return out.stdout.decode("utf-8")
 
+
+# The SDK runs sync tools on worker threads; one write (or undo) at a time keeps the index,
+# the working tree and the commit it makes from interleaving.
+WRITE_LOCK = threading.RLock()
+
+# Subject of the commit that saves the user's own uncommitted edits before an Ark write.
+# It is the user's work, so `history` and `undo` do not count it as an Ark operation.
+SNAPSHOT_RE = re.compile(r"ark\([^)]*\): snapshot ")
 
 REVERT_PENDING = (
     "an undo hit a conflict and the vault is still mid-revert: resolve the conflicted files and run "
@@ -48,6 +58,17 @@ def _dirty(vault: Path, rels: list[str]) -> list[str]:
     return dirty
 
 
+def _restore(vault: Path, rels: list[str]) -> None:
+    """Put `rels` back to their last commit: unstage, undo edits, drop files the write created."""
+    subprocess.run([*_GIT, "reset", "-q", "--", *rels], cwd=vault, capture_output=True)
+    for rel in rels:
+        in_head = subprocess.run([*_GIT, "cat-file", "-e", f"HEAD:{rel}"], cwd=vault, capture_output=True)
+        if in_head.returncode == 0:
+            _git(vault, "checkout", "HEAD", "--", rel)
+        else:
+            (vault / rel).unlink(missing_ok=True)
+
+
 def commit_paths(
     config: Config,
     host: str,
@@ -60,15 +81,26 @@ def commit_paths(
 
     Uncommitted changes in `rels` are first saved as a snapshot commit; other files
     are not touched. The commit message is `ark(<host>): <tool> <label>`. Refused while a
-    conflicted revert is pending.
+    conflicted revert is pending. If the write or its commit fails, `rels` go back to the
+    last commit, so a refused call leaves no half-done state.
     """
-    if revert_in_progress(config.vault):
-        raise ToolError(REVERT_PENDING)
-    dirty = _dirty(config.vault, rels)
-    if dirty:
-        _commit(config.vault, f"ark({host}): snapshot {', '.join(dirty)}", dirty)
-    apply()
-    _commit(config.vault, f"ark({host}): {tool} {label}", rels)
+    with WRITE_LOCK:
+        if revert_in_progress(config.vault):
+            raise ToolError(REVERT_PENDING)
+        dirty = _dirty(config.vault, rels)
+        if dirty:
+            try:
+                _commit(config.vault, f"ark({host}): snapshot {', '.join(dirty)}", dirty)
+            except BaseException:
+                # Only unstage: the user's edits stay in the working tree.
+                subprocess.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
+                raise
+        try:
+            apply()
+            _commit(config.vault, f"ark({host}): {tool} {label}", rels)
+        except BaseException:
+            _restore(config.vault, rels)
+            raise
 
 
 def commit_write(

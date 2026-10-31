@@ -242,10 +242,13 @@ def register(mcp: MCPServer, config: Config) -> None:
             rewritten[note] = updated
 
         def apply() -> None:
-            for note, text in rewritten.items():
-                (root / note).write_bytes(text.encode("utf-8", errors="surrogateescape"))
+            # Move first: if it cannot happen, no backlink has been rewritten yet.
             dst_path.parent.mkdir(parents=True, exist_ok=True)
             src_path.replace(dst_path)
+            for note, text in rewritten.items():
+                # The moved note's own links are rewritten too, and it now lives at dst.
+                where = dst_path if note == src_rel else root / note
+                where.write_bytes(text.encode("utf-8", errors="surrogateescape"))
 
         commit_paths(config, host, "move", f"{src_rel} -> {dst_rel}", sorted({src_rel, dst_rel, *rewritten}), apply)
         summary = f"moved {src_rel} -> {dst_rel}; updated links in {len(rewritten)} notes"

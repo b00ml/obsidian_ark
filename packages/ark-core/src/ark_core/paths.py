@@ -31,7 +31,10 @@ def resolve_for_write(vault: Path, path: str, readonly: Iterable[str]) -> Path:
     if target.suffix.lower() != ".md":
         raise PathGuardError(f"only Markdown notes (.md) can be written: {path}")
     root = vault.resolve()
+    # Compare case-insensitively: on macOS and Windows `RAW/` is the same directory as `raw/`.
+    target_parts = [part.casefold() for part in target.parts]
     for directory in readonly:
-        if target.is_relative_to((root / directory).resolve()):
+        protected = [part.casefold() for part in (root / directory).resolve().parts]
+        if target_parts[: len(protected)] == protected:
             raise PathGuardError(f"read-only directory, writes are not allowed: {directory}")
     return target

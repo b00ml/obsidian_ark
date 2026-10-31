@@ -172,7 +172,6 @@ def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
 
 def register(mcp: MCPServer, config: Config) -> None:
     index = Index(config.vault)
-    index.sync()
 
     @mcp.tool()
     def search(

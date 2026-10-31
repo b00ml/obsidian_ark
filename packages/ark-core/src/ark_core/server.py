@@ -30,4 +30,6 @@ def serve(config: Config) -> None:
     )
     app.add_middleware(BearerAuthMiddleware, token=config.token)
     with instance_lock(config.vault, config.port):
+        # Build the index only once this process owns the vault: a refused second Core must not touch `.ark/`.
+        index.Index(config.vault).sync()
         uvicorn.run(app, host=config.host, port=config.port, log_level="info")
