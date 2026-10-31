@@ -19,6 +19,16 @@ def add_notes(vault, notes: dict[str, str]) -> None:
         )
 
 
+def git(vault, *args: str) -> str:
+    out = subprocess.run(["git", *args], cwd=vault, check=True, capture_output=True)
+    return out.stdout.decode("utf-8").strip()
+
+
+def git_log(vault) -> list[str]:
+    """Commit subjects, newest first."""
+    return git(vault, "log", "--format=%s").splitlines()
+
+
 def links(ark_server, path: str) -> dict:
     return json.loads(ark_server.text("links", path=path))
 
@@ -94,3 +104,25 @@ def test_code_external_and_unresolved_links_are_not_links(ark_server):
 def test_links_rejects_missing_and_out_of_vault_notes(ark_server):
     for path in ("不存在.md", "../x.md"):
         assert ark_server.call("links", path=path).is_error
+
+
+def read(vault, rel: str) -> str:
+    return (vault / rel).read_bytes().decode("utf-8")
+
+
+def test_move_renames_the_note_and_updates_inbound_wikilinks_in_one_commit(ark_server):
+    vault = ark_server.vault
+    add_notes(vault, {"收件箱.md": "先看 [[方舟计划]]。\n", "笔记/索引.md": "见 [[方舟计划#风险|计划]]\n"})
+    before = git_log(vault)
+
+    ark_server.text("move", src="笔记/方舟计划.md", dst="笔记/项目/方舟路线.md")
+
+    assert not (vault / "笔记/方舟计划.md").exists()
+    assert (vault / "笔记/项目/方舟路线.md").exists()
+    assert read(vault, "收件箱.md") == "先看 [[方舟路线]]。\n"
+    assert read(vault, "笔记/索引.md") == "见 [[方舟路线#风险|计划]]\n"
+    after = git_log(vault)
+    assert after[1:] == before
+    assert after[0] == "ark(unknown): move 笔记/方舟计划.md -> 笔记/项目/方舟路线.md"
+    changed = git(vault, "-c", "core.quotepath=false", "show", "--no-renames", "--name-only", "--format=", "HEAD").splitlines()
+    assert sorted(changed) == sorted(["笔记/方舟计划.md", "笔记/项目/方舟路线.md", "收件箱.md", "笔记/索引.md"])

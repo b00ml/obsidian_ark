@@ -16,10 +16,43 @@ def _git(vault: Path, *args: str) -> str:
     return out.stdout.decode("utf-8")
 
 
-def _commit(vault: Path, message: str, rel: str) -> None:
-    """Commit only `rel`; other files' staged or unstaged changes are left alone."""
-    _git(vault, "add", "--", rel)
-    _git(vault, "commit", "-q", "-m", message, "--only", "--", rel)
+def _commit(vault: Path, message: str, rels: list[str]) -> None:
+    """Commit only `rels`; other files' staged or unstaged changes are left alone."""
+    _git(vault, "add", "--", *rels)
+    _git(vault, "commit", "-q", "-m", message, "--only", "--", *rels)
+
+
+def _dirty(vault: Path, rels: list[str]) -> list[str]:
+    """The subset of `rels` (plus the origin of a staged rename) with uncommitted changes."""
+    entries = _git(vault, "status", "--porcelain", "-z", "--untracked-files=all", "--", *rels).split("\0")
+    dirty, i = [], 0
+    while i < len(entries) and entries[i]:
+        dirty.append(entries[i][3:])
+        if entries[i][0] in "RC":  # the next entry is the rename origin
+            i += 1
+            dirty.append(entries[i])
+        i += 1
+    return dirty
+
+
+def commit_paths(
+    config: Config,
+    host: str,
+    tool: str,
+    label: str,
+    rels: list[str],
+    apply: Callable[[], None],
+) -> None:
+    """Run one write touching `rels` (vault-relative, already guarded) and commit it.
+
+    Uncommitted changes in `rels` are first saved as a snapshot commit; other files
+    are not touched. The commit message is `ark(<host>): <tool> <label>`.
+    """
+    dirty = _dirty(config.vault, rels)
+    if dirty:
+        _commit(config.vault, f"ark({host}): snapshot {', '.join(dirty)}", dirty)
+    apply()
+    _commit(config.vault, f"ark({host}): {tool} {label}", rels)
 
 
 def commit_write(
@@ -39,7 +72,4 @@ def commit_write(
     if check:
         check(target)
     rel = target.relative_to(config.vault.resolve()).as_posix()
-    if _git(config.vault, "status", "--porcelain", "--untracked-files=all", "--", rel).strip():
-        _commit(config.vault, f"ark({host}): snapshot {rel}", rel)
-    apply(target)
-    _commit(config.vault, f"ark({host}): {tool} {rel}", rel)
+    commit_paths(config, host, tool, rel, [rel], lambda: apply(target))

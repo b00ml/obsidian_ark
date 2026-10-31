@@ -1,4 +1,5 @@
-"""The `links` tool: outgoing links and backlinks of a note.
+"""The `links` and `move` tools: outgoing links and backlinks of a note, and moving a
+note while keeping every link to it working.
 
 Link forms understood: `[[wikilink]]` and `[text](markdown/link.md)`. Links inside
 code fences and inline code are not links.
@@ -15,7 +16,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ark_core.config import Config
-from ark_core.paths import PathGuardError, resolve_in_vault
+from ark_core.history import commit_paths
+from ark_core.paths import PathGuardError, resolve_for_write, resolve_in_vault
 
 _TOKEN = re.compile(
     r"""
@@ -117,6 +119,51 @@ def outgoing(index: Index, source: str, text: str) -> set[str]:
     return {t for t in targets if t}
 
 
+def _wikilink_target(index: Index, source: str, old_target: str, src: str, dst: str) -> str:
+    """The text for `[[old_target]]` after `src` became `dst`, written in the same style.
+
+    A basename stays a basename, a partial path keeps as many folders as it had, a
+    full path stays a full path, `.md` is kept or left out as before. When that short
+    form no longer resolves to `dst` from `source`, more folders are added.
+    """
+    target = old_target.strip()
+    has_md = target.endswith(".md")
+    bare = target.removesuffix(".md").strip("/")
+    parts = dst.removesuffix(".md").split("/")
+    full = bare == src.removesuffix(".md")
+    first = len(parts) if full else min(bare.count("/") + 1, len(parts))
+    for count in range(first, len(parts) + 1):
+        candidate = "/".join(parts[-count:]) + (".md" if has_md else "")
+        if index.resolve_wikilink(source, candidate) == dst:
+            return candidate
+    return "/".join(parts) + (".md" if has_md else "")
+
+
+def rewrite_links(old: Index, new: Index, source: str, text: str, src: str, dst: str) -> str:
+    """`text` of note `source` with its links to `src` (or, when `source` is `src`, all
+    links its move would break) re-pointed at `dst`. Links that still resolve to the
+    same note after the move are not touched."""
+    moved = lambda note: dst if note == src else note  # noqa: E731
+    new_source = moved(source)
+    pieces, last = [], 0
+    for m in _TOKEN.finditer(text):
+        target = _resolve(old, source, m)
+        if target is None or (target != src and source != src):
+            continue
+        if _resolve(new, new_source, m) == moved(target):
+            continue
+        if m["wiki"]:
+            span, old_text = m.span("wtarget"), m["wtarget"]
+            replacement = _wikilink_target(new, new_source, old_text, src, dst)
+            lead, trail = old_text[: len(old_text) - len(old_text.lstrip())], old_text[len(old_text.rstrip()) :]
+            replacement = lead + replacement + trail
+        else:
+            continue
+        pieces += [text[last : span[0]], replacement]
+        last = span[1]
+    return "".join(pieces) + text[last:]
+
+
 def register(mcp: MCPServer, config: Config) -> None:
     @mcp.tool()
     def links(path: str) -> str:
@@ -133,3 +180,40 @@ def register(mcp: MCPServer, config: Config) -> None:
         result_out = sorted(outgoing(index, rel, read_text(config.vault, rel)))
         backlinks = sorted(n for n in notes if rel in outgoing(index, n, read_text(config.vault, n)))
         return json.dumps({"outgoing": result_out, "backlinks": backlinks}, ensure_ascii=False)
+
+
+    @mcp.tool()
+    def move(src: str, dst: str, host: str = "unknown") -> str:
+        """Move or rename a note and re-point every link to it. One git commit, so one undo restores everything."""
+        try:
+            src_path = resolve_for_write(config.vault, src, config.readonly)
+            dst_path = resolve_for_write(config.vault, dst, config.readonly)
+        except PathGuardError as e:
+            raise ToolError(str(e)) from e
+        root = config.vault.resolve()
+        src_rel, dst_rel = src_path.relative_to(root).as_posix(), dst_path.relative_to(root).as_posix()
+        if not src_rel.endswith(".md") or not dst_rel.endswith(".md"):
+            raise ToolError("move only handles .md notes")
+        if not src_path.is_file():
+            raise ToolError(f"note not found: {src}")
+        if dst_path.exists():
+            raise ToolError(f"destination already exists: {dst}")
+
+        notes = list_notes(config.vault)
+        old = Index(notes)
+        new = Index(sorted((set(notes) - {src_rel}) | {dst_rel}))
+        rewritten: dict[str, str] = {}
+        for note in notes:
+            text = read_text(config.vault, note)
+            updated = rewrite_links(old, new, note, text, src_rel, dst_rel)
+            if updated != text:
+                rewritten[note] = updated
+
+        def apply() -> None:
+            for note, text in rewritten.items():
+                (root / note).write_bytes(text.encode("utf-8", errors="surrogateescape"))
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            src_path.replace(dst_path)
+
+        commit_paths(config, host, "move", f"{src_rel} -> {dst_rel}", sorted({src_rel, dst_rel, *rewritten}), apply)
+        return f"moved {src_rel} -> {dst_rel}; updated links in {len(rewritten)} notes"
