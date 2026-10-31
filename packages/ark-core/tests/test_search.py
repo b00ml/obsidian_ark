@@ -2,7 +2,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import ArkServer, _free_port, _wait_until_listening, make_vault
+from conftest import ArkServer, _free_port, _read_token, _wait_until_listening, make_vault
 
 
 def hits(ark_server, **arguments) -> list[dict]:
@@ -71,10 +71,11 @@ class RestartableServer:
             f'vault = "{self.vault.as_posix()}"\n\n[core]\nlisten = "127.0.0.1:{port}"\n',
             encoding="utf-8",
         )
+        subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=self.vault, check=True, capture_output=True)
         self.port = port
         self.log = tmp_path / "ark-serve.log"
         self.proc = None
-        self.api = ArkServer(self.vault, port, token=None)
+        self.api = ArkServer(self.vault, port, _read_token(self.vault), self.log)
 
     def start(self):
         logfile = self.log.open("ab")
