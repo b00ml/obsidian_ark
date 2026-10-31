@@ -69,3 +69,44 @@ def test_history_path_may_be_a_directory(ark_server):
 
 def test_history_path_outside_the_vault_is_refused(ark_server):
     assert ark_server.call("history", path="../外面.md").is_error
+
+
+def test_history_limit_keeps_the_newest_commits(ark_server):
+    for n in range(3):
+        ark_server.text("write", path="收件箱.md", content=f"- {n}\n", mode="append")
+
+    listing = ark_server.text("history", limit=2).splitlines()
+
+    assert len(listing) == 2
+    assert listing[0].startswith(sha_of(ark_server.vault)[:8])
+
+
+def test_history_defaults_to_twenty_commits(ark_server):
+    for n in range(21):
+        ark_server.text("write", path="收件箱.md", content=f"- {n}\n", mode="append")
+
+    assert len(ark_server.text("history").splitlines()) == 20
+
+
+def test_history_limit_counts_ark_commits_not_manual_ones(ark_server):
+    ark_server.text("write", path="收件箱.md", content="- 一\n", mode="append")
+    manual_commit(ark_server.vault, "笔记/读书/三体.md", "# 三体\n\n手动一。\n")
+    manual_commit(ark_server.vault, "笔记/读书/三体.md", "# 三体\n\n手动二。\n")
+
+    assert len(ark_server.text("history", limit=1).splitlines()) == 1
+
+
+def test_history_diff_shows_each_commits_change(ark_server):
+    ark_server.text("write", path="收件箱.md", content="- 一\n", mode="append")
+    ark_server.text("write", path="笔记/新想法.md", content="# 新想法\n", mode="create")
+
+    plain = ark_server.text("history")
+    with_diff = ark_server.text("history", diff=True)
+
+    assert "+- 一" not in plain
+    assert "+- 一" in with_diff
+    assert "+# 新想法" in with_diff
+    # the newest commit comes first, each followed by its own patch
+    assert with_diff.index("write 笔记/新想法.md") < with_diff.index("+# 新想法")
+    assert with_diff.index("+# 新想法") < with_diff.index("write 收件箱.md")
+    assert with_diff.index("write 收件箱.md") < with_diff.index("+- 一")
