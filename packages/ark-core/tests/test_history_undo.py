@@ -127,3 +127,34 @@ def test_undo_restores_content_with_a_new_commit(ark_server):
     assert after[0].startswith("ark(claude-code): undo ")
     assert git(vault, "status", "--porcelain", "--", "收件箱.md") == ""
     assert sha_of(vault, written) == written  # the undone commit is still reachable
+
+
+def test_undoing_an_undo_restores_the_written_content(ark_server):
+    vault = ark_server.vault
+    ark_server.text("write", path="收件箱.md", content="# 改写\n", mode="overwrite")
+    ark_server.text("undo", commit=sha_of(vault))
+
+    ark_server.text("undo", commit=sha_of(vault))
+
+    assert read(vault, "收件箱.md") == "# 改写\n"
+
+
+def test_undo_refuses_commits_that_ark_did_not_make(ark_server):
+    vault = ark_server.vault
+    manual_commit(vault, "收件箱.md", "手动改\n")
+    before = subjects(vault)
+
+    result = ark_server.call("undo", commit=sha_of(vault))
+
+    assert result.is_error
+    assert subjects(vault) == before
+    assert read(vault, "收件箱.md") == "手动改\n"
+
+
+def test_undo_rejects_unknown_and_malformed_commit_ids(ark_server):
+    before = subjects(ark_server.vault)
+
+    assert ark_server.call("undo", commit="deadbeef").is_error
+    assert ark_server.call("undo", commit="--abort").is_error
+    assert ark_server.call("undo", commit="HEAD").is_error
+    assert subjects(ark_server.vault) == before
