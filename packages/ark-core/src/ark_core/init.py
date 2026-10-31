@@ -1,5 +1,6 @@
 """`ark init`: prepare a vault for first use. Safe to run again; never overwrites anything."""
 
+import os
 import secrets
 import subprocess
 from pathlib import Path
@@ -35,6 +36,10 @@ def _ensure_token(env_file: Path) -> None:
     if existing and not existing.endswith("\n"):
         existing += "\n"
     env_file.write_text(f"{existing}{TOKEN_KEY}={secrets.token_urlsafe(32)}\n", encoding="utf-8", newline="\n")
+    try:
+        os.chmod(env_file, 0o600)  # the token is a credential; best effort, Windows ignores most mode bits
+    except OSError:
+        pass
 
 
 def _ensure_ignored(gitignore: Path, entries: list[str]) -> None:

@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from ark_core.config import load_config
+from ark_core.config import ConfigError, load_config
 from ark_core.init import init_vault
 from ark_core.lock import InstanceLockedError
 from ark_core.server import serve
@@ -22,5 +22,5 @@ def main(argv: list[str] | None = None) -> None:
         return
     try:
         serve(load_config(args.config))
-    except InstanceLockedError as e:
+    except (ConfigError, InstanceLockedError) as e:
         sys.exit(f"ark: {e}")

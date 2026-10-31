@@ -50,7 +50,10 @@ def _ark_range(vault: Path, first: str, last: str) -> list[tuple[str, str]]:
     last_sha, _ = _ark_commit(vault, last)
     if subprocess.run([*_GIT, "merge-base", "--is-ancestor", first_sha, last_sha], cwd=vault).returncode != 0:
         raise ToolError(f"`from` must be an ancestor of `to`: {first} {last}")
-    revs = _git(vault, "log", "--format=%H%x09%s", f"{first_sha}^..{last_sha}").splitlines()
+    has_parent = subprocess.run([*_GIT, "rev-parse", "--verify", "-q", f"{first_sha}^"], cwd=vault, capture_output=True)
+    # A root commit has no `^`: walk everything up to `last`.
+    span = f"{first_sha}^..{last_sha}" if has_parent.returncode == 0 else last_sha
+    revs = _git(vault, "log", "--format=%H%x09%s", span).splitlines()
     pairs = [tuple(line.split("	", 1)) for line in revs]
     return [(sha, subject) for sha, subject in pairs if _is_ark(subject)]
 
@@ -97,6 +100,10 @@ def register(mcp: MCPServer, config: Config) -> None:
         `path` limits them to a note or directory, `limit` caps how many are listed,
         `diff` adds each commit's change.
         """
+        if limit < 1:
+            raise ToolError(f"limit must be at least 1, got {limit}")
+        if subprocess.run([*_GIT, "rev-parse", "--verify", "-q", "HEAD"], cwd=config.vault, capture_output=True).returncode:
+            return ""  # no commit yet, so nothing Ark could have made
         pathspec: list[str] = []
         if path is not None:
             try:

@@ -82,11 +82,12 @@ _BARE = re.compile(r"^\w[\w .\-/]*$")
 _RESERVED = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
 _KEY = re.compile(r"""^[^\s#:'"\[\]{}&*!|>%@`,-][^:\r\n]*$""")
 _KEY_LINE = re.compile(r"^([^\s#:][^:]*?):(?:\s|$)")
+_DATE_LIKE = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}")  # a bare date would be read back as a date, not a string
 
 
 def _yaml_value(value: object) -> str:
     """Render a value on one line: plain when unambiguous, else JSON (which is valid YAML)."""
-    if isinstance(value, str) and _BARE.match(value) and not value.endswith(" "):
+    if isinstance(value, str) and _BARE.match(value) and not value.endswith(" ") and not _DATE_LIKE.match(value):
         try:
             float(value)
         except ValueError:
@@ -100,6 +101,8 @@ def set_frontmatter(text: str, props: dict[str, object], path: str) -> str:
     for key in props:
         if not _KEY.match(key) or key != key.rstrip():
             raise ToolError(f"not a usable property name: {key!r}")
+    if text.startswith("﻿"):
+        return "﻿" + set_frontmatter(text[1:], props, path)
     lines = text.splitlines(keepends=True)
     eol = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
     if not lines or lines[0].rstrip("\r\n") != "---":
@@ -155,12 +158,16 @@ def register(mcp: MCPServer, config: Config) -> None:
                 return replace_section(text, heading, content, path)
             if not find:
                 raise ToolError("find must not be empty")
-            count = text.count(find)
+            old, new = find, replace
+            if "\r\n" in text and "\r\n" not in old:
+                # Callers send "\n"; match and write the note's own line endings.
+                old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+            count = text.count(old)
             if count == 0:
                 raise ToolError(f"find text not found in {path}")
             if count > 1:
                 raise ToolError(f"find text matches {count} times in {path}; make it unique")
-            return text.replace(find, replace)
+            return text.replace(old, new)
 
         _edit(config, host, "patch", path, transform)
         return f"patched {path}"

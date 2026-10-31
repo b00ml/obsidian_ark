@@ -93,6 +93,8 @@ class Index:
             for name in filenames:
                 if name.endswith(".md"):
                     full = Path(dirpath) / name
+                    if full.is_symlink() and not full.resolve().is_relative_to(self.vault.resolve()):
+                        continue  # a link to a file outside the vault is not part of it
                     try:
                         mtime = full.stat().st_mtime_ns
                     except OSError:

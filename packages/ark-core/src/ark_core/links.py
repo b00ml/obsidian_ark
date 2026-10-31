@@ -24,7 +24,7 @@ _TOKEN = re.compile(
     (?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,}).*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)  # fenced block
         |`+[^`]+?`+)                                                                      # inline code
     |(?P<wiki>!?\[\[(?P<wtarget>[^\]|#\\\n]*)(?P<wfrag>\#[^\]|\\\n]*)?(?P<walias>\\?\|[^\]\n]*)?\]\])
-    |(?P<md>!?\[[^\]\n]*\]\((?P<murl><[^>\n]*>|[^)\s]*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\))
+    |(?P<md>!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]\((?P<murl><[^>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\))
     """,
     re.VERBOSE | re.MULTILINE | re.DOTALL,
 )
@@ -37,7 +37,11 @@ def list_notes(vault: Path) -> list[str]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         rel_dir = Path(dirpath).relative_to(root)
-        notes += [(rel_dir / f).as_posix() for f in filenames if f.endswith(".md")]
+        notes += [
+            (rel_dir / f).as_posix()
+            for f in filenames
+            if f.endswith(".md") and (Path(dirpath) / f).resolve().is_relative_to(root)
+        ]
     return sorted(notes)
 
 

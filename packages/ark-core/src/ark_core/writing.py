@@ -24,6 +24,13 @@ def register(mcp: MCPServer, config: Config) -> None:
         def check(target: Path) -> None:
             if mode == "create" and target.exists():
                 raise ToolError(f"note already exists: {path}")
+            unchanged = (
+                not content
+                if mode == "append"
+                else mode == "overwrite" and target.is_file() and target.read_bytes() == content.encode("utf-8")
+            )
+            if unchanged:
+                raise ToolError(f"nothing to change in {path}")
 
         def apply(target: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
