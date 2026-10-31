@@ -1,9 +1,11 @@
 """The `ark` command line."""
 
 import argparse
+import sys
 from pathlib import Path
 
 from ark_core.config import load_config
+from ark_core.lock import InstanceLockedError
 from ark_core.server import serve
 
 
@@ -13,4 +15,7 @@ def main(argv: list[str] | None = None) -> None:
     serve_parser = sub.add_parser("serve", help="run the Core in the foreground")
     serve_parser.add_argument("--config", type=Path, default=Path("ark.toml"))
     args = parser.parse_args(argv)
-    serve(load_config(args.config))
+    try:
+        serve(load_config(args.config))
+    except InstanceLockedError as e:
+        sys.exit(f"ark: {e}")
