@@ -11,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ark_core.config import Config
-from ark_core.history import _GIT, _commit, _git
+from ark_core.history import _GIT, REVERT_PENDING, _git, revert_in_progress
 from ark_core.paths import PathGuardError, resolve_in_vault
 
 # A commit is Ark's when its subject starts with this (see `commit_write`).
@@ -48,6 +48,14 @@ def _ark_range(vault: Path, first: str, last: str) -> list[tuple[str, str]]:
     return [(sha, subject) for sha, subject in pairs if subject.startswith(ARK_PREFIX)]
 
 
+class _Conflict(Exception):
+    """A revert hit later edits; `files` are the conflicted paths."""
+
+    def __init__(self, files: list[str]):
+        super().__init__(files)
+        self.files = files
+
+
 def _nul_list(text: str) -> list[str]:
     return [item for item in text.split("\0") if item]
 
@@ -62,7 +70,13 @@ def _undo_one(vault: Path, host: str, sha: str, subject: str) -> str:
     if dirty:
         _git(vault, "add", "--", *dirty)
         _git(vault, "commit", "-q", "-m", f"ark({host}): snapshot {', '.join(dirty)}", "--only", "--", *dirty)
-    _git(vault, "revert", "--no-commit", sha)
+    reverted = subprocess.run([*_GIT, "revert", "--no-commit", sha], cwd=vault, capture_output=True)
+    if reverted.returncode != 0:
+        unmerged = _nul_list(_git(vault, "diff", "--name-only", "--diff-filter=U", "-z"))
+        if not unmerged:
+            raise ToolError(f"git revert failed: {reverted.stderr.decode('utf-8', 'replace').strip()}")
+        # Leave the revert in progress: the conflicted files hold both sides for the user to settle.
+        raise _Conflict(unmerged)
     staged = _nul_list(_git(vault, "diff", "--cached", "--name-only", "-z"))
     _git(vault, "commit", "-q", "-m", f"ark({host}): undo {sha[:SHA_WIDTH]} ({subject})", "--only", "--", *staged)
     return _git(vault, "rev-parse", "HEAD").strip()[:SHA_WIDTH]
@@ -118,8 +132,22 @@ def register(mcp: MCPServer, config: Config) -> None:
             chosen = _ark_range(config.vault, from_, to)
         else:
             raise ToolError("pass either `commit`, or `from` and `to`")
-        undone = [(sha, _undo_one(config.vault, host, sha, subject)) for sha, subject in chosen]
-        return "\n".join(f"undid {sha[:SHA_WIDTH]} in {new}" for sha, new in undone)
+        if revert_in_progress(config.vault):
+            raise ToolError(REVERT_PENDING)
+        done: list[str] = []
+        for i, (sha, subject) in enumerate(chosen):
+            try:
+                new = _undo_one(config.vault, host, sha, subject)
+            except _Conflict as c:
+                waiting = [s[:SHA_WIDTH] for s, _ in chosen[i + 1 :]]
+                raise ToolError(
+                    f"undoing {sha[:SHA_WIDTH]} conflicts with later edits in: {', '.join(c.files)}. "
+                    f"Nothing was overwritten; the vault is left mid-revert with both sides in those files. "
+                    f"Resolve them and run `git revert --continue`, or `git revert --abort` to give up. "
+                    f"Already undone: {', '.join(done) or 'none'}. Not undone yet: {', '.join(waiting) or 'none'}."
+                ) from c
+            done.append(f"{sha[:SHA_WIDTH]} in {new}")
+        return "\n".join(f"undid {line}" for line in done)
 
     # The SDK calls a tool with the schema name as keyword, and `from` is not a Python
     # parameter name: publish `undo`'s signature, accept `from`, hand it over as `from_`.

@@ -181,3 +181,102 @@ def test_range_undo_restores_the_state_before_the_range(ark_server):
     assert [s.split(" ")[2] for s in after[:3]] == [first[:8], sha_of(vault, "HEAD~4")[:8], last[:8]]
     assert sha_of(vault, "HEAD~3") == last
     assert start in git(vault, "rev-list", "HEAD")
+
+
+def conflicted_files(vault) -> list[str]:
+    return git(vault, "-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=U").splitlines()
+
+
+def revert_in_progress(vault) -> bool:
+    return (vault / ".git" / "REVERT_HEAD").exists()
+
+
+def overwrite_then_edit_by_hand(ark_server):
+    """Ark rewrites 收件箱.md, then the user commits their own change to the same line."""
+    vault = ark_server.vault
+    ark_server.text("write", path="收件箱.md", content="# 收件箱\n\nAI 改写。\n", mode="overwrite")
+    written = sha_of(vault)
+    manual_commit(vault, "收件箱.md", "# 收件箱\n\n我又改了。\n")
+    return written
+
+
+def test_conflicting_undo_stops_in_conflict_state_and_names_the_files(ark_server):
+    vault = ark_server.vault
+    written = overwrite_then_edit_by_hand(ark_server)
+    before = subjects(vault)
+
+    result = ark_server.call("undo", commit=written)
+
+    assert result.is_error
+    assert "收件箱.md" in result.content[0].text
+    assert conflicted_files(vault) == ["收件箱.md"]
+    assert revert_in_progress(vault)
+    assert subjects(vault) == before  # no half-made commit
+    assert "我又改了。" in read(vault, "收件箱.md")  # the user's edit is still there
+
+
+def test_conflicting_undo_keeps_uncommitted_user_edits(ark_server):
+    vault = ark_server.vault
+    ark_server.text("write", path="收件箱.md", content="# 收件箱\n\nAI 改写。\n", mode="overwrite")
+    written = sha_of(vault)
+    (vault / "收件箱.md").write_text("# 收件箱\n\n还没提交的修改。\n", encoding="utf-8", newline="\n")
+
+    result = ark_server.call("undo", commit=written)
+
+    assert result.is_error
+    assert "收件箱.md" in result.content[0].text
+    assert "还没提交的修改。" in read(vault, "收件箱.md")
+    assert "还没提交的修改。" in git(vault, "show", "HEAD:收件箱.md")  # saved in a snapshot commit
+
+
+def test_edits_to_other_files_survive_a_conflicting_undo(ark_server):
+    vault = ark_server.vault
+    written = overwrite_then_edit_by_hand(ark_server)
+    (vault / "笔记/读书/三体.md").write_text("未提交的另一处修改\n", encoding="utf-8", newline="\n")
+
+    ark_server.call("undo", commit=written)
+
+    assert read(vault, "笔记/读书/三体.md") == "未提交的另一处修改\n"
+
+
+def test_range_undo_stops_at_the_first_conflict_and_reports_what_is_left(ark_server):
+    vault = ark_server.vault
+    ark_server.text("write", path="笔记/新想法.md", content="# 新想法\n", mode="create")
+    first = sha_of(vault)
+    written = overwrite_then_edit_by_hand(ark_server)  # newest in the range, conflicts
+
+    result = ark_server.call("undo", **{"from": first, "to": written})
+
+    assert result.is_error
+    text = result.content[0].text
+    assert "收件箱.md" in text
+    assert first[:8] in text  # reported as not undone yet
+    assert (vault / "笔记/新想法.md").exists()
+    assert revert_in_progress(vault)
+
+
+def test_writes_are_refused_while_a_conflicted_undo_is_unresolved(ark_server):
+    vault = ark_server.vault
+    written = overwrite_then_edit_by_hand(ark_server)
+    ark_server.call("undo", commit=written)
+    before = subjects(vault)
+
+    write = ark_server.call("write", path="笔记/新想法.md", content="x", mode="create")
+    again = ark_server.call("undo", commit=written)
+
+    assert write.is_error and again.is_error
+    assert "revert" in write.content[0].text
+    assert not (vault / "笔记/新想法.md").exists()
+    assert subjects(vault) == before
+
+
+def test_writes_work_again_once_the_user_aborts_the_revert(ark_server):
+    vault = ark_server.vault
+    written = overwrite_then_edit_by_hand(ark_server)
+    ark_server.call("undo", commit=written)
+
+    git(vault, "revert", "--abort")
+    ark_server.text("write", path="笔记/新想法.md", content="x", mode="create")
+
+    assert subjects(vault)[0] == "ark(unknown): write 笔记/新想法.md"
+    assert read(vault, "收件箱.md") == "# 收件箱\n\n我又改了。\n"
