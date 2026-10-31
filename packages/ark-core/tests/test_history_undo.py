@@ -158,3 +158,26 @@ def test_undo_rejects_unknown_and_malformed_commit_ids(ark_server):
     assert ark_server.call("undo", commit="--abort").is_error
     assert ark_server.call("undo", commit="HEAD").is_error
     assert subjects(ark_server.vault) == before
+
+
+def test_range_undo_restores_the_state_before_the_range(ark_server):
+    vault = ark_server.vault
+    ark_server.text("write", path="收件箱.md", content="- 范围前\n", mode="append")
+    start = sha_of(vault)
+    ark_server.text("write", path="收件箱.md", content="- 一\n", mode="append")
+    first = sha_of(vault)
+    ark_server.text("write", path="笔记/新想法.md", content="# 新想法\n", mode="create")
+    ark_server.text("write", path="收件箱.md", content="- 二\n", mode="append")
+    last = sha_of(vault)
+    before = subjects(vault)
+
+    ark_server.text("undo", **{"from": first, "to": last})
+
+    assert read(vault, "收件箱.md") == "# 收件箱\n\n待整理。\n- 范围前\n"
+    assert not (vault / "笔记/新想法.md").exists()
+    after = subjects(vault)
+    assert after[3:] == before  # three new commits on top, history untouched
+    # newest to oldest: the last write is reverted first, so it is the oldest of the three undos
+    assert [s.split(" ")[2] for s in after[:3]] == [first[:8], sha_of(vault, "HEAD~4")[:8], last[:8]]
+    assert sha_of(vault, "HEAD~3") == last
+    assert start in git(vault, "rev-list", "HEAD")

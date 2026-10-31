@@ -1,11 +1,14 @@
 """The `history` and `undo` tools."""
 
+import inspect
 import re
 import subprocess
 from pathlib import Path
+from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from ark_core.config import Config
 from ark_core.history import _GIT, _commit, _git
@@ -32,6 +35,17 @@ def _ark_commit(vault: Path, rev: str) -> tuple[str, str]:
     if not subject.startswith(ARK_PREFIX):
         raise ToolError(f"not an Ark commit, refusing to undo: {sha[:SHA_WIDTH]} {subject}")
     return sha, subject
+
+
+def _ark_range(vault: Path, first: str, last: str) -> list[tuple[str, str]]:
+    """The Ark commits from `first` to `last` inclusive, newest first."""
+    first_sha, _ = _ark_commit(vault, first)
+    last_sha, _ = _ark_commit(vault, last)
+    if subprocess.run([*_GIT, "merge-base", "--is-ancestor", first_sha, last_sha], cwd=vault).returncode != 0:
+        raise ToolError(f"`from` must be an ancestor of `to`: {first} {last}")
+    revs = _git(vault, "log", "--format=%H%x09%s", f"{first_sha}^..{last_sha}").splitlines()
+    pairs = [tuple(line.split("	", 1)) for line in revs]
+    return [(sha, subject) for sha, subject in pairs if subject.startswith(ARK_PREFIX)]
 
 
 def _nul_list(text: str) -> list[str]:
@@ -85,9 +99,35 @@ def register(mcp: MCPServer, config: Config) -> None:
                 break
         return "\n".join(rows)
 
-    @mcp.tool()
-    def undo(commit: str, host: str = "unknown") -> str:
-        """Undo one Ark commit with `git revert`; the undo is a new commit and can itself be undone."""
-        sha, subject = _ark_commit(config.vault, commit)
-        new = _undo_one(config.vault, host, sha, subject)
-        return f"undid {sha[:SHA_WIDTH]} in {new}"
+    def undo(
+        commit: str | None = None,
+        from_: Annotated[str | None, Field(alias="from")] = None,
+        to: str | None = None,
+        host: str = "unknown",
+    ) -> str:
+        """Undo Ark commits with `git revert`: one `commit`, or the range `from`..`to` (inclusive).
+
+        Each undo is a new commit, so history is never rewritten and an undo can be undone.
+        A range is reverted newest to oldest.
+        """
+        if commit is not None and (from_ is not None or to is not None):
+            raise ToolError("pass either `commit`, or `from` and `to`")
+        if commit is not None:
+            chosen = [_ark_commit(config.vault, commit)]
+        elif from_ is not None and to is not None:
+            chosen = _ark_range(config.vault, from_, to)
+        else:
+            raise ToolError("pass either `commit`, or `from` and `to`")
+        undone = [(sha, _undo_one(config.vault, host, sha, subject)) for sha, subject in chosen]
+        return "\n".join(f"undid {sha[:SHA_WIDTH]} in {new}" for sha, new in undone)
+
+    # The SDK calls a tool with the schema name as keyword, and `from` is not a Python
+    # parameter name: publish `undo`'s signature, accept `from`, hand it over as `from_`.
+    def undo_tool(**arguments: object) -> str:
+        arguments["from_"] = arguments.pop("from", None)
+        return undo(**arguments)  # type: ignore[arg-type]
+
+    undo_tool.__signature__ = inspect.signature(undo)  # type: ignore[attr-defined]
+    undo_tool.__name__ = "undo"
+    undo_tool.__doc__ = undo.__doc__
+    mcp.tool()(undo_tool)
