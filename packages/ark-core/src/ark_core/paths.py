@@ -1,5 +1,6 @@
 """Path guard. Every tool that takes a path from a caller resolves it through here."""
 
+from collections.abc import Iterable
 from pathlib import Path, PurePath
 
 
@@ -15,4 +16,14 @@ def resolve_in_vault(vault: Path, path: str) -> Path:
     target = (root / path).resolve()
     if not target.is_relative_to(root):
         raise PathGuardError(f"path escapes the vault: {path}")
+    return target
+
+
+def resolve_for_write(vault: Path, path: str, readonly: Iterable[str]) -> Path:
+    """Like `resolve_in_vault`, but also refuse anything inside a readonly directory."""
+    target = resolve_in_vault(vault, path)
+    root = vault.resolve()
+    for directory in readonly:
+        if target.is_relative_to((root / directory).resolve()):
+            raise PathGuardError(f"read-only directory, writes are not allowed: {directory}")
     return target
