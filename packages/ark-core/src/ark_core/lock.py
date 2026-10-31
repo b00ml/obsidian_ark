@@ -4,7 +4,7 @@ The exclusion comes from an OS file lock held for the life of the process, so th
 operating system drops it on any exit, including a hard kill. That makes a stale
 lock impossible to mistake for a live one, and there is no pid-liveness check to
 get wrong (pid reuse, Windows access rules). The file's JSON content (`pid`, `port`)
-only tells a refused second instance who holds the lock.
+only tells a refused second instance who holds the lock; it may outlive the holder.
 """
 
 import json
@@ -28,10 +28,6 @@ if sys.platform == "win32":
             return False
         return True
 
-    def _unlock(fd: int) -> None:
-        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-
 else:
     import fcntl
 
@@ -41,9 +37,6 @@ else:
         except OSError:
             return False
         return True
-
-    def _unlock(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 class InstanceLockedError(Exception):
@@ -72,10 +65,6 @@ def instance_lock(vault: Path, port: int):
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)
         os.write(fd, json.dumps({"pid": os.getpid(), "port": port}).encode())
-        try:
-            yield
-        finally:
-            os.ftruncate(fd, 0)
-            _unlock(fd)
+        yield
     finally:
-        os.close(fd)
+        os.close(fd)  # closing the handle releases the lock
