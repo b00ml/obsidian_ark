@@ -1,9 +1,13 @@
 """The MCP server app. Tools are registered by `create_server`."""
 
+import sys
+
+import uvicorn
 from mcp.server.mcpserver import MCPServer
 
 from ark_core import vault
 from ark_core.config import Config
+from ark_core.security import BearerAuthMiddleware, transport_security
 
 
 def create_server(config: Config) -> MCPServer:
@@ -13,4 +17,10 @@ def create_server(config: Config) -> MCPServer:
 
 
 def serve(config: Config) -> None:
-    create_server(config).run("streamable-http", host=config.host, port=config.port)
+    if config.token is None:
+        sys.exit(f"no ARK_TOKEN in {config.vault / '.env'}: run `ark init` first")
+    app = create_server(config).streamable_http_app(
+        transport_security=transport_security(config.allowed_hosts), host=config.host
+    )
+    app.add_middleware(BearerAuthMiddleware, token=config.token)
+    uvicorn.run(app, host=config.host, port=config.port, log_level="info")
