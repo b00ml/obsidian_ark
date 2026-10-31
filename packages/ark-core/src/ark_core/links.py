@@ -6,8 +6,10 @@ code fences and inline code are not links.
 
 import json
 import os
+import posixpath
 import re
 from pathlib import Path, PurePosixPath
+from urllib.parse import unquote
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -20,6 +22,7 @@ _TOKEN = re.compile(
     (?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,}).*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)  # fenced block
         |`+[^`]+?`+)                                                                      # inline code
     |(?P<wiki>!?\[\[(?P<wtarget>[^\]|#\\\n]*)(?P<wfrag>\#[^\]|\\\n]*)?(?P<walias>\\?\|[^\]\n]*)?\]\])
+    |(?P<md>!?\[[^\]\n]*\]\((?P<murl><[^>\n]*>|[^)\s]*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\))
     """,
     re.VERBOSE | re.MULTILINE | re.DOTALL,
 )
@@ -70,6 +73,28 @@ class Index:
         source_dir = PurePosixPath(source).parent.parts
         return min(candidates, key=lambda n: (-_shared_prefix(source_dir, PurePosixPath(n).parent.parts), len(n), n))
 
+    def resolve_markdown(self, source: str, url: str) -> str | None:
+        """Note that `[text](url)` written in `source` points to, or None.
+
+        `url` is relative to the directory of `source` (a leading `/` means the vault
+        root); `#fragment`, `?query`, `<...>` wrapping and percent-encoding are
+        understood, and `.md` may be omitted. External URLs and links leaving the
+        vault resolve to None.
+        """
+        url = url.strip().removeprefix("<").removesuffix(">")
+        path = re.split(r"[#?]", url, maxsplit=1)[0]
+        if not path or _SCHEME.match(path):
+            return None
+        path = unquote(path)
+        parent = "" if path.startswith("/") else str(PurePosixPath(source).parent)
+        full = posixpath.normpath(posixpath.join(parent, path.lstrip("/")))
+        if full == ".." or full.startswith("../"):
+            return None
+        return next((c for c in (full, f"{full}.md") if c in self.notes), None)
+
+
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|//")
+
 
 def _shared_prefix(a: tuple[str, ...], b: tuple[str, ...]) -> int:
     count = 0
@@ -84,7 +109,7 @@ def _resolve(index: Index, source: str, match: re.Match) -> str | None:
     """The note a regex match links to, or None when it is code or links nowhere."""
     if match["wiki"]:
         return index.resolve_wikilink(source, match["wtarget"])
-    return None
+    return index.resolve_markdown(source, match["murl"]) if match["md"] else None
 
 
 def outgoing(index: Index, source: str, text: str) -> set[str]:

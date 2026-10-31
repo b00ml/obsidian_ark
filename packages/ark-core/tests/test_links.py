@@ -39,3 +39,58 @@ def test_wikilinks_give_outgoing_links_and_backlinks(ark_server):
     assert plan["backlinks"] == ["收件箱.md", "笔记/索引.md"]
     assert index["outgoing"] == ["笔记/方舟计划.md", "笔记/读书/三体.md"]
     assert index["backlinks"] == []
+
+
+def test_markdown_links_resolve_relative_to_the_linking_note(ark_server):
+    add_notes(
+        ark_server.vault,
+        {
+            "笔记/读书/书单.md": "[三体](三体.md) 和 [计划](../方舟计划.md#风险) 和 [收件箱](/收件箱.md)\n",
+        },
+    )
+
+    shelf = links(ark_server, "笔记/读书/书单.md")
+
+    assert shelf["outgoing"] == ["收件箱.md", "笔记/方舟计划.md", "笔记/读书/三体.md"]
+    assert links(ark_server, "笔记/读书/三体.md")["backlinks"] == ["笔记/读书/书单.md"]
+
+
+def test_percent_encoded_and_extensionless_markdown_links_resolve(ark_server):
+    add_notes(
+        ark_server.vault,
+        {
+            "笔记/读书/我的 书单.md": "[a](%E4%B8%89%E4%BD%93.md) [b](<../方舟计划>) [c](./三体)\n",
+        },
+    )
+
+    assert links(ark_server, "笔记/读书/我的 书单.md")["outgoing"] == ["笔记/方舟计划.md", "笔记/读书/三体.md"]
+
+
+def test_alias_heading_embed_and_path_forms_of_wikilinks(ark_server):
+    add_notes(
+        ark_server.vault,
+        {
+            "收件箱.md": "[[方舟计划|计划]] [[三体#第一章]] ![[读书/三体]] [[笔记/方舟计划.md]]\n",
+        },
+    )
+
+    assert links(ark_server, "收件箱.md")["outgoing"] == ["笔记/方舟计划.md", "笔记/读书/三体.md"]
+
+
+def test_code_external_and_unresolved_links_are_not_links(ark_server):
+    add_notes(
+        ark_server.vault,
+        {
+            "收件箱.md": (
+                "`[[方舟计划]]`\n\n```\n[[三体]]\n[x](笔记/方舟计划.md)\n```\n\n"
+                "[web](https://example.com/a.md) [[不存在]] [x](不存在.md) [up](../../x.md)\n"
+            ),
+        },
+    )
+
+    assert links(ark_server, "收件箱.md")["outgoing"] == []
+
+
+def test_links_rejects_missing_and_out_of_vault_notes(ark_server):
+    for path in ("不存在.md", "../x.md"):
+        assert ark_server.call("links", path=path).is_error
