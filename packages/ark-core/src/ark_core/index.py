@@ -31,11 +31,20 @@ class Index:
         self.db_path = vault / ".ark" / "index.db"
         self._lock = threading.Lock()
 
-    def search(self, query: str, limit: int) -> list[Hit]:
+    def sync(self) -> None:
+        """Bring the index up to date with the vault, creating it if it is missing."""
         with self._lock:
             db = self._connect()
             try:
                 self._sync(db)
+            finally:
+                db.close()
+
+    def search(self, query: str, limit: int) -> list[Hit]:
+        self.sync()
+        with self._lock:
+            db = self._connect()
+            try:
                 return self._query(db, query, limit)
             finally:
                 db.close()
@@ -128,6 +137,7 @@ def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
 
 def register(mcp: MCPServer, config: Config) -> None:
     index = Index(config.vault)
+    index.sync()
 
     @mcp.tool()
     def search(query: str, limit: int = 10) -> list[Hit]:
