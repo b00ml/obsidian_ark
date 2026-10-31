@@ -15,6 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from ark_core.config import Config
 
 SNIPPET_RADIUS = 40
+TRIGRAM_MIN = 3
 
 
 class Hit(TypedDict):
@@ -86,10 +87,20 @@ class Index:
 
     def _query(self, db: sqlite3.Connection, query: str, limit: int) -> list[Hit]:
         terms = query.split()
-        match = " AND ".join('"' + t.replace('"', '""') + '"' for t in terms)
+        # The trigram index only serves terms of 3+ characters; shorter ones scan with LIKE.
+        long_terms = [t for t in terms if len(t) >= TRIGRAM_MIN]
+        short_terms = [t for t in terms if len(t) < TRIGRAM_MIN]
+        where, params = [], []
+        if long_terms:
+            where.append("notes MATCH ?")
+            params.append(" AND ".join('"' + t.replace('"', '""') + '"' for t in long_terms))
+        for t in short_terms:
+            where.append("body LIKE ? ESCAPE '\\'")
+            params.append("%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        order = "rank" if long_terms else "path"
         rows = db.execute(
-            "SELECT path, title, body FROM notes WHERE notes MATCH ? ORDER BY rank LIMIT ?",
-            (match, limit),
+            f"SELECT path, title, body FROM notes WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
+            (*params, limit),
         )
         return [_hit(path, title, body, terms) for path, title, body in rows]
 
