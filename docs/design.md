@@ -1,0 +1,593 @@
+# Ark v2 设计文档
+
+> 状态：设计基线 v0.5 · 2026-10-31 · 确认记录与 v0.5 修订见 §14；工具参数仍为草案，数据待定项见 §14
+> 背景分析见 v1 仓库 `main/docs/research/重构/`
+
+## 0. 定义
+
+个人跨设备、多源知识沉淀与持续思考复用系统。轻内核 + MCP 开放协议 + Git 事后回滚。
+
+两个核心需求：**知识的收集、处理与复用**，以及**多端整合**（多个宿主和渠道共用一个大脑）。现阶段的"多端"指不同 agent（Claude Code、Codex、dsh、自带 agent）、Obsidian、QQ（经 AstrBot）和邮件这些渠道；Obsidian 移动端暂不适配。复用既包括检索问答和接续思考，也包括把结果送出 vault，比如发邮件或推送摘要。
+
+- 可以独立使用：自带 agent loop 和 Obsidian 插件。
+- 也可以整体作为标准 MCP 服务，给外部 Agent（Claude Code、AstrBot 等）调用。
+- "多分身"指多个宿主共用一个大脑：同一套记忆和 Live State，换宿主、换设备都能接着想。实现方式是只跑一个 ark-core，所有宿主和设备都连它，而不是在设备之间同步状态（见 §3.3）。
+
+### 0.1 产品范围与重构边界
+
+- **目标用户**：已有 Obsidian 知识库的个人用户，每人管理自己的资料和模型配置。公开发布需支持安装与理解，暂不引入多人协作和账号体系。
+- **交付顺序**：知识问答 → 素材采集与跨宿主接续思考 → Obsidian 界面 → 邮件和推送。先跑通知识问答，紧接着接入采集，让收集和复用尽早一起验证。
+- **迁移边界**：继续使用现有 Markdown 笔记，新版状态从空开始；旧插件配置、会话、记忆和内部接口不要求兼容。旧版字幕与文章抽取代码仅作为可复用素材。
+- **首次公开安装**：面向愿意配置本地服务的个人用户，接受 Python、Git 等前置依赖并自行提供模型配置。先交付一条完整可复现的安装路径；“不超过 5 步”从依赖就绪后计算，一键安装和免命令行体验留待后续。
+- **普通问答默认只读**：用户明确要求保存、修改或整理时，才进入对应写入流程；随后在授权范围内直接执行，以 Git 撤销兜底，无需逐次工具调用审批。
+
+## 1. 设计原则
+
+1. **文件即真源。** vault 里的 Markdown 是唯一真相。索引、缓存都是派生物，删了能重建。
+2. **授权范围内写入，事后撤销。** 普通问答默认只读；用户要求写入后，在对应范围内直接执行，每次自动打 git 快照，可以一键回滚。vault 以外的写动作 git 撤销不了，改为执行前确认（§2 第 3 条）。
+3. **可执行能力经 MCP 暴露，工作流写成 Skill。** 自家 agent 和外部宿主用同一套 MCP 工具和同一批 Skill，没有内部捷径。不是所有扩展都要做成 MCP，分类见 §10。
+4. **推断和结论分开。** Agent 的猜测和用户确认过的结论在数据上区分开；已确认记忆保留用户明确表态的依据或针对具体条目的确认记录。
+5. **做减法。** 每加一个状态、开关、配置项，都要有当下的真实需求。用不上的就删。
+
+## 2. 硬约束
+
+只有下面这些，其余都靠事后回滚兜底。
+
+| # | 约束 | 原因 |
+|---|---|---|
+| 1 | 原始素材目录（如 `raw/`）只读，由路径守卫强制 | 原始素材丢了无法恢复 |
+| 2 | 每次 vault 写入都有 git 快照 | 这是回滚的前提 |
+| 3 | 发邮件、发消息、对外发布等外部写动作，在 ark-agent 中执行前需用户确认；定时任务在用户启用时一次性授权；外部宿主调用时由宿主负责审批（§6） | git 管不到 vault 以外的东西 |
+| 4 | Ark 自己发起的模型调用受单次会话和每日 token 预算限制，包括自有 loop 与记忆抽取；外部宿主的模型调用由宿主管理 | 防止 Ark 自有调用失控，不承诺约束外部宿主的计费 |
+| 5 | 凭据只放 `.env`，不进仓库、不进 vault、不进日志 | 防止泄露 |
+
+另有一条生态规则，不做代码强制：安装第三方 MCP 或 Skill 前，人工看一眼来源和它要的权限。
+
+## 3. 架构分层
+
+```
+ark-obsidian   TS 插件：聊天面板、命令按钮、记忆面板、历史面板（M2）
+      │  聊天：OpenAI 兼容 SSE → ark-agent
+      │  记忆、历史面板：直接经 MCP → ark-core
+ark-agent      Python：agent loop、Skill 加载、外部写动作确认、确定性批处理（M2）
+      │  只经 MCP
+ark-core       Python：vault / context / memory / history + MCP HTTP server（M0 起）
+
+扩展 MCP       各自独立进程，不写 vault（采集类 M1，邮件 M3）
+               采集类（ark-bili、ark-article）只返回素材
+               外部写动作类（如邮件）只作用于 vault 以外的系统
+外部宿主直接连接同一个 ark-core；需要采集或外部动作时另连扩展 MCP，并加载 skills/
+```
+
+### 3.1 仓库结构
+
+```
+main/                未来公开仓库的根目录
+  packages/
+    ark-core/        四子系统 + MCP server
+    ark-agent/       loop + /v1 SSE + pipelines
+    ark-obsidian/    TS 插件
+  extensions/
+    ark-bili/        B 站元信息、字幕、转写
+    ark-article/     公众号/网页文章抓取清洗
+  skills/            SKILL.md，所有宿主共用
+  evals/             golden 题集 + 打分脚本
+  docs/
+  AGENTS.md
+```
+
+各宿主的连接示例与所需插件清单在接入时按官方格式提供，共享上述 Core 与 Skill 内容；不以两份相似清单代替实际验收。工作区外层 `ark-v2/` 不属于未来公开仓库内容。
+
+Python 部分用一个 uv workspace 管理，不改 `sys.path`。插件用 npm 单独构建。
+
+### 3.2 依赖规则
+
+- `ark-agent` 不 import `ark-core`，只通过 MCP 客户端调用。
+- 扩展不 import `ark-core`，也互不 import。扩展只返回内容（文本、元信息），由调用方通过 `ark-core` 写入 vault。
+- vault 文件只有 `ark-core` 会写（用户在 Obsidian 里手动编辑除外）。
+- ark-obsidian 的记忆面板和历史面板直接调用 ark-core 的 MCP 工具，和外部宿主走同一套工具，不经 ark-agent。
+
+### 3.3 进程和端口
+
+| 进程 | 传输 | 默认监听 |
+|---|---|---|
+| ark-core | MCP Streamable HTTP，所有宿主连接同一个常驻服务 | `127.0.0.1:8650`（`/mcp`） |
+| ark-agent | OpenAI 兼容 `/v1/chat/completions` SSE | `127.0.0.1:8643` |
+| 扩展 | MCP stdio 或 HTTP | 由宿主拉起 |
+
+HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Bearer token：`ark init` 生成 token 写入 `.env`，宿主配置引用它。本机其他进程和浏览器页面也能访问 `127.0.0.1`，所以本机不免 token。
+
+服务保留 Host / Origin 校验，防 DNS rebinding。默认允许本机地址和 Obsidian 的 `app://obsidian.md`；开放到局域网或 Tailscale 时，在 `ark.toml` 里填监听地址和允许的主机名。
+
+**只有一台机器跑大脑。** 一个知识库的 ark-core 和 git 只在一台主机上运行，其他设备和宿主连接它。笔记内容可独立同步，同步配置需排除 `.git/` 和 `.ark/`；主机离线时，其他设备仍可使用已有笔记，但接续、记忆和 Ark 写入均需等待主机恢复。取舍见 [ADR 0001](adr/0001-single-host-state.md)。
+
+**单进程运行路径**：从 M0 起，同一知识库仅有一个常驻 Core，本机和远程宿主都通过 HTTP 连接它；首发不提供各宿主自行启动 stdio Core 的路径。
+
+- **实例锁**：`ark serve` 启动时对 `<vault>/.ark/core.lock` 加文件锁，并写入 pid 和端口。锁已被占用就拒绝启动，报告占用它的进程。进程退出后锁由操作系统释放，不会残留。
+- 锁只防同一台机器上的重复启动。`.ark/` 不参与同步，所以另一台设备上误启动的 Core 挡不住，靠上面的单主机约定和安装文档说明。
+- **常驻方式**：交给操作系统的开机自启（Windows 任务计划程序、macOS launchd、Linux systemd 用户服务），文档给出示例。`ark serve` 只是前台进程，不自带守护、重启或进程管理。
+
+## 4. 四子系统接口
+
+下面列的都是 ark-core 暴露的 MCP 工具。参数是草案，实现时以代码为准。
+
+### 4.1 vault：知识库读写
+
+**M0 资料范围**：处理可读 Markdown 正文及基础元数据；原始素材目录保持只读。M0 不解析 PDF、OCR、音频或视频，采集与转换能力在后续扩展阶段接入。
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `search` | `query, path?, tags?, limit=10` | 检索。FTS5 trigram 索引；1–2 个字的短查询用不上 trigram 索引，在同一张表上做 `LIKE` 扫描，个人知识库规模可以接受。返回路径、标题、片段、行号 |
+| `read` | `path, range?` | 读整篇或指定行段 |
+| `write` | `path, content, mode=create\|overwrite\|append` | 写笔记 |
+| `patch` | `path, find, replace` 或 `heading, content` | 局部修改 |
+| `move` | `src, dst` | 移动或重命名，同时更新反向链接 |
+| `links` | `path` | 出链和反链 |
+| `set_props` | `path, props` | 修改 frontmatter |
+
+内部机制：
+
+- **路径守卫**：所有路径解析后必须在 vault 根目录内，`raw/` 等只读目录拒绝写入。
+- **索引**：SQLite 文件放在 `<vault>/.ark/index.db`，按文件修改时间增量更新，删除后可以完整重建。
+- **笔记检索范围**：普通笔记检索默认排除 `ark/` 状态目录、确认日志及会话归档；索引只收录这个范围，短查询扫描的是同一张表，范围自然一致。记忆通过专用工具或 `recall` 读取，并保留 `inferred` / `confirmed` 标记，不能把推断当作笔记事实返回。
+
+### 4.2 context：上下文组装
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `resume` | `thread?, budget=2000` | 返回常驻层：已确认的偏好 + 所选话题线程的 Live State，以及该线程当前的 `rev`（断点文件内容的 hash）。未指定且有多个活跃线程时，先返回可选线程，由用户明确选择，不静默恢复全局最近线程；有待合并更新时一并提示 |
+| `checkpoint` | `thread, base_rev?, state_patch, transcript?, host` | 更新 Live State（只覆盖传入的段落），独立报告断点保存与可选记忆抽取的结果。`base_rev` 与当前 `rev` 不一致时不覆盖，写入待合并文件（§5.3）。线程不存在时新建，无需 `base_rev`。仅在用户开启完整会话归档时持久化原文 |
+| `recall` | `query, budget=4000` | 按需层：合并长期记忆检索和 vault 检索的结果，按预算截断，推断类条目带标记 |
+| `threads` | `status=active` | 列出线程 |
+
+**保存承诺**：提供明确的“保存当前进度”操作；仅在保存成功后承诺其他宿主能够恢复该断点。自动保存用于便利，异常退出时恢复到最后一次成功保存的位置，不承诺保存尚未提交的聊天内容。
+
+**保存与抽取分离**：断点保存不依赖记忆抽取成功；未配置模型、预算不足或抽取失败时，仍须明确报告断点是否已保存，以及抽取已跳过或失败。已成功保存的断点继续可恢复，不因抽取失败而回滚或被报告为未保存；过期更新仍按待合并规则处理。
+
+### 4.3 memory：长期记忆
+
+**记忆范围**：长期记忆保存值得跨话题复用的个人偏好、背景和长期约定。单个话题的假设、未决问题和下一步属于话题线程，资料知识保存在笔记中；自动抽取的条目一律是 `inferred`，经用户确认后才可成为 `confirmed`。
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `remember` | `text, kind, quote?, source?, host` | 写一条记忆，状态一律是 `inferred`；没有直接写 `confirmed` 的参数 |
+| `search_memory` | `query?, status?, kind?, limit=20` | 检索当前记忆，返回条目状态，推断带未确认标记。不带 `query` 时按更新时间列出，供记忆面板使用 |
+| `confirm` | `id, quote?, host` | 用户确认展示的具体条目后转为已确认，在 `feedback.jsonl` 记下确认依据和确认通道（`via`）；UI 确认动作无需伪造用户原话 |
+| `edit` | `id, text?, status?` | 用户明确修改具体条目时更新；模型修订已确认内容时另存推断候选，不覆盖原条目。`status` 只接受 `inferred`，用于把已确认条目降回推断 |
+| `forget` | `id` | 停止把该条目作为当前记忆使用，并删除当前文件；历史副本仍可能存在（见下文） |
+
+记忆抽取是 `checkpoint` 的可选步骤，独立于断点保存报告结果：一次 LLM 调用读取本次提供的会话内容，产出候选条目，和已有记忆去重后写入，状态一律是 `inferred`。抽取不以保存完整会话为前提，仅持久化记忆所需的依据；默认走 API，本地模型可选（配置见 §6）。这是 ark-core 唯一一处调用 LLM 的地方，调用纳入 Ark 自有预算；没有配置模型或预算不足时跳过抽取，断点保存和其他非模型功能不受影响。
+
+**忘记的承诺**：`forget` 停止将指定条目作为当前记忆使用并删除当前文件，不承诺删除 Git 历史、确认记录或已开启的会话归档中的副本。界面明确说明此范围，普通记忆检索不把已删除条目的历史副本当作当前记忆；彻底清除所有历史副本不进入 MVP。
+
+**确认能保证到什么程度**：Core 分辨不出 `confirm` 背后是不是用户本人的表态，外部宿主的模型也可能自行调用它。所以设计不靠拦截，而是让确认可追查、可撤回：
+
+- 每次确认在 `feedback.jsonl` 记录 `via`：`obsidian` 表示记忆面板里的点击，其他值是调用方报告的宿主名。这个值由调用方自报，用于追查，不作为身份认证。
+- 记忆面板可以按 `via` 筛选，一键把某个宿主确认的条目降回 `inferred`。
+- `ark-protocol` Skill 规定：只有用户明确表态，或者确认了展示给他的具体条目，才调用 `confirm`。
+
+### 4.4 history：快照和回滚
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `history` | `path?, limit=20, diff=false` | 列出 ark 产生的提交；`diff=true` 时附带每次提交的改动，供历史面板查看 |
+| `undo` | `commit` 或 `from, to` | 用 `git revert` 撤销一次提交或一段连续提交，不改写历史。一次整理产生多个提交时可以一起撤销 |
+
+规则：
+
+- 每次写工具调用产生一次提交，提交信息格式为 `ark(<host>): <tool> <path>`。
+- 写入前，允许保存本次操作涉及文件的修改前版本，包括其中的用户手动修改；快照仅覆盖这些文件，其他文件的未提交修改留在原处。
+- 撤销遇到后续编辑冲突时保留现场，返回冲突文件并提示处理，不强行合并。
+- vault 不是 git 仓库时，`ark init` 会初始化一个。
+
+## 5. 数据模型
+
+### 5.1 vault 内布局
+
+```
+<vault>/
+  ...用户自己的笔记，ark 不规定结构
+  ark/
+    threads/<slug>.md        Live State，每个线程一个文件
+    threads/<slug>.pending/<time>.md   过期的并发更新，等待合并（§5.3）
+    memory/<id>.md           长期记忆，每条一个文件
+    feedback.jsonl           确认、驳回、修改记录，用于校准
+  .ark/                      加入 .gitignore，同步工具也要排除
+    index.db                 派生物，可以删掉重建
+    core.lock                实例锁（§3.3）
+    sessions/<date>/<host>-<time>.md   可选的完整会话归档，不进 git，只供人回看
+```
+
+**留存范围**：默认只保存思考断点与记忆所需的依据；用户主动开启后才保存完整会话归档，归档不进 git，也不提供给 agent 检索。关闭完整会话归档不影响接续思考，但不能回看未归档的完整聊天；已保存的依据片段或确认记录可以独立追溯，不要求完整原文存在。
+
+外部写动作不在 vault 里另建日志：ark-agent 在自己的运行日志里记录执行过的外部动作和确认结果，发出的内容以外部系统的记录为准（比如邮箱的"已发送"）。
+
+`ark/` 目录可以在 Obsidian 设置里排除出搜索和图谱，避免干扰日常浏览。
+
+### 5.2 记忆条目
+
+```markdown
+---
+id: m-20261028-a1b2
+kind: preference        # 建议值：preference / fact / decision / person / project，不强制
+status: inferred        # inferred | confirmed，只有这两个状态
+quote: "我更喜欢先看结论，再看细节"   # 可选的依据片段，本示例仍是推断
+source: "本次对话中的用户表态"         # 来源或确认记录；无需依赖完整会话归档
+host: claude-code
+created: 2026-10-28T14:32:00+08:00
+updated: 2026-10-28T14:32:00+08:00
+supersedes: m-20261020-x9y8   # 可选，候选替代关系须经用户接受才生效
+---
+用户偏好先给结论，再展开细节。
+```
+
+规则：
+
+- `remember` 只写 `inferred`，转为 `confirmed` 只能经 `confirm`。
+- **确认语义**：用户明确表达某项偏好、事实或约定，或确认展示出来的具体条目，才可记为 `confirmed`。用户表态的范围必须支持所记内容，引用仅用于追溯，不能仅凭子串存在就升级状态。
+- 自动抽取即使附有引用仍保持 `inferred`；UI 点击确认可记录针对该条目的确认动作，无需虚构一句用户原话。
+- **修订与替换**：模型对 `confirmed` 条目的改写、去重或替换建议另存为 `inferred` 候选，保留原已确认条目并继续使用；候选中提出的替代关系不自动生效。仅在用户明确修改原条目或接受展示的替换内容后更新当前记忆。
+- 替换经用户接受后，删除被替代的旧文件，在新条目里写 `supersedes`；旧内容仍可在 Git 历史中找到，不增加“已废弃”状态。
+- 每次驳回、修改、确认或降级，在 `feedback.jsonl` 里追加一行：`{ts, id, action: reject|edit|confirm|downgrade, via, before, after}`，`via` 的含义见 §4.3。用户修改内容并确认该具体条目后才转为 `confirmed`；模型改写本身不构成用户确认。
+
+### 5.3 Live State（思考断点）
+
+**归属**：思考断点属于有名称的话题线程，不属于宿主或聊天窗口；不同宿主可以继续同一个话题线程。线程中保存该话题的假设、未决问题、待定决策、下一步及已确认结论。
+
+```markdown
+---
+thread: ark-v2-design
+title: Ark v2 设计
+status: active          # active | parked | done
+updated: 2026-10-28T15:10:00+08:00
+updated_by: obsidian
+last_session: .ark/sessions/2026-10-28/obsidian-1500.md  # 可选，仅在完整归档开启时
+---
+## 当前假设
+- loop 放在 ark-agent，核心只暴露 MCP
+
+## 未决问题
+- 中文短查询要不要加 jieba
+
+## 待定决策
+- 常驻层预算定多少
+
+## 下一步
+- 写 M0：vault + history
+
+## 已确认
+- 同一知识库采用单个常驻 HTTP Core，本机和远程宿主都连接它。
+```
+
+规则：
+
+- `checkpoint` 只覆盖传入的段落，其余段落保持不变。
+- **并发更新**：两个宿主基于同一断点保存时，后到的过期更新保留为待合并内容并明确提示冲突，不能覆盖先保存的内容。合并完成前仍使用原有断点，模型不自行裁决矛盾结论。
+  - 检测：`resume` 返回 `rev`，`checkpoint` 带回 `base_rev`；两者不一致就是过期更新。
+  - 留存：过期更新写到 `ark/threads/<slug>.pending/<time>.md`，和断点一样进 git。`checkpoint` 的返回结果区分"已保存"和"已留存待合并"。
+  - 合并：由用户在任一宿主里决定怎么合并，合并后写回断点并删除待合并文件。
+  - 验收须覆盖同时保存。
+- “已确认”段记录该话题中已确认的结论；属于跨话题长期记忆的内容引用记忆条目，其余话题结论留在线程中。
+- `parked` 和 `done` 状态的线程不进常驻层。
+
+### 5.4 两层上下文
+
+| 层 | 内容 | 何时进入上下文 | 默认预算 |
+|---|---|---|---|
+| 常驻层 | `confirmed` 的偏好 + 当前线程的 Live State | 每次会话开始时 `resume` | 2k token |
+| 按需层 | 其余记忆（含 `inferred`）和 vault 笔记 | 记忆与笔记经 `recall`，普通笔记经 `search` | 每次 4k token |
+
+- `inferred` 条目永远不进常驻层。
+- `inferred` 条目在按需层出现时，前面加上 `[推测，未确认]`。
+- 笔记经 `search` 获取，记忆经专用工具或 `recall` 获取；两类结果合并时仍保留来源与确认状态。会话归档及确认日志不进入普通笔记检索，Obsidian 的目录排除设置不能代替 Core 的检索范围。
+- 这是防止跨会话记忆污染的主要机制。效果用指标衡量（见 §12），不宣称"消除"污染。
+
+## 6. ark-agent
+
+**交付阶段**：保留 Core／agent／Obsidian 三层，M0、M1 先借外部宿主验证；M2 再实现自有简单 loop，模型调用统一经 LiteLLM。行数仅用于观察复杂度，不为满足固定行数压缩代码。
+
+**配置**：三个文件，放在 vault 主机上，ark-core 和 ark-agent 共用。
+
+- `ark.toml`：两个进程共用。ark-core 读 vault 路径、只读目录、监听地址、抽取模型和抽取预算；ark-agent 读对话模型、对话预算和免确认工具名单。
+- `mcp.json`：只有 ark-agent 读，列出要连接的 MCP server，采用 `mcpServers` JSON；字符串里的 `${VAR}` 从 `.env` 展开。这是 ark-agent 自己的配置约定，不承诺可在所有外部宿主间直接复制。
+- `.env`：API key、token、cookie。
+
+```toml
+vault = "D:/notes"
+readonly = ["raw/"]
+
+[core]
+listen = "127.0.0.1:8650"
+allowed_hosts = []            # 开放到 Tailscale 时填主机名
+
+[model]
+chat = "deepseek/deepseek-chat"
+extract = "deepseek/deepseek-chat"
+
+[budget.agent]                # ark-agent 自己计数
+session_tokens = 200000
+daily_tokens = 2000000
+
+[budget.extract]              # ark-core 自己计数
+daily_tokens = 300000
+
+[actions]
+auto_approve = ["mcp__ark-bili__*", "mcp__ark-article__*"]
+```
+
+数字只是示例。两个进程各自计数，不做跨进程汇总，所以每日用量上限是两项之和。
+
+```json
+{
+  "mcpServers": {
+    "ark-core": { "type": "http", "url": "http://127.0.0.1:8650/mcp",
+                  "headers": { "Authorization": "Bearer ${ARK_TOKEN}" } },
+    "ark-bili": { "command": "uv", "args": ["run", "ark-bili"] }
+  }
+}
+```
+
+模型调用统一经 LiteLLM。对话模型和记忆抽取模型可以分别配置，本地模型通过 OpenAI 兼容端点接入。
+
+**预算归属**：Ark 自有 loop 与 Core 记忆抽取等由 Ark 发起的模型调用纳入 Ark 的会话和每日预算；外部宿主调用 Core 触发抽取时，该次抽取仍属 Ark。Claude Code、Codex、dsh 自己发起的模型调用及费用由宿主管理，Ark 不提供跨宿主统一预算承诺。
+
+**loop**：
+
+```
+会话开始：resume() → 常驻层 + Skill 索引 → system prompt
+循环：
+  调用模型 → 有 tool_call：需要确认的先暂停等用户批准 → 经 MCP 执行，结果回填 → 继续
+  没有 tool_call 了，或者超出步数/token 预算 → 停止
+会话结束（或空闲 N 分钟）：checkpoint(state_patch, transcript)
+```
+
+- **Skill 渐进加载**：启动时只读 `name` 和 `description`，被触发时才读全文。格式遵循 Agent Skills 规范。依次从仓库 `skills/`、`<项目>/.agents/skills/`、`~/.agents/skills/` 加载，所以为 Claude Code 或 dsh 写的 Skill 也能直接用。
+- **工具来源**：运行时从 `mcp.json` 里的 server 动态发现，不写死在代码里。工具名沿用 `mcp__<server>__<tool>` 的约定。
+- **hook**：预算检查、外部写动作确认和运行日志是 loop 里的普通 Python 函数，不对外开放成格式（理由见 §10.1）。
+- **外部写动作确认**：
+  - 哪些要确认：ark-core 的工具只动 vault，有 git 兜底，不确认。其他 server 的工具默认执行前确认，`ark.toml` 的 `auto_approve` 名单（按 `mcp__<server>__<tool>` 通配）里的除外。只读的采集工具可以放进名单。
+  - 不按注解判断：MCP 的 `readOnlyHint`、`destructiveHint`、`openWorldHint` 只是 server 自报的提示，规范要求不能据此做安全决定（依据见 §10.2）。默认确认，由用户自己放行。
+  - 流程：loop 暂停，SSE 流里发出 `ark.pending_action` 事件（动作 id、工具名、参数），本轮结束。聊天面板显示确认卡片；用户批准或拒绝后，插件调用 `POST /v1/actions/<id>`，loop 接着执行。拒绝也作为工具结果回填给模型。
+  - 定时任务：用户启用一个 pipeline 时一次性授权它会做的外部动作，运行时不再逐次确认。
+  - 外部宿主：Claude Code 等宿主直接调用扩展时，由宿主自己的工具审批负责，Ark 不替它把关。
+- **pipelines**：确定性批处理是普通 Python 函数，由定时任务触发，不经过 loop。例如订阅视频入库：拿字幕 → 一次 LLM 调用生成摘要 → `write`；每日摘要：汇总当天新入库的笔记 → 发到用户自己的邮箱。
+
+**接口**：`POST /v1/chat/completions`（SSE 流式）、`GET /v1/models`、`POST /v1/actions/<id>`（批准或拒绝待确认动作），使用 Bearer token。
+
+**不包含**：多 agent、planner、模式切换、任务状态机。
+
+## 7. Skill 清单
+
+Skill 都放在 `skills/<name>/SKILL.md`，所有宿主共用。Obsidian、Claude Code、AstrBot 加载的是同一份，各宿主的加载方式见 §10.2。
+
+| Skill | 用途 | 主要工具 | 阶段 |
+|---|---|---|---|
+| `ark-protocol` | 教宿主什么时候调 `resume`、`checkpoint`、`remember`，以及推断和确认的规则。外部宿主必装 | context、memory | M1 |
+| `ask` | 默认只读：多轮检索后回答，带出处；资料不足时明确说明 | `search` `read` `links`；M1 再接入 `recall` | M0 |
+| `summarize` | M1 先在宿主里总结视频、文章并写成笔记；M2 加上总结当前笔记 | 采集扩展、`write`；M2 加 `read` | M1 |
+| `organize` | 整理：补链接、打标签、移动归档，直接执行，可撤销 | `links` `set_props` `move` | M2 |
+| `review-memory` | 和用户一起过一遍最近的推断，逐条确认或驳回 | memory | M2 |
+| `report` | 把一组笔记汇编成报告或综述 | `search` `read` `write` | MVP 之后 |
+| `draft` | 基于笔记起草文章或回复 | `recall` `write` | MVP 之后 |
+| `quiz` | 从笔记出题自测 | `search` `read` | MVP 之后 |
+
+Obsidian 插件上的按钮就是一条预设 prompt：带上当前笔记，调用对应的 Skill。改 Skill 不需要重新编译插件。
+
+## 8. ark-obsidian 插件
+
+MVP 只做四块：
+
+1. **聊天面板**：SSE 流式输出，工具调用可以折叠查看，引用以笔记链接形式显示。外部写动作显示确认卡片（工具名和参数），批准后才执行。
+2. **当前笔记命令**：总结、提问、整理。每个命令就是一条带当前笔记的预设 prompt。
+3. **记忆面板**：按 `inferred` / `confirmed` 分组，支持列出、搜索、确认、修改、删除；可按确认通道筛选，把已确认条目降回推断。操作结果写入 `feedback.jsonl`。
+4. **历史面板**：列出 ark 的提交，查看 diff，一键撤销单次或一段提交。
+
+聊天面板连 ark-agent；记忆面板和历史面板直接连 ark-core 的 MCP（§3.2），只开 Core 不开 agent 时也能用。
+
+插件 `manifest.json` 先声明 `isDesktopOnly: true`，移动端适配见 §13。
+
+v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，以及各类治理面板，都不进 MVP。哪个功能真的每天在用，就改写成 Skill；仍然需要界面的，再单独做成插件。
+
+## 9. 扩展
+
+| 扩展 | 能力 | 来源 |
+|---|---|---|
+| `ark-bili` | `bili_meta`、`bili_transcript`（三级降级：CC 字幕 → AI 字幕 → 本地 ASR）、`bili_screenshot` | 从 v1 `bili_summarizer/bili_transcript.py`、`transcribe.py` 移植，包括 WBI 签名和字幕错配校验 |
+| `ark-article` | `article_fetch`：抓取公众号或网页，清洗成 Markdown | 从 v1 `bili_summarizer/article_summarizer.py` 移植抓取和清洗部分 |
+| 邮件 | 收信作为采集来源，发信作为外部写动作（发信需确认，§6） | 优先选用现成的 IMAP/SMTP MCP server，接入前看来源和权限；没有合适的再自写 `ark-mail` |
+| QQ | AstrBot 作为宿主，通过 HTTP 连接 ark-core；聊天消息的收发由 AstrBot 负责 | 不写网关。定时任务要主动推送到 QQ 时，接入阶段核对 AstrBot 的主动发送接口 |
+
+长耗时转写沿用 v1 的 `start` / `status` 两步式工具，不额外引入任务系统。
+
+启用哪些扩展，就是在 `mcp.json` 里加哪些 server（§6）。
+
+## 10. 扩展格式与兼容
+
+### 10.1 扩展分四类
+
+| 类型 | 适用 | 例子 |
+|---|---|---|
+| MCP server | 需要进程、网络、凭据或状态，并且要让外部宿主能调用 | ark-core、ark-bili、ark-article、邮件 |
+| Skill（`SKILL.md` + 可选 `scripts/`） | 工作流和做事的方法。不用时不占 token，不需要进程 | `ask`、`summarize`、`organize`、`review-memory` |
+| hook | 只在 ark-agent 自己的 loop 里拦截生命周期 | 预算检查、外部写动作确认、运行日志 |
+| UI | Obsidian 插件 | 聊天、记忆、历史面板 |
+
+另外，静态说明和项目规则写进 `AGENTS.md`。
+
+规则：
+
+- 产品功能不能只靠 hook 实现。各家 hook 格式互不兼容，换到外部宿主功能就没了。
+- Skill 的 `scripts/` 要求宿主能执行 shell。AstrBot 这类没有 shell 的宿主用不了，这种脚本如果要给它们用，就包成 MCP 工具。
+
+### 10.2 对外兼容
+
+目标是共享 **MCP 服务与 Skill 内容**，项目说明使用 `AGENTS.md`。宿主连接配置、插件清单、路径变量和规则文件加载方式需分别核对，不能从协议支持推导安装配置通用。下表记录官方资料支持的接入方向，均不等于已完成 Ark 实机验收。
+
+**验收顺序**：先在 Claude Code 跑通 M0，再验证 Codex、dsh；首次公开发布前，三者都须完成 M0 验收并记录版本。分别提供原生连接配置，不做通用配置转换器；现阶段均为待验收。
+
+| 宿主 | 接入方式 |
+|---|---|
+| Claude Code | 插件可用 `.claude-plugin/plugin.json`、`skills/` 与 `.mcp.json`；插件路径变量按该宿主的文档配置 |
+| Codex | 常规 MCP 接入使用 `config.toml` 中的 `[mcp_servers.<name>]`，HTTP server 用 `url`，token 用 `bearer_token_env_var` 引用环境变量；插件打包与路径变量独立核对，不直接照搬 Claude 配置 |
+| dsh（DeepSeek Harness） | MCP client 使用 Cordis YAML 配置，每个 server 一个条目；支持 stdio 与 Streamable HTTP，需独立接入示例与验收 |
+| AstrBot 与其他宿主 | 暂列接入方向；实施到对应阶段时核对官方文档及实际运行，不提前宣称支持 |
+
+`.claude-plugin/plugin.json` 只写必填项：
+
+```json
+{ "name": "ark", "description": "Ark 知识库：检索、记忆、Live State、回滚" }
+```
+
+以下 `.mcp.json` 是 Claude 插件连接已启动本机 Core 的示例；`ARK_TOKEN` 需要在启动宿主的环境里可见，远程地址按部署填写，其他宿主分别提供原生连接示例：
+
+```json
+{
+  "mcpServers": {
+    "ark-core": { "type": "http", "url": "http://127.0.0.1:8650/mcp",
+                  "headers": { "Authorization": "Bearer ${ARK_TOKEN}" } }
+  }
+}
+```
+
+ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用各自的配置方式连接服务。配置示例在对应版本完成真实验收后才标记为支持。
+
+2026-10-31 核对依据：
+
+- Claude 插件布局与路径变量：[官方插件参考](https://code.claude.com/docs/en/plugins-reference)。
+- Codex 常规 MCP 配置：[官方 MCP 文档](https://developers.openai.com/codex/mcp)。
+- dsh MCP client 配置：[官方仓库说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)。
+- MCP 工具注解含义及其提示性质：[2025-06-18 规范中的 ToolAnnotations](https://modelcontextprotocol.io/specification/2025-06-18/schema#toolannotations)。
+
+### 10.3 不做
+
+- 自定义插件清单格式。
+- 自定义 hook 格式，或者对外开放 hook API。
+- 给第三方的进程内插件 API。第三方扩展只能是 MCP server 或 Skill。
+- 自建插件市场。
+
+未核实的生态归属、产品更名与清单格式不作为设计依据；需要新增宿主支持时，以当时的官方文档和实机验收为准。
+
+## 11. 从 v1 移植什么
+
+| 搬 | v1 位置 | 方式 |
+|---|---|---|
+| B 站字幕降级链、WBI、字幕错配校验 | `bili_summarizer/bili_transcript.py` `transcribe.py` | 代码移植，去掉对 agentlab 的依赖 |
+| 文章抓取清洗 | `bili_summarizer/article_summarizer.py` | 代码移植 |
+| 摘要 prompt | `bili_summarizer/prompts/*.st` | 改写进 `summarize` Skill |
+| vault 工具语义 | `obsidian_agent_brain/tool_registry.py`（v1 有 28 个工具） | 只参考接口设计，挑出约 10 个，重新实现 |
+| 旧评测材料 | `.ai/evals/tasks/golden-v1.jsonl`、`agentlab/agentlab/eval/golden.jsonl` | 仅作题型参考，不直接作为可比检索基线；新建真实笔记题集，见 §12 |
+
+不搬：`scripts/`、`agentlab/eval` 框架、`operations/`、`control/`、记忆 v3 及其数据、run-ledger、能力冻结矩阵、6 套配置系统。
+
+`bilibili_cookie.json` 是凭据，不进新仓库，改为放在 `.env`。
+
+## 12. MVP
+
+每个阶段都能单独用，验收方式是一段真实操作。
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| M0 | ark-core 的 vault 和 history，单个常驻 MCP HTTP 服务（含实例锁和 token），`ask` Skill；资料限 Markdown 正文及基础元数据 | 先在 Claude Code 接上真实 vault，普通问答只读且带出处、资料不足时说明；用户要求后能写笔记并撤销写入；完成真实问题验收，随后在 Codex、dsh 验证同一服务与 Skill |
+| M1 | context 和 memory，`ark-protocol` Skill；采集扩展 ark-bili、ark-article，`summarize` Skill，AstrBot 接入 | 在 QQ 里发一个 B 站链接或文章链接，生成笔记，然后在 Claude Code 里能检索到并接着讨论；A 设备保存话题断点后 B 设备能恢复；抽取失败不影响已保存断点；抽取全部为 `inferred`；模型修订不覆盖已确认记忆；过期并发更新待合并；普通检索不混入状态和日志 |
+| M2 | ark-agent 和 ark-obsidian（聊天、命令、记忆面板、历史面板），外部写动作确认流程，`organize` `review-memory`，`summarize` 加总结当前笔记 | 在 Obsidian 里完成"总结当前笔记 → 不满意就撤销"，在记忆面板里确认或驳回推断；调用一个不在免确认名单里的工具时出现确认卡片，拒绝后不执行 |
+| M3 | 邮件 MCP，每日摘要 pipeline | 在 Obsidian 里让 agent 把一篇笔记的摘要发到自己邮箱，确认后才发出；启用每日摘要后按时收到邮件 |
+
+### 指标
+
+**问答验收**：先建立约 20 个基于真实笔记的问题，覆盖直接查找、跨笔记综合、中文短查询和资料不足；每题标注相关笔记与回答依据，回答须引用出处，资料不足时明确说明。旧版两套 golden 不直接作为可比检索基线；仅在同资料、同题目实际跑通两版后比较，不预先承诺新版命中率不低于旧版。记录所用资料、版本和模型等比较条件；个人资料不因评测或公开仓库而自动获得发布授权。
+
+| 指标 | 目标 |
+|---|---|
+| 授权范围内默认路径上的逐次工具审批次数 | 0；记忆确认、过期更新合并和外部写动作确认按各自规则处理 |
+| 真实问题检索与回答质量 | 按标注依据记录命中、引用支持和资料不足处理；同资料、同题目跑通后再比较 v1/v2 |
+| 首答耗时 | 记录 v1 和 v2 的数字，做对比 |
+| ark-core 代码行数（不含测试） | 约 3000 行以内作为复杂度参考；增长须说明原因，不作为硬验收门槛 |
+| 前置依赖就绪后装好并跑通 M0 | ≤ 5 步，一条可复现安装路径；开机自启是可选步骤，不计入 |
+| 推断被驳回的比例 | 只记录趋势，不设目标 |
+| Ark 自有运行配置文件数量 | 3（`ark.toml` + `mcp.json` + `.env`）；外部宿主的连接配置另行提供 |
+| 同一份 `skills/` 和 ark-core 在 Claude Code、Codex、dsh 里能用 | 三个宿主都跑通 M0 验收 |
+
+## 13. 不做清单
+
+每条都写了什么情况下重新考虑。没有这个条件，就不做。
+
+| 不做 | 原因 | 什么时候重新考虑 |
+|---|---|---|
+| vault 写入的审批队列 | git 回滚已经兜底 | 出现过 git 救不回来的写入事故 |
+| 多 agent、planner、模式切换 | 当前交付先用简单 loop | 出现单 loop 做不了的真实任务 |
+| 任务状态机 | 没有长时编排的需求 | 同上 |
+| MVP 阶段的向量检索 | FTS5 trigram 先跑真实问题题集 | 真实问题暴露词面检索无法合理解决的质量缺口；与 v1 的比较仅在满足 §12 条件时采用 |
+| 自建 QQ 网关 | AstrBot 直接连 MCP | AstrBot 不能满足需求 |
+| 自写邮件收发 | 先用现成的 IMAP/SMTP MCP server | 现成的满足不了，比如缺少需要的筛选或不支持国内邮箱 |
+| 按注解自动放行外部动作 | 注解由 server 自报，不可信 | — |
+| 守护进程、自动重启 | 交给操作系统的开机自启 | — |
+| 按宿主或分身划分记忆范围 | 多分身就是共用一个大脑 | — |
+| 自建评测框架 | golden 题集加一个打分脚本就够了 | 评测规模超出脚本能处理的程度 |
+| 自写各家模型的客户端 | 用 LiteLLM | — |
+| 迁移 v1 的记忆数据 | 已确认新版状态从空开始，继续使用既有笔记 | — |
+| 多用户、云端部署 | 个人系统 | — |
+| v1 插件里的各类面板 | 见 §8 | 真的每天在用 |
+| 给 AI 编码助手写的长规则文档 | AGENTS.md 不超过 50 行 | — |
+| `sys.path` hack、多套配置系统 | 用 uv workspace，配置只有三个文件 | — |
+| 自定义插件清单、hook 格式、进程内插件 API、插件市场 | MCP + Agent Skills + AGENTS.md 已经覆盖，见 §10.3 | 出现这三样表达不了的真实扩展 |
+| Obsidian 移动端适配 | 多端先覆盖不同 agent、QQ 和邮件渠道 | 有在手机 Obsidian 里使用 Ark 的真实需求 |
+| 设备之间同步 git 或 `.ark/` | 只有一台机器跑大脑，见 §3.3 | — |
+| Agent 框架（Pydantic AI、LangGraph 等） | 先实现自有简单 loop，模型调用走 LiteLLM | 出现简单 loop 无法合理支持的真实需求或明显的维护负担；行数只作参考 |
+
+## 14. 定案记录
+
+### 已确认的设计基线（2026-10-31）
+
+Q1–Q24 逐项确认后，用户于 2026-10-31 回复“整体确认”，本轮设计对齐完成。以下结论作为后续开发基线；工具参数仍待接口设计细化，数据待定项按下节验证后决定。
+
+- 产品用户、交付顺序和迁移边界：见 §0.1。
+- 单主机管理及离线成本：见 §3.3 与 ADR 0001。
+- 话题线程归属、明确选择及保存承诺：见 §4.2、§5.3。
+- 长期记忆范围、确认语义及完整会话默认不归档：见 §4.3、§5.1、§5.2。
+- 并发更新留待合并；Git 修改前快照仅覆盖本次操作涉及的文件：见 §4.4、§5.3。
+- 真实问题验收与比较条件、问答默认只读、忘记只移除当前记忆、首发安装面向愿意配置本地服务的用户：见 §0.1、§4.3、§12。
+- 单个常驻 HTTP Core，本机与远程共用，首发不提供 stdio Core：见 §3.3 与 ADR 0001。
+- Claude Code → Codex → dsh 的 M0 验收顺序，首次公开发布前三者均验收，连接配置独立：见 §10.2。
+- 保留三层架构，M2 再做自有 loop 与 LiteLLM；行数只作复杂度参考：见 §6、§12、§13。
+- ~~首发不接入外部写动作~~（v0.5 改为接入，见下节）；采集扩展只返回素材，第三方工具的确认由调用宿主负责：见 §6、§9。
+- 模型修订已确认记忆时只生成推断候选，用户接受后才替换；断点保存独立于可选抽取报告结果：见 §4.2、§4.3、§5.2。
+- 预算只约束 Ark 自己发起的模型调用，涵盖 loop 和记忆抽取；外部宿主自行管理其调用：见 §2、§6。
+- M0 只处理 Markdown 正文及基础元数据；普通笔记检索排除状态、确认日志和会话归档，记忆经专门入口保留状态：见 §4.1、§5.4。
+
+正文各节原有的"（2026-10-31 确认）"标注已移除，以本节为准。
+
+### v0.5 修订（2026-10-31）
+
+用户审阅 v0.4 后确认以下修订。
+
+**接入外部写动作**（取代"首发不接入"）。项目的两个核心需求是知识的收集、处理与复用，以及多端整合，复用包括把结果送出 vault，不能为了方便删掉。
+
+- 规则：ark-agent 中执行前确认；定时任务启用时一次性授权；外部宿主调用时由宿主负责审批。见 §2、§6。
+- 首个外部动作是邮件，优先用现成 MCP server。见 §9、§12 M3。
+
+**采集提前到 M1**：ark-bili、ark-article、`summarize` 和 AstrBot 接入从 M3 移到 M1，和接续思考同期验收；M3 只剩邮件和每日摘要。见 §0.1、§7、§12。
+
+**多端的范围**：现阶段指不同 agent、Obsidian、QQ 和邮件这些渠道；Obsidian 移动端暂不适配，插件声明仅桌面。见 §0、§8、§13。
+
+**补上的实现缺口**：
+
+- 实例锁 `.ark/core.lock` 与系统开机自启：§3.3。
+- `remember` 只写推断；确认记录通道并可一键降级：§4.3、§5.2。
+- `rev` / `base_rev` 检测过期更新，待合并文件位置：§4.2、§5.3。
+- Obsidian 记忆和历史面板直连 Core：§3.2、§8。
+- `ark.toml` 两个进程共用，预算分开计数：§6。
+
+**减法**：
+
+- 短查询改用 FTS5 表上的 `LIKE` 扫描，去掉 ripgrep：§4.1。
+- 本机连接也使用 token，不再按"是否开放局域网"分两种配置：§3.3。
+- 会话归档只供人回看，不进按需层：§5.1、§5.4。
+
+**考虑过、未采纳**：把记忆抽取挪到宿主侧。仍由 Core 在 `checkpoint` 时抽取。
+
+### 仍待定，等数据再定
+
+1. **中文检索要不要分词？** 设计先让 1–2 个字的短查询走 `LIKE` 扫描。要不要加 jieba，看真实问题题集的结果。
+2. **记忆一条一个文件，数量多了会不会太乱？** 先在 Obsidian 里排除 `ark/` 目录。按 `kind` 合并成几个文件的代价是 git diff 变粗，条目过千再看。
+3. **常驻层 2k token 够不够？** 等 M1 跑起来后，用真实数据调整。
+
