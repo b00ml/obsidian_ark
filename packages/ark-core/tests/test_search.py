@@ -122,3 +122,50 @@ def test_search_rebuilds_everything_after_the_index_is_deleted(restartable):
 
 def test_index_is_built_at_startup_under_dot_ark(restartable):
     assert (restartable.vault / ".ark" / "index.db").is_file()
+
+
+def test_search_path_narrows_to_a_directory_or_a_note(ark_server):
+    (ark_server.vault / "笔记/其他.md").write_text("# 其他\n\n黑暗森林之外\n", encoding="utf-8")
+    (ark_server.vault / "笔记/读书二/三体二.md").parent.mkdir()
+    (ark_server.vault / "笔记/读书二/三体二.md").write_text("# 二\n\n黑暗森林\n", encoding="utf-8")
+
+    everywhere = hits(ark_server, query="黑暗森林")
+    in_dir = hits(ark_server, query="黑暗森林", path="笔记/读书")
+    in_note = hits(ark_server, query="黑暗森林", path="笔记/其他.md")
+
+    assert len(everywhere) == 3
+    assert [h["path"] for h in in_dir] == ["笔记/读书/三体.md"]  # not the sibling 笔记/读书二/
+    assert [h["path"] for h in in_note] == ["笔记/其他.md"]
+
+
+def test_search_path_outside_the_vault_is_a_tool_error(ark_server):
+    result = ark_server.call("search", query="黑暗森林", path="../")
+
+    assert result.is_error
+
+
+def test_search_tags_narrow_by_frontmatter_and_inline_tags(ark_server):
+    vault = ark_server.vault
+    (vault / "a.md").write_text("---\ntags: [读书, 科幻]\n---\n# A\n\n黑暗森林\n", encoding="utf-8")
+    (vault / "b.md").write_text("---\ntags:\n  - 读书\n---\n# B\n\n黑暗森林\n", encoding="utf-8")
+    (vault / "c.md").write_text("# C\n\n黑暗森林 #科幻/经典 的讨论\n", encoding="utf-8")
+
+    def paths(**kw):
+        return sorted(h["path"] for h in hits(ark_server, query="黑暗森林", **kw))
+
+    assert paths(tags=["读书"]) == ["a.md", "b.md"]
+    assert paths(tags=["读书", "科幻"]) == ["a.md"]  # every given tag must be present
+    assert paths(tags=["#科幻/经典"]) == ["c.md"]
+    assert paths(tags=["不存在"]) == []
+
+
+def test_search_limit_caps_the_number_of_hits(ark_server):
+    for i in range(4):
+        (ark_server.vault / f"n{i}.md").write_text(f"# {i}\n\n共同词汇\n", encoding="utf-8")
+
+    assert len(hits(ark_server, query="共同词汇")) == 4
+    assert len(hits(ark_server, query="共同词汇", limit=2)) == 2
+
+
+def test_search_blank_query_is_a_tool_error(ark_server):
+    assert ark_server.call("search", query="  ").is_error

@@ -5,17 +5,21 @@ search, and rebuilt from scratch when the file is missing.
 """
 
 import os
+import re
 import sqlite3
 import threading
 from pathlib import Path
 from typing import TypedDict
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from ark_core.config import Config
+from ark_core.paths import PathGuardError, resolve_in_vault
 
 SNIPPET_RADIUS = 40
 TRIGRAM_MIN = 3
+INLINE_TAG = re.compile(r"(?:^|\s)#([\w/-]+)")
 
 
 class Hit(TypedDict):
@@ -40,12 +44,13 @@ class Index:
             finally:
                 db.close()
 
-    def search(self, query: str, limit: int) -> list[Hit]:
+    def search(self, query: str, limit: int, under: str = "", tags: list[str] = ()) -> list[Hit]:
+        """`under` is a vault-relative note or directory ("" = whole vault); `tags` must all match."""
         self.sync()
         with self._lock:
             db = self._connect()
             try:
-                return self._query(db, query, limit)
+                return self._query(db, query, limit, under, [_norm_tag(t) for t in tags])
             finally:
                 db.close()
 
@@ -54,7 +59,7 @@ class Index:
         db = sqlite3.connect(self.db_path)
         db.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS notes USING fts5("
-            "path UNINDEXED, title UNINDEXED, mtime UNINDEXED, body, tokenize='trigram')"
+            "path UNINDEXED, title UNINDEXED, tags UNINDEXED, mtime UNINDEXED, body, tokenize='trigram')"
         )
         return db
 
@@ -72,8 +77,8 @@ class Index:
             if path in known:
                 db.execute("DELETE FROM notes WHERE rowid = ?", (known[path][0],))
             db.execute(
-                "INSERT INTO notes(path, title, mtime, body) VALUES (?, ?, ?, ?)",
-                (path, _title(path, text), mtime, text),
+                "INSERT INTO notes(path, title, tags, mtime, body) VALUES (?, ?, ?, ?, ?)",
+                (path, _title(path, text), " ".join(_tags(text)), mtime, text),
             )
         for path, (rowid, _) in known.items():
             if path not in seen:
@@ -94,7 +99,7 @@ class Index:
                         continue
                     yield full.relative_to(self.vault).as_posix(), mtime
 
-    def _query(self, db: sqlite3.Connection, query: str, limit: int) -> list[Hit]:
+    def _query(self, db, query: str, limit: int, under: str, tags: list[str]) -> list[Hit]:
         terms = query.split()
         # The trigram index only serves terms of 3+ characters; shorter ones scan with LIKE.
         long_terms = [t for t in terms if len(t) >= TRIGRAM_MIN]
@@ -106,6 +111,12 @@ class Index:
         for t in short_terms:
             where.append("body LIKE ? ESCAPE '\\'")
             params.append("%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        if under:
+            where.append("(path = ? OR instr(path, ?) = 1)")
+            params += [under, under + "/"]
+        for tag in tags:
+            where.append("instr(' ' || tags || ' ', ?) > 0")
+            params.append(f" {tag} ")
         order = "rank" if long_terms else "path"
         rows = db.execute(
             f"SELECT path, title, body FROM notes WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
@@ -119,6 +130,30 @@ def _title(path: str, text: str) -> str:
         if line.startswith("# "):
             return line[2:].strip()
     return Path(path).stem
+
+
+def _norm_tag(tag: str) -> str:
+    return tag.strip().lstrip("#").lower()
+
+
+def _tags(text: str) -> list[str]:
+    """Tags from the frontmatter `tags:` property (inline or block list) and inline `#tags`."""
+    found: list[str] = []
+    body = text
+    if text.startswith("---\n") and (end := text.find("\n---", 4)) != -1:
+        body = text[end + 4 :]
+        block = False
+        for line in text[4:end].splitlines():
+            if line.startswith("tags:"):
+                value = line[5:].strip().strip("[]")
+                found += [t for t in re.split(r"[,\s]+", value) if t]
+                block = not value
+            elif block and line.lstrip().startswith("- "):
+                found.append(line.lstrip()[2:].strip())
+            elif not line.startswith((" ", "\t")):
+                block = False
+    found += [t for t in INLINE_TAG.findall(body) if not t.isdigit()]
+    return sorted({n for t in found if (n := _norm_tag(t))})
 
 
 def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
@@ -140,6 +175,18 @@ def register(mcp: MCPServer, config: Config) -> None:
     index.sync()
 
     @mcp.tool()
-    def search(query: str, limit: int = 10) -> list[Hit]:
-        """Search notes. Each hit has the note's path, title, a snippet and the 1-based line."""
-        return index.search(query, limit)
+    def search(
+        query: str, path: str | None = None, tags: list[str] | None = None, limit: int = 10
+    ) -> list[Hit]:
+        """Search notes; words are ANDed. `path` limits to a directory or note, `tags` to notes
+        carrying all of them. Each hit has the note's path, title, a snippet and the 1-based line."""
+        if not query.strip():
+            raise ToolError("query is empty")
+        under = ""
+        if path:
+            try:
+                target = resolve_in_vault(config.vault, path)
+            except PathGuardError as e:
+                raise ToolError(str(e)) from e
+            under = target.relative_to(config.vault.resolve()).as_posix().removesuffix(".")
+        return index.search(query, limit, under, tags or [])
