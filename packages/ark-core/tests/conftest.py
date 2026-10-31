@@ -75,7 +75,7 @@ class ArkServer:
         return result.content[0].text
 
 
-def _wait_until_listening(proc: subprocess.Popen, port: int) -> None:
+def _wait_until_listening(proc: subprocess.Popen, port: int, log: Path) -> None:
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -98,14 +98,17 @@ def ark_server(tmp_path):
         f'[core]\nlisten = "127.0.0.1:{port}"\n',
         encoding="utf-8",
     )
+    # stderr goes to a file: an unread pipe fills up and blocks the server.
+    log = tmp_path / "ark-serve.log"
+    logfile = log.open("wb")
     proc = subprocess.Popen(
         [sys.executable, "-m", "ark_core", "serve"],
         cwd=vault,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stdout=logfile,
+        stderr=subprocess.STDOUT,
     )
     try:
-        _wait_until_listening(proc, port)
+        _wait_until_listening(proc, port, log)
         yield ArkServer(vault, port, token=None)
     finally:
         proc.terminate()
@@ -113,4 +116,4 @@ def ark_server(tmp_path):
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
-        proc.stderr.close()
+        logfile.close()
