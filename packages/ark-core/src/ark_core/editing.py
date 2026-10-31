@@ -50,7 +50,14 @@ def register(mcp: MCPServer, config: Config) -> None:
         """Replace the one occurrence of `find` in a note with `replace`. One git commit per call."""
 
         def transform(text: str) -> str:
-            return text.replace(find, replace, 1)
+            if not find:
+                raise ToolError("find must not be empty")
+            count = text.count(find)
+            if count == 0:
+                raise ToolError(f"find text not found in {path}")
+            if count > 1:
+                raise ToolError(f"find text matches {count} times in {path}; make it unique")
+            return text.replace(find, replace)
 
         _edit(config, host, "patch", path, transform)
         return f"patched {path}"
