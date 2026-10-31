@@ -1,0 +1,73 @@
+"""The Codex and dsh connection examples parse, point at the same Core, and carry no literal token."""
+
+import json
+import re
+import tomllib
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+CORE_URL = "http://127.0.0.1:8650/mcp"
+
+
+class _JsExpr(str):
+    """A `!!js` scalar: dsh evaluates it at startup, so here it is only the source text."""
+
+
+class _DshLoader(yaml.SafeLoader):
+    pass
+
+
+_DshLoader.add_constructor("tag:yaml.org,2002:js", lambda loader, node: _JsExpr(loader.construct_scalar(node)))
+
+
+def _readme_section(heading: str) -> str:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.DOTALL | re.MULTILINE)
+    assert match, f"README.md has no '## {heading}' section"
+    return match.group(1)
+
+
+def test_claude_code_and_example_hosts_use_the_same_core_url():
+    claude = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["ark-core"]
+    assert claude["url"] == CORE_URL
+
+
+def test_codex_example_is_one_http_server_with_bearer_token_from_env():
+    path = ROOT / "examples" / "codex" / "config.toml"
+    text = path.read_text(encoding="utf-8")
+    servers = tomllib.loads(text)["mcp_servers"]
+    assert list(servers) == ["ark-core"]
+    assert servers["ark-core"] == {"url": CORE_URL, "bearer_token_env_var": "ARK_TOKEN"}
+    assert "Bearer" not in text  # the token is read from the environment, never written here
+
+
+def test_dsh_example_is_one_streamable_http_entry_with_bearer_token_from_env():
+    path = ROOT / "examples" / "dsh" / "cordis.patch.yml"
+    patch = yaml.load(path.read_text(encoding="utf-8"), Loader=_DshLoader)
+    assert isinstance(patch, list) and len(patch) == 1
+    entries = patch[0]["insert"]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["name"] == "@deepseek-ai/dsh-mcp-client"
+    config = entry["config"]
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,32}", config["serverName"])
+    assert config["transport"] == "streamable-http"
+    assert config["url"] == CORE_URL
+    authorization = config["headers"]["Authorization"]
+    assert isinstance(authorization, _JsExpr), "Authorization must be a !!js expression, not a literal token"
+    assert "process.env.ARK_TOKEN" in authorization
+
+
+def test_readme_marks_codex_and_dsh_as_pending_acceptance():
+    for heading in ("接入 Codex", "接入 dsh"):
+        section = _readme_section(heading)
+        assert "待验收" in section
+        assert "手动验收" in section
+
+
+def test_readme_manual_acceptance_lists_steps_and_release_prerequisite():
+    section = _readme_section("Codex 与 dsh 的手动验收")
+    for phrase in ("没找到", "撤销", "Comments", "首次公开发布"):
+        assert phrase in section

@@ -44,3 +44,60 @@ uv run pytest
 - 插件 Skill 命名空间：`/<插件名>:<skill 名>`，即 `/ark:ask`；插件 MCP 工具全名形如 `mcp__plugin_ark_ark-core__search`。[skills](https://code.claude.com/docs/en/skills)、[mcp](https://code.claude.com/docs/en/mcp)
 - 本地加载：`claude --plugin-dir <目录>`，只对当前会话生效，不写入设置。[plugins/create](https://code.claude.com/docs/en/plugins/create)
 - 清单检查：`claude plugin validate .`（通过，只对缺少 version、description、author 给出警告，这些都是可选项）。
+
+## 接入 Codex
+
+**状态：待验收。** 通过下方"Codex 与 dsh 的手动验收"之前，不标记为"已支持"。
+
+原生示例是 [examples/codex/config.toml](examples/codex/config.toml)：`~/.codex/config.toml` 里一个 `[mcp_servers.ark-core]` 表，HTTP 服务用 `url`，token 用 `bearer_token_env_var` 指向环境变量名，文件里没有 token。`ask` Skill 与其他宿主共用 `skills/ask/SKILL.md`，不改内容。
+
+1. 同 Claude Code 的第 1、2 步：知识库里 `ark init`，再 `ark serve --config <知识库>/ark.toml` 保持运行。
+2. 把示例里的表并入 `~/.codex/config.toml`（已有 `[mcp_servers.*]` 时并列追加）；或运行 `codex mcp add ark-core --url http://127.0.0.1:8650/mcp --bearer-token-env-var ARK_TOKEN`。
+3. 让 `ARK_TOKEN` 在启动 Codex 的环境里可见，命令同 Claude Code 的第 3 步。
+4. 安装 Skill：把 `skills/ask` 整个目录复制到 `~/.agents/skills/ask`（用户级，任何目录下都生效），或复制到知识库仓库的 `.agents/skills/ask`。Codex 从当前目录向上到含 `.git` 的项目根逐级查找 `.agents/skills`。`SKILL.md` 改动后需要重新复制。Git Bash：`mkdir -p ~/.agents/skills && cp -r skills/ask ~/.agents/skills/`；PowerShell：`New-Item -ItemType Directory -Force $HOME\.agents\skills; Copy-Item -Recurse skills\ask $HOME\.agents\skills\ask`。
+5. 在知识库目录运行 `codex`。`/mcp` 应列出 `ark-core` 的工具，`/skills` 应列出 `ask`；然后直接提问，或用 `$ask` 显式触发。
+
+### 核对依据
+
+2026-10-31 核对。本机没有安装 Codex，OpenAI 文档站（`developers.openai.com/codex/mcp`、`/codex/skills`）对命令行抓取返回 403，没能读到页面原文，以下以官方仓库 `openai/codex` 的 schema 与源码为准（最新发布 `rust-v0.166.0`，核对的提交 `67f0994`）：
+
+- 配置表与键：`codex-rs/core/config.schema.json` 的 `mcp_servers`（键为服务名，每个值只允许 schema 列出的字段，含 `url`、`bearer_token_env_var`、`http_headers`、`env_http_headers`、`startup_timeout_sec`、`enabled`）。[config.schema.json](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json)
+- HTTP 与 token 语义：带 `url` 的条目是 Streamable HTTP，不能再写 `command`、`args`、`env`；`bearer_token_env_var` 是环境变量名，请求带 `Authorization: Bearer <token>`，密钥必须来自环境。[mcp_types.rs](https://github.com/openai/codex/blob/main/codex-rs/config/src/mcp_types.rs)
+- 命令行写法与服务名字符：`codex mcp add <name> --url <URL> --bearer-token-env-var <ENV_VAR>`；服务名只允许 ASCII 字母数字和 `- _ : @ / .`。[mcp_cmd.rs](https://github.com/openai/codex/blob/main/codex-rs/cli/src/mcp_cmd.rs)
+- Skill 目录：用户级 `~/.agents/skills`（旧位置 `$CODEX_HOME/skills` 已弃用），仓库级为项目根到当前目录之间每一级的 `.agents/skills`，项目根标记默认 `.git`。[host_roots.rs](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs)
+- Skill 格式：`SKILL.md` 以 `---` 包围的 YAML 头，`name`（至多 64 字符）和非空 `description`，与 `skills/ask/SKILL.md` 一致。[parser.rs](https://github.com/openai/codex/blob/main/codex-rs/skills/src/parser.rs)
+- 斜杠命令 `/mcp`、`/skills` 存在：[slash_command.rs](https://github.com/openai/codex/blob/main/codex-rs/tui/src/slash_command.rs)。`$ask` 显式触发来自官方文档的搜索摘要，源码里没有逐项核对。
+
+## 接入 dsh
+
+**状态：待验收。** 通过下方"Codex 与 dsh 的手动验收"之前，不标记为"已支持"。
+
+原生示例是 [examples/dsh/cordis.patch.yml](examples/dsh/cordis.patch.yml)：dsh 的 Cordis 补丁层，用 `insert` 追加一个 `@deepseek-ai/dsh-mcp-client` 插件实例，一个 MCP server 一个条目，`transport: streamable-http`。token 用 `!!js` 表达式在 dsh 进程里读环境变量 `ARK_TOKEN`，文件里没有 token。`!!js` 是 Cordis 的自定义标签，普通 YAML 解析器要注册该标签才能读。
+
+1. 同 Claude Code 的第 1、2 步：知识库里 `ark init`，再 `ark serve --config <知识库>/ark.toml` 保持运行。
+2. 让 `ARK_TOKEN` 在启动 dsh 的环境里可见，命令同 Claude Code 的第 3 步。没设置时表达式得到 `Bearer undefined`，服务返回 401。
+3. 带补丁启动：`dsh --profile web --patch <本仓库>/examples/dsh/cordis.patch.yml`。要长期使用，把条目并入 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`（`DSH_HOME` 默认 `~/.dsh`）。`dsh --profile web --patch <文件> --dump-config` 可以先看合成后的配置里有没有 `mcp-ark-core`。
+4. 安装 Skill：dsh 的 `dsh-skill-filesystem` 按顺序查找 `<项目>/.dsh/skills`、`<项目>/.agents/skills`、`~/.dsh/skills`、`~/.agents/skills`（可用 `DSH_AGENTS_HOME` 改），只认 `<目录>/<name>/SKILL.md`。把 `skills/ask` 复制到 `~/.agents/skills/ask` 即可，与 Codex 共用同一份；项目根是最近含 `.git` 的祖先目录。
+5. 启动后工具名为 `mcp__ark-core__search` 等；提问，或让模型通过 `skill` 工具加载 `ask`。连接失败时 `failOnStartupError` 默认 `false`，dsh 不报错，只是没有这些工具，要看日志排查。
+
+### 核对依据
+
+2026-10-31 核对，本机 dsh `0.1.0-rc.7`，随包的 `@deepseek-ai/dsh-mcp-client` `0.1.0-rc.8`，官方仓库 `deepseek-ai/deepseek-harness` master `ce7073d`：
+
+- MCP 客户端配置：`transport`（`stdio` 或 `streamable-http`）、`serverName`（`[A-Za-z0-9_-]{1,32}`，唯一）、`url`、`headers`、`failOnStartupError`、`reconnect`；示例里 `Authorization: !!js '`Bearer ${process.env.MCP_TOKEN}`'` 的写法即本仓库示例所用。[mcp-client README](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)
+- 补丁层：profile 目录里的 `cordis.patch.yml` 是顶层数组，支持按 id 改配置和 `insert`；`--patch` 可叠加。`dsh --profile web --patch examples/dsh/cordis.patch.yml --dump-config` 已确认合成配置包含 `mcp-ark-core` 条目（只验证配置合成，没有连接 Core）。
+- Skill 加载：`dsh-skill-filesystem` 与 `dsh-tool-skill` README（随 npm 包安装，目录 `@deepseek-ai/dsh/node_modules/@deepseek-ai/`）。web 档案默认合成的是 `standard` 预设，由预设挂载这两个插件；`headless` 档案直接启用。没有实机运行确认 `ask` 出现在技能目录里。
+
+## Codex 与 dsh 的手动验收
+
+Claude Code、Codex、dsh 三个宿主都通过 M0 验收并记录版本，是首次公开发布的前提。通过前，README 和 `docs/design.md` §10.2 都不把 Codex、dsh 标为"已支持"。验收按 Claude Code、Codex、dsh 的顺序手动做，不进 CI。
+
+在每个宿主上按下面做一遍，Skill 与连接都按上面各自的章节装好：
+
+1. 提一个知识库里有答案的问题，答案里每个结论都标注笔记路径，路径指向真实存在的笔记。
+2. 提一个笔记里没有答案的问题，回答"没找到"，不编造。
+3. 让它写一篇新笔记，确认文件落盘，`git log` 里出现提交 `ark(<host>): write <路径>`，`<host>` 是 `codex` 或 `dsh`。
+4. 让它撤销这次写入，确认笔记回到写入前的状态，`git log` 里能看到撤销的提交。
+5. 把结果记在 `.scratch/m0-core-qa/issues/11-codex-and-dsh.md` 的 Comments：宿主版本（`codex --version`、`dsh --version`）、日期、上面四步各自的结果，失败时写现象和日志。
+
+四步都通过后，才在 README 对应章节和 `docs/design.md` §10.2 的表里把该宿主标为已支持，并写上通过验收的版本。

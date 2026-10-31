@@ -1,0 +1,17 @@
+# dsh（DeepSeek Harness）连接 Ark Core 的示例。状态：待验收，见 README 的"接入 dsh"。
+#
+# 这是一份 Cordis 补丁层：顶层是数组，用 insert 追加一个 MCP 客户端插件实例，
+# 一个 MCP server 对应一个条目。放法见 README：
+#   dsh --profile web --patch <本仓库>/examples/dsh/cordis.patch.yml
+# 或把条目并入 $DSH_HOME/profiles/<profile>/cordis.patch.yml。
+#
+# token 不写在这里。!!js 表达式在 dsh 进程里求值，读取启动 dsh 的环境里的 ARK_TOKEN。
+- insert:
+    - id: mcp-ark-core
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: ark-core
+        transport: streamable-http
+        url: http://127.0.0.1:8650/mcp
+        headers:
+          Authorization: !!js '`Bearer ${process.env.ARK_TOKEN}`'
