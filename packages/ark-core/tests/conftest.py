@@ -5,14 +5,18 @@ tool results and vault files. Nothing imports ark_core internals.
 """
 
 import asyncio
+import http.client
+import json
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import httpx2
 import pytest
 from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 
 NOTES = {
     "笔记/方舟计划.md": "# 方舟计划\n\n第一行：目标\n第二行：范围\n第三行：风险\n第四行：里程碑\n",
@@ -51,19 +55,25 @@ def make_vault(root: Path) -> Path:
 
 
 class ArkServer:
-    """A running `ark serve` plus a way to call its tools."""
+    """A running `ark serve` plus ways to talk to it.
 
-    def __init__(self, vault: Path, port: int, token: str | None):
+    `call`/`text` use the MCP client with the valid Bearer token. `post` sends a raw
+    `initialize` request so tests control Authorization, Host and Origin exactly.
+    """
+
+    def __init__(self, vault: Path, port: int, token: str, log: Path):
         self.vault = vault
         self.port = port
-        self.token = token  # unused until auth lands (ticket 02)
+        self.token = token
+        self.log = log
         self.url = f"http://127.0.0.1:{port}/mcp"
 
     def call(self, tool: str, **arguments):
         """Call one tool in a fresh MCP session; returns the CallToolResult."""
 
         async def run():
-            async with Client(self.url) as client:
+            http_client = httpx2.AsyncClient(headers={"Authorization": f"Bearer {self.token}"})
+            async with http_client, Client(streamable_http_client(self.url, http_client=http_client)) as client:
                 return await client.call_tool(tool, arguments)
 
         return asyncio.run(run())
@@ -73,6 +83,43 @@ class ArkServer:
         result = self.call(tool, **arguments)
         assert not result.is_error, result.content
         return result.content[0].text
+
+    def post(self, headers: dict[str, str | None] | None = None) -> int:
+        """POST an MCP `initialize` and return the HTTP status.
+
+        Defaults carry the valid token and a local Host. `headers` overrides them;
+        a value of None drops that header (e.g. `{"Authorization": None}`).
+        """
+        merged: dict[str, str | None] = {
+            "Authorization": f"Bearer {self.token}",
+            "Host": f"127.0.0.1:{self.port}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        merged.update(headers or {})
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            }
+        )
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.putrequest("POST", "/mcp", skip_host=True, skip_accept_encoding=True)
+            for name, value in merged.items():
+                if value is not None:
+                    conn.putheader(name, value)
+            conn.putheader("Content-Length", str(len(body.encode())))
+            conn.endheaders(body.encode())
+            return conn.getresponse().status
+        finally:
+            conn.close()
 
 
 def _wait_until_listening(proc: subprocess.Popen, port: int, log: Path) -> None:
@@ -88,32 +135,56 @@ def _wait_until_listening(proc: subprocess.Popen, port: int, log: Path) -> None:
     raise RuntimeError("ark serve did not start listening in time")
 
 
+def _read_token(vault: Path) -> str:
+    for line in (vault / ".env").read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        if key == "ARK_TOKEN":
+            return value
+    raise AssertionError(".env has no ARK_TOKEN")
+
+
 @pytest.fixture
-def ark_server(tmp_path):
-    """Start `ark serve` against a fresh temp vault; stop it after the test."""
-    vault = make_vault(tmp_path)
-    port = _free_port()
-    (vault / "ark.toml").write_text(
-        f'vault = "{vault.as_posix()}"\nreadonly = ["raw/"]\n\n'
-        f'[core]\nlisten = "127.0.0.1:{port}"\n',
-        encoding="utf-8",
-    )
-    # stderr goes to a file: an unread pipe fills up and blocks the server.
-    log = tmp_path / "ark-serve.log"
-    logfile = log.open("wb")
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "ark_core", "serve"],
-        cwd=vault,
-        stdout=logfile,
-        stderr=subprocess.STDOUT,
-    )
-    try:
+def start_ark(tmp_path):
+    """Factory: `start_ark(core_toml="...")` runs `ark init` and `ark serve` on a fresh vault.
+
+    `core_toml` is appended inside the `[core]` table of ark.toml. Servers are stopped after the test.
+    """
+    running: list[tuple[subprocess.Popen, object]] = []
+
+    def start(core_toml: str = "") -> ArkServer:
+        vault = make_vault(tmp_path)
+        port = _free_port()
+        (vault / "ark.toml").write_text(
+            f'vault = "{vault.as_posix()}"\nreadonly = ["raw/"]\n\n'
+            f'[core]\nlisten = "127.0.0.1:{port}"\n{core_toml}',
+            encoding="utf-8",
+        )
+        subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=vault, check=True, capture_output=True)
+        # stderr goes to a file: an unread pipe fills up and blocks the server.
+        log = tmp_path / "ark-serve.log"
+        logfile = log.open("wb")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ark_core", "serve"],
+            cwd=vault,
+            stdout=logfile,
+            stderr=subprocess.STDOUT,
+        )
+        running.append((proc, logfile))
         _wait_until_listening(proc, port, log)
-        yield ArkServer(vault, port, token=None)
-    finally:
+        return ArkServer(vault, port, _read_token(vault), log)
+
+    yield start
+
+    for proc, logfile in running:
         proc.terminate()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
         logfile.close()
+
+
+@pytest.fixture
+def ark_server(start_ark):
+    """`ark serve` against a fresh temp vault with default config."""
+    return start_ark()
