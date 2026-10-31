@@ -108,6 +108,7 @@ def test_lock_is_released_on_normal_exit(tmp_path):
         f'vault = "{vault.as_posix()}"\n\n[core]\nlisten = "127.0.0.1:{port}"\n',
         encoding="utf-8",
     )
+    subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=vault, check=True, capture_output=True)
     first = _start_serve(vault, tmp_path / "first.log")
     try:
         _wait_until_listening(first, port)
