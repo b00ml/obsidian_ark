@@ -10,7 +10,7 @@ import os
 import posixpath
 import re
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -139,6 +139,30 @@ def _wikilink_target(index: Index, source: str, old_target: str, src: str, dst: 
     return "/".join(parts) + (".md" if has_md else "")
 
 
+def _markdown_url(new_source: str, old_url: str, dst: str) -> str:
+    """The url of `[text](old_url)` after its target became `dst`, in the same style:
+    vault-absolute or relative (with or without `./`), `.md` kept or left out,
+    percent-encoded or not, `<...>` wrapping, `#fragment` and `?query` kept."""
+    wrapped = old_url.startswith("<")
+    inner = old_url[1:-1] if wrapped else old_url
+    cut = re.search(r"[#?]", inner)
+    path, tail = (inner[: cut.start()], inner[cut.start() :]) if cut else (inner, "")
+    target = dst if unquote(path).endswith(".md") else dst.removesuffix(".md")
+    if path.startswith("/"):
+        new = "/" + target
+    else:
+        parent = posixpath.dirname(new_source)
+        new = posixpath.relpath("/" + target, "/" + parent)
+        if path.startswith("./") and not new.startswith("."):
+            new = "./" + new
+    if "%" in path:
+        new = quote(new, safe="/")
+    elif " " in new and not wrapped:
+        new = new.replace(" ", "%20")
+    new += tail
+    return f"<{new}>" if wrapped else new
+
+
 def rewrite_links(old: Index, new: Index, source: str, text: str, src: str, dst: str) -> str:
     """`text` of note `source` with its links to `src` (or, when `source` is `src`, all
     links its move would break) re-pointed at `dst`. Links that still resolve to the
@@ -158,7 +182,8 @@ def rewrite_links(old: Index, new: Index, source: str, text: str, src: str, dst:
             lead, trail = old_text[: len(old_text) - len(old_text.lstrip())], old_text[len(old_text.rstrip()) :]
             replacement = lead + replacement + trail
         else:
-            continue
+            span = m.span("murl")
+            replacement = _markdown_url(new_source, m["murl"], moved(target))
         pieces += [text[last : span[0]], replacement]
         last = span[1]
     return "".join(pieces) + text[last:]
@@ -203,11 +228,18 @@ def register(mcp: MCPServer, config: Config) -> None:
         old = Index(notes)
         new = Index(sorted((set(notes) - {src_rel}) | {dst_rel}))
         rewritten: dict[str, str] = {}
+        readonly_skipped: list[str] = []
         for note in notes:
             text = read_text(config.vault, note)
             updated = rewrite_links(old, new, note, text, src_rel, dst_rel)
-            if updated != text:
-                rewritten[note] = updated
+            if updated == text:
+                continue
+            try:
+                resolve_for_write(config.vault, note, config.readonly)
+            except PathGuardError:
+                readonly_skipped.append(note)
+                continue
+            rewritten[note] = updated
 
         def apply() -> None:
             for note, text in rewritten.items():
@@ -216,4 +248,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             src_path.replace(dst_path)
 
         commit_paths(config, host, "move", f"{src_rel} -> {dst_rel}", sorted({src_rel, dst_rel, *rewritten}), apply)
-        return f"moved {src_rel} -> {dst_rel}; updated links in {len(rewritten)} notes"
+        summary = f"moved {src_rel} -> {dst_rel}; updated links in {len(rewritten)} notes"
+        if readonly_skipped:
+            summary += f"; left unchanged, read-only: {', '.join(readonly_skipped)}"
+        return summary
