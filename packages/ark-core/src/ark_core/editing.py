@@ -1,8 +1,10 @@
 """The `patch` and `set_props` tools: partial edits of an existing note."""
 
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -76,6 +78,57 @@ def replace_section(text: str, heading: str, content: str, path: str) -> str:
     return "".join(lines[:start]) + heading_line + new_body + "".join(lines[end:])
 
 
+_BARE = re.compile(r"^\w[\w .\-/]*$")
+_RESERVED = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
+_KEY = re.compile(r"""^[^\s#:'"\[\]{}&*!|>%@`,-][^:\r\n]*$""")
+_KEY_LINE = re.compile(r"^([^\s#:][^:]*?):(?:\s|$)")
+
+
+def _yaml_value(value: object) -> str:
+    """Render a value on one line: plain when unambiguous, else JSON (which is valid YAML)."""
+    if isinstance(value, str) and _BARE.match(value) and not value.endswith(" "):
+        try:
+            float(value)
+        except ValueError:
+            if value.lower() not in _RESERVED:
+                return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def set_frontmatter(text: str, props: dict[str, object], path: str) -> str:
+    """Set top-level frontmatter keys; every other line, comment and the body stay as they are."""
+    for key in props:
+        if not _KEY.match(key) or key != key.rstrip():
+            raise ToolError(f"not a usable property name: {key!r}")
+    lines = text.splitlines(keepends=True)
+    eol = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        block = "".join(f"{k}: {_yaml_value(v)}{eol}" for k, v in props.items())
+        return f"---{eol}{block}---{eol}{text}"
+    close = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
+    if close is None:
+        raise ToolError(f"frontmatter in {path} is not closed with ---")
+    for key, value in props.items():
+        new = f"{key}: {_yaml_value(value)}{eol}"
+        start = next(
+            (i for i in range(1, close) if (m := _KEY_LINE.match(lines[i])) and m[1] == key), None
+        )
+        if start is None:
+            lines[close:close] = [new]
+            close += 1
+            continue
+        end = start + 1
+        while end < close and (
+            lines[end][:1] in " \t\r\n" or lines[end].startswith("-")
+        ):
+            end += 1
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        lines[start:end] = [new]
+        close -= (end - start) - 1
+    return "".join(lines)
+
+
 def register(mcp: MCPServer, config: Config) -> None:
     @mcp.tool()
     def patch(
@@ -111,3 +164,11 @@ def register(mcp: MCPServer, config: Config) -> None:
 
         _edit(config, host, "patch", path, transform)
         return f"patched {path}"
+
+    @mcp.tool()
+    def set_props(path: str, props: dict[str, Any], host: str = "unknown") -> str:
+        """Set frontmatter properties of a note; other fields and the body are kept. One git commit per call."""
+        if not props:
+            raise ToolError("props must not be empty")
+        _edit(config, host, "set_props", path, lambda text: set_frontmatter(text, props, path))
+        return f"updated properties of {path}"
