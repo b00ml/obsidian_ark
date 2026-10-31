@@ -1,6 +1,6 @@
 # Ark v2 设计文档
 
-> 状态：设计基线 v0.5 · 2026-10-31 · 确认记录与 v0.5 修订见 §14；工具参数仍为草案，数据待定项见 §14
+> 状态：设计基线 v0.7 · 2026-10-31 · 确认记录与 v0.5–v0.7 修订见 §14；工具参数与插件 API 仍为草案，数据待定项见 §14
 > 背景分析见 v1 仓库 `main/docs/research/重构/`
 
 ## 0. 定义
@@ -10,8 +10,11 @@
 两个核心需求：**知识的收集、处理与复用**，以及**多端整合**（多个宿主和渠道共用一个大脑）。现阶段的"多端"指不同 agent（Claude Code、Codex、dsh、自带 agent）、Obsidian、QQ（经 AstrBot）和邮件这些渠道；Obsidian 移动端暂不适配。复用既包括检索问答和接续思考，也包括把结果送出 vault，比如发邮件或推送摘要。
 
 - 可以独立使用：自带 agent loop 和 Obsidian 插件。
+- 可以按功能扩展：任务管理、产出工坊、采集这类需要界面、定时运行和 Ark 自身能力的功能，做成 Ark 插件（§10.3），可单独启用和卸载。
 - 也可以整体作为标准 MCP 服务，给外部 Agent（Claude Code、AstrBot 等）调用。
-- "多分身"指多个宿主共用一个大脑：同一套记忆和 Live State，换宿主、换设备都能接着想。实现方式是只跑一个 ark-core，所有宿主和设备都连它，而不是在设备之间同步状态（见 §3.3）。
+- "多分身"指多个宿主共用一个大脑：同一套记忆和 Live State，换宿主、换设备都能接着想。实现方式是只跑一个 Ark 服务，所有宿主和设备都连它，而不是在设备之间同步状态（见 §3.3）。
+
+Ark 本身就是一个 agent：Core、自带 agent 和 Ark 插件运行在同一个常驻进程里（§3.3）。只想把 Ark 当 MCP 服务用时，不启用 agent 和插件即可。
 
 ### 0.1 产品范围与重构边界
 
@@ -24,8 +27,8 @@
 ## 1. 设计原则
 
 1. **文件即真源。** vault 里的 Markdown 是唯一真相。索引、缓存都是派生物，删了能重建。
-2. **授权范围内写入，事后撤销。** 普通问答默认只读；用户要求写入后，在对应范围内直接执行，每次自动打 git 快照，可以一键回滚。vault 以外的写动作 git 撤销不了，改为执行前确认（§2 第 3 条）。
-3. **可执行能力经 MCP 暴露，工作流写成 Skill。** 自家 agent 和外部宿主用同一套 MCP 工具和同一批 Skill，没有内部捷径。不是所有扩展都要做成 MCP，分类见 §10。
+2. **授权范围内写入，事后撤销。** 普通问答默认只读；用户要求写入后，在对应范围内直接执行，每次操作自动建一个快照，可以一键回滚。vault 以外的写动作 git 撤销不了，改为执行前确认（§2 第 3 条）。
+3. **可执行能力经 MCP 暴露，工作流写成 Skill。** 自家 agent 和外部宿主用同一套 MCP 工具和同一批 Skill，没有内部捷径。Ark 插件注册的工具同样导出成 MCP。不是所有扩展都要做成 MCP，分类见 §10。
 4. **推断和结论分开。** Agent 的猜测和用户确认过的结论在数据上区分开；已确认记忆保留用户明确表态的依据或针对具体条目的确认记录。
 5. **做减法。** 每加一个状态、开关、配置项，都要有当下的真实需求。用不上的就删。
 
@@ -36,7 +39,7 @@
 | # | 约束 | 原因 |
 |---|---|---|
 | 1 | 原始素材目录（如 `raw/`）只读，由路径守卫强制 | 原始素材丢了无法恢复 |
-| 2 | 每次 vault 写入都有 git 快照 | 这是回滚的前提 |
+| 2 | 每次 vault 写入都能撤销：一次用户操作或一次定时任务运行对应一个快照（现阶段用 git，§4.4） | 这是回滚的前提 |
 | 3 | 发邮件、发消息、对外发布等外部写动作，在 ark-agent 中执行前需用户确认；定时任务在用户启用时一次性授权；外部宿主调用时由宿主负责审批（§6） | git 管不到 vault 以外的东西 |
 | 4 | Ark 自己发起的模型调用受单次会话和每日 token 预算限制，包括自有 loop 与记忆抽取；外部宿主的模型调用由宿主管理 | 防止 Ark 自有调用失控，不承诺约束外部宿主的计费 |
 | 5 | 凭据只放 `.env`，不进仓库、不进 vault、不进日志 | 防止泄露 |
@@ -46,18 +49,20 @@
 ## 3. 架构分层
 
 ```
-ark-obsidian   TS 插件：聊天面板、命令按钮、记忆面板、历史面板（M2）
-      │  聊天：OpenAI 兼容 SSE → ark-agent
-      │  记忆、历史面板：直接经 MCP → ark-core
-ark-agent      Python：agent loop、Skill 加载、外部写动作确认、确定性批处理（M2）
-      │  只经 MCP
-ark-core       Python：vault / context / memory / history + MCP HTTP server（M0 起）
+ark-obsidian   TS 插件：聊天面板、命令按钮、记忆面板、历史面板，以及 Ark 插件的视图（M2a 起基础面板，M2b 起插件视图）
+      │  HTTP → ark serve（MCP、/v1、/v1/plugins）
+ark serve      一个 Python 常驻进程，内含：
+  ark-agent      agent loop、Skill 加载、外部写动作确认、调度器、Ark 插件宿主（M2a 起 loop，M2b 起调度和插件）
+      │          只经 MCP 客户端接口调用 Core，不直接调内部函数
+  ark-core       vault / context / memory / history + MCP 工具（M0 起）
 
 扩展 MCP       各自独立进程，不写 vault（采集类 M1，邮件 M3）
                采集类（ark-bili、ark-article）只返回素材
                外部写动作类（如邮件）只作用于 vault 以外的系统
-外部宿主直接连接同一个 ark-core；需要采集或外部动作时另连扩展 MCP，并加载 skills/
+外部宿主直接连接同一个 ark serve；需要采集或外部动作时另连扩展 MCP，并加载 skills/
 ```
+
+ark-core、ark-agent 仍是两个独立的包，边界照旧（§3.2）；部署上合成一个进程，只有一个端口、一个 token、一个开机自启项。
 
 ### 3.1 仓库结构
 
@@ -65,8 +70,12 @@ ark-core       Python：vault / context / memory / history + MCP HTTP server（M
 main/                未来公开仓库的根目录
   packages/
     ark-core/        四子系统 + MCP server
-    ark-agent/       loop + /v1 SSE + pipelines
-    ark-obsidian/    TS 插件
+    ark-agent/       loop + /v1 SSE + 调度器 + 插件宿主
+    ark-obsidian/    TS 插件 + 插件视图加载
+  plugins/           Ark 插件，每个一个目录：后端（Python）+ 界面（TS），见 §10.3
+    tasks/           任务管理（M2b）
+    workshop/        产出工坊（M3）
+    collect/         采集（M3）
   extensions/
     ark-bili/        B 站元信息、字幕、转写
     ark-article/     公众号/网页文章抓取清洗
@@ -82,18 +91,20 @@ Python 部分用一个 uv workspace 管理，不改 `sys.path`。插件用 npm �
 
 ### 3.2 依赖规则
 
-- `ark-agent` 不 import `ark-core`，只通过 MCP 客户端调用。
+- `ark-agent` 不 import `ark-core` 的内部模块，只通过 MCP 客户端接口调用（同进程时走进程内传输，不经网络）。这样外部宿主能用的工具和自带 agent 完全一致。
 - 扩展不 import `ark-core`，也互不 import。扩展只返回内容（文本、元信息），由调用方通过 `ark-core` 写入 vault。
 - vault 文件只有 `ark-core` 会写（用户在 Obsidian 里手动编辑除外）。
-- ark-obsidian 的记忆面板和历史面板直接调用 ark-core 的 MCP 工具，和外部宿主走同一套工具，不经 ark-agent。
+- ark-obsidian 的记忆面板和历史面板直接调用 ark-core 的 MCP 工具，和外部宿主走同一套工具，不经 agent loop。
+- Ark 插件后端只通过 `ctx` 使用 Ark 能力，不直接 import `ark-core` 或其他插件；写 vault 也经 ark-core。插件之间不互相依赖。
 
 ### 3.3 进程和端口
 
 | 进程 | 传输 | 默认监听 |
 |---|---|---|
-| ark-core | MCP Streamable HTTP，所有宿主连接同一个常驻服务 | `127.0.0.1:8650`（`/mcp`） |
-| ark-agent | OpenAI 兼容 `/v1/chat/completions` SSE | `127.0.0.1:8643` |
+| ark serve | `/mcp`：MCP Streamable HTTP，Core 工具和 Ark 插件工具都在这里；`/v1/chat/completions`：OpenAI 兼容 SSE（M2）；`/v1/plugins/<name>/...`：插件界面接口（M2） | `127.0.0.1:8650` |
 | 扩展 | MCP stdio 或 HTTP | 由宿主拉起 |
+
+M0、M1 的 `ark serve` 只有 `/mcp`；M2 起 agent 和插件宿主加进同一个进程。`ark.toml` 里不启用 agent 时，进程只提供 Core 工具。
 
 HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Bearer token：`ark init` 生成 token 写入 `.env`，宿主配置引用它。本机其他进程和浏览器页面也能访问 `127.0.0.1`，所以本机不免 token。
 
@@ -101,7 +112,7 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 **只有一台机器跑大脑。** 一个知识库的 ark-core 和 git 只在一台主机上运行，其他设备和宿主连接它。笔记内容可独立同步，同步配置需排除 `.git/` 和 `.ark/`；主机离线时，其他设备仍可使用已有笔记，但接续、记忆和 Ark 写入均需等待主机恢复。取舍见 [ADR 0001](adr/0001-single-host-state.md)。
 
-**单进程运行路径**：从 M0 起，同一知识库仅有一个常驻 Core，本机和远程宿主都通过 HTTP 连接它；首发不提供各宿主自行启动 stdio Core 的路径。
+**单进程运行路径**：从 M0 起，同一知识库只有一个常驻 `ark serve`，本机和远程宿主都通过 HTTP 连接它；首发不提供各宿主自行启动 stdio Core 的路径。
 
 - **实例锁**：`ark serve` 启动时对 `<vault>/.ark/core.lock` 加文件锁，并写入 pid 和端口。锁已被占用就拒绝启动，报告占用它的进程。进程退出后锁由操作系统释放，不会残留。
 - 锁只防同一台机器上的重复启动。`.ark/` 不参与同步，所以另一台设备上误启动的 Core 挡不住，靠上面的单主机约定和安装文档说明。
@@ -127,15 +138,19 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 内部机制：
 
-- **路径守卫**：所有路径解析后必须在 vault 根目录内，`raw/` 等只读目录拒绝写入。
+- **路径守卫**：所有路径解析后必须在 vault 根目录内，`raw/` 等只读目录拒绝写入。通用工具（`read`、`write`、`patch`、`move`、`links`、`set_props`）还拒绝以下路径，读写都不行：
+  - 任何一段以 `.` 开头的路径（`.git/`、`.ark/`、`.env`、`.obsidian/` 等），防止读走 token、改 git 配置执行命令；
+  - 根目录的 `ark.toml`，防止改掉只读目录等安全配置；
+  - `ark/` 状态目录，线程、记忆和确认日志只能经 context、memory 的专用工具读写，防止绕过推断和确认的规则。
+  - `write`、`patch` 只写 `.md` 文件。
 - **索引**：SQLite 文件放在 `<vault>/.ark/index.db`，按文件修改时间增量更新，删除后可以完整重建。
-- **笔记检索范围**：普通笔记检索默认排除 `ark/` 状态目录、确认日志及会话归档；索引只收录这个范围，短查询扫描的是同一张表，范围自然一致。记忆通过专用工具或 `recall` 读取，并保留 `inferred` / `confirmed` 标记，不能把推断当作笔记事实返回。
+- **笔记检索范围**：普通笔记检索排除整个 `ark/` 状态目录和以 `.` 开头的目录（含会话归档）；Ark 插件数据放在可见的插件数据目录（§10.3），是普通 Markdown，照常收录；索引只收录这个范围，短查询扫描的是同一张表，范围自然一致。记忆通过专用工具或 `recall` 读取，并保留 `inferred` / `confirmed` 标记，不能把推断当作笔记事实返回。
 
 ### 4.2 context：上下文组装
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `resume` | `thread?, budget=2000` | 返回常驻层：已确认的偏好 + 所选话题线程的 Live State，以及该线程当前的 `rev`（断点文件内容的 hash）。未指定且有多个活跃线程时，先返回可选线程，由用户明确选择，不静默恢复全局最近线程；有待合并更新时一并提示 |
+| `resume` | `thread?, budget=2000` | 返回常驻层：已确认的偏好 + 所选话题线程的 Live State + 已启用插件的 `context.md`（在预算内截断），以及该线程当前的 `rev`（断点文件内容的 hash）。未指定且有多个活跃线程时，先返回可选线程，由用户明确选择，不静默恢复全局最近线程；有待合并更新时一并提示 |
 | `checkpoint` | `thread, base_rev?, state_patch, transcript?, host` | 更新 Live State（只覆盖传入的段落），独立报告断点保存与可选记忆抽取的结果。`base_rev` 与当前 `rev` 不一致时不覆盖，写入待合并文件（§5.3）。线程不存在时新建，无需 `base_rev`。仅在用户开启完整会话归档时持久化原文 |
 | `recall` | `query, budget=4000` | 按需层：合并长期记忆检索和 vault 检索的结果，按预算截断，推断类条目带标记 |
 | `threads` | `status=active` | 列出线程 |
@@ -170,12 +185,17 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `history` | `path?, limit=20, diff=false` | 列出 ark 产生的提交；`diff=true` 时附带每次提交的改动，供历史面板查看 |
-| `undo` | `commit` 或 `from, to` | 用 `git revert` 撤销一次提交或一段连续提交，不改写历史。一次整理产生多个提交时可以一起撤销 |
+| `history` | `path?, source?, limit=20, diff=false` | 列出 ark 产生的快照；`source` 按来源筛选（宿主名或 `plugin:<name>`）；`diff=true` 时附带改动，供历史面板查看 |
+| `undo` | `commit` 或 `from, to` | 撤销一个快照或一段连续快照，不改写历史（git 实现为 `git revert`） |
 
 规则：
 
-- 每次写工具调用产生一次提交，提交信息格式为 `ark(<host>): <tool> <path>`。
+- **一次操作一个快照，尽量少提交。** 快照的单位是一次操作，不是一次工具调用：
+  - 自带 agent 的一轮对话、一次 Skill 执行、定时任务的一次运行，期间所有 vault 写入合成一个快照；
+  - 外部宿主经 MCP 调用时 Core 看不到操作边界，每次写工具调用一个快照；
+  - 用户手动编辑不自动提交，只在 Ark 下次写同一文件前保存修改前版本（见下一条）。
+- 提交信息格式为 `ark(<source>): <操作> <路径或摘要>`。`source` 是宿主名或 `plugin:<name>`，历史面板据此筛选。
+- **存储可替换。** history 对内只有三个操作：建快照、列快照、撤销。现阶段用 git 实现；以后换成云端存储等其他后端时，换掉这一层实现，工具接口不变。设计里其他地方说"git 快照"的，都指这一层。
 - 写入前，允许保存本次操作涉及文件的修改前版本，包括其中的用户手动修改；快照仅覆盖这些文件，其他文件的未提交修改留在原处。
 - 撤销遇到后续编辑冲突时保留现场，返回冲突文件并提示处理，不强行合并。
 - vault 不是 git 仓库时，`ark init` 会初始化一个。
@@ -192,6 +212,10 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
     threads/<slug>.pending/<time>.md   过期的并发更新，等待合并（§5.3）
     memory/<id>.md           长期记忆，每条一个文件
     feedback.jsonl           确认、驳回、修改记录，用于校准
+  Ark 工作区/                 Ark 插件数据目录，名字由 ark.toml 的 plugins.data_dir 决定（§10.3）
+    <name>/                  每个插件一个子目录，普通笔记，可检索、可撤销
+      settings.md            插件设置（frontmatter）
+      context.md             可选，插件提供给常驻层的上下文
   .ark/                      加入 .gitignore，同步工具也要排除
     index.db                 派生物，可以删掉重建
     core.lock                实例锁（§3.3）
@@ -202,7 +226,7 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 外部写动作不在 vault 里另建日志：ark-agent 在自己的运行日志里记录执行过的外部动作和确认结果，发出的内容以外部系统的记录为准（比如邮箱的"已发送"）。
 
-`ark/` 目录可以在 Obsidian 设置里排除出搜索和图谱，避免干扰日常浏览。
+`ark/` 只放 Ark 内部状态，可以在 Obsidian 设置里排除出搜索和图谱，避免干扰日常浏览；用户要看、要改的插件数据都在插件数据目录里，不受这个排除影响。
 
 ### 5.2 记忆条目
 
@@ -274,7 +298,7 @@ last_session: .ark/sessions/2026-10-28/obsidian-1500.md  # 可选，仅在完整
 
 | 层 | 内容 | 何时进入上下文 | 默认预算 |
 |---|---|---|---|
-| 常驻层 | `confirmed` 的偏好 + 当前线程的 Live State | 每次会话开始时 `resume` | 2k token |
+| 常驻层 | `confirmed` 的偏好 + 当前线程的 Live State + 已启用插件的 `context.md`（如今天的待办） | 每次会话开始时 `resume` | 2k token |
 | 按需层 | 其余记忆（含 `inferred`）和 vault 笔记 | 记忆与笔记经 `recall`，普通笔记经 `search` | 每次 4k token |
 
 - `inferred` 条目永远不进常驻层。
@@ -286,9 +310,9 @@ last_session: .ark/sessions/2026-10-28/obsidian-1500.md  # 可选，仅在完整
 
 **交付阶段**：保留 Core／agent／Obsidian 三层，M0、M1 先借外部宿主验证；M2 再实现自有简单 loop，模型调用统一经 LiteLLM。行数仅用于观察复杂度，不为满足固定行数压缩代码。
 
-**配置**：三个文件，放在 vault 主机上，ark-core 和 ark-agent 共用。
+**配置**：三个文件，放在 vault 主机上，由 `ark serve` 读取。
 
-- `ark.toml`：两个进程共用。ark-core 读 vault 路径、只读目录、监听地址、抽取模型和抽取预算；ark-agent 读对话模型、对话预算和免确认工具名单。
+- `ark.toml`：Ark 自身的配置，由用户手写，程序不改写它。ark-core 读 vault 路径、只读目录、监听地址、抽取模型和抽取预算；ark-agent 读对话模型、对话预算、免确认工具名单和启用的插件。插件自己的设置不放这里（§10.3）。
 - `mcp.json`：只有 ark-agent 读，列出要连接的 MCP server，采用 `mcpServers` JSON；字符串里的 `${VAR}` 从 `.env` 展开。这是 ark-agent 自己的配置约定，不承诺可在所有外部宿主间直接复制。
 - `.env`：API key、token、cookie。
 
@@ -304,18 +328,22 @@ allowed_hosts = []            # 开放到 Tailscale 时填主机名
 chat = "deepseek/deepseek-chat"
 extract = "deepseek/deepseek-chat"
 
-[budget.agent]                # ark-agent 自己计数
+[budget.agent]                # 对话和插件发起的模型调用
 session_tokens = 200000
 daily_tokens = 2000000
 
-[budget.extract]              # ark-core 自己计数
+[budget.extract]              # 记忆抽取
 daily_tokens = 300000
 
 [actions]
 auto_approve = ["mcp__ark-bili__*", "mcp__ark-article__*"]
+
+[plugins]
+enabled = ["tasks"]           # 不写或为空时不加载任何插件，Ark 照常可用
+data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一个子目录
 ```
 
-数字只是示例。两个进程各自计数，不做跨进程汇总，所以每日用量上限是两项之和。
+数字只是示例。两项预算分开计数，每日用量上限是两项之和。
 
 ```json
 {
@@ -348,11 +376,13 @@ auto_approve = ["mcp__ark-bili__*", "mcp__ark-article__*"]
   - 哪些要确认：ark-core 的工具只动 vault，有 git 兜底，不确认。其他 server 的工具默认执行前确认，`ark.toml` 的 `auto_approve` 名单（按 `mcp__<server>__<tool>` 通配）里的除外。只读的采集工具可以放进名单。
   - 不按注解判断：MCP 的 `readOnlyHint`、`destructiveHint`、`openWorldHint` 只是 server 自报的提示，规范要求不能据此做安全决定（依据见 §10.2）。默认确认，由用户自己放行。
   - 流程：loop 暂停，SSE 流里发出 `ark.pending_action` 事件（动作 id、工具名、参数），本轮结束。聊天面板显示确认卡片；用户批准或拒绝后，插件调用 `POST /v1/actions/<id>`，loop 接着执行。拒绝也作为工具结果回填给模型。
-  - 定时任务：用户启用一个 pipeline 时一次性授权它会做的外部动作，运行时不再逐次确认。
+  - 定时任务：用户启用一个插件的定时任务时一次性授权它会做的外部动作，运行时不再逐次确认。
   - 外部宿主：Claude Code 等宿主直接调用扩展时，由宿主自己的工具审批负责，Ark 不替它把关。
-- **pipelines**：确定性批处理是普通 Python 函数，由定时任务触发，不经过 loop。例如订阅视频入库：拿字幕 → 一次 LLM 调用生成摘要 → `write`；每日摘要：汇总当天新入库的笔记 → 发到用户自己的邮箱。
+- **常驻与调度**：ark-agent 和 ark-core 同在常驻的 `ark serve` 进程里（§3.3），内置一个 cron 调度器。定时任务都由 Ark 插件通过 `ctx.schedule` 注册；确定性批处理是插件里的普通 Python 函数，不经过 loop。例如订阅视频入库（采集插件）：拿字幕 → 一次 LLM 调用生成摘要 → `write`；每日摘要（产出工坊插件）：汇总当天新入库的笔记 → 发到用户自己的邮箱。`ark serve` 没开期间错过的任务，启动后按任务自己的 `catch_up` 设置处理：开启时补跑一次（错过多次也只补一次），关闭时跳过；提醒类任务默认开启。
+- **一次运行一个快照**：agent 的一轮对话、定时任务的一次运行，期间的所有 vault 写入合成一个快照（§4.4）。
+- **插件宿主**：启动时按 `ark.toml` 的 `[plugins]` 加载启用的插件，约定见 §10.3。
 
-**接口**：`POST /v1/chat/completions`（SSE 流式）、`GET /v1/models`、`POST /v1/actions/<id>`（批准或拒绝待确认动作），使用 Bearer token。
+**接口**：和 Core 同一个端口（§3.3）。`POST /v1/chat/completions`（SSE 流式）、`GET /v1/models`、`POST /v1/actions/<id>`（批准或拒绝待确认动作）、`/v1/plugins/<name>/...`（插件后端给自己界面用的接口）；插件工具和 Core 工具一起在 `/mcp`。都使用 Bearer token。
 
 **不包含**：多 agent、planner、模式切换、任务状态机。
 
@@ -382,11 +412,13 @@ MVP 只做四块：
 3. **记忆面板**：按 `inferred` / `confirmed` 分组，支持列出、搜索、确认、修改、删除；可按确认通道筛选，把已确认条目降回推断。操作结果写入 `feedback.jsonl`。
 4. **历史面板**：列出 ark 的提交，查看 diff，一键撤销单次或一段提交。
 
-聊天面板连 ark-agent；记忆面板和历史面板直接连 ark-core 的 MCP（§3.2），只开 Core 不开 agent 时也能用。
+所有面板都连同一个 `ark serve`。聊天面板用 `/v1`；记忆面板和历史面板直接调 Core 的 MCP 工具（§3.2），不启用 agent 时也能用。
 
 插件 `manifest.json` 先声明 `isDesktopOnly: true`，移动端适配见 §13。
 
-v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，以及各类治理面板，都不进 MVP。哪个功能真的每天在用，就改写成 Skill；仍然需要界面的，再单独做成插件。
+**Ark 插件视图**：ark-obsidian 提供统一的视图加载接口，Ark 插件的界面部分（侧栏视图、标签页、命令、设置页）通过它注册，数据经 `/v1/plugins/<name>/...` 和插件自己的工具读写。主插件只认这个接口，不为任何功能写死界面；没有启用 Ark 插件时，只有上面四块。加载方式分两步，见 §10.3。
+
+v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，以及各类治理面板，都不进 MVP，也不照搬。v1 的问题是这些子界面硬写在主插件里，删不掉、互相耦合。v2 里需要界面、定时运行或 Ark 自身能力的功能做成 Ark 插件（§10.3），只是工作流的改写成 Skill。
 
 ## 9. 扩展
 
@@ -403,14 +435,17 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 
 ## 10. 扩展格式与兼容
 
-### 10.1 扩展分四类
+### 10.1 扩展分五类
 
 | 类型 | 适用 | 例子 |
 |---|---|---|
 | MCP server | 需要进程、网络、凭据或状态，并且要让外部宿主能调用 | ark-core、ark-bili、ark-article、邮件 |
 | Skill（`SKILL.md` + 可选 `scripts/`） | 工作流和做事的方法。不用时不占 token，不需要进程 | `ask`、`summarize`、`organize`、`review-memory` |
+| Ark 插件 | 需要独立界面、定时运行，或要用 Ark 自身能力（上下文注入、预算内模型调用、通知）的功能。约定见 §10.3 | 任务管理、产出工坊、采集 |
 | hook | 只在 ark-agent 自己的 loop 里拦截生命周期 | 预算检查、外部写动作确认、运行日志 |
 | UI | Obsidian 插件 | 聊天、记忆、历史面板 |
+
+怎么选：只是做事方法，写 Skill；只是一项能力、外部宿主也要用，做 MCP server；要界面、要常驻、要和 Ark 的上下文和调度结合，做 Ark 插件。Ark 插件的工具仍会导出成 MCP，外部宿主照样能用，只是界面只在 Obsidian 里。
 
 另外，静态说明和项目规则写进 `AGENTS.md`。
 
@@ -458,11 +493,64 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 - dsh MCP client 配置：[官方仓库说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)。
 - MCP 工具注解含义及其提示性质：[2025-06-18 规范中的 ToolAnnotations](https://modelcontextprotocol.io/specification/2025-06-18/schema#toolannotations)。
 
-### 10.3 不做
+### 10.3 Ark 插件约定
 
-- 自定义插件清单格式。
+用于 MCP 和 Skill 表达不了的功能：要独立界面、定时运行，或要用 Ark 自身能力。普通 Obsidian 插件拿不到这些能力，所以这类功能做成 Ark 插件。接口在 M2 随第一个插件定下来，以下为草案。
+
+**一个插件三部分**：
+
+| 部分 | 在哪运行 | 做什么 |
+|---|---|---|
+| 后端 | `ark serve` 进程内（由 ark-agent 加载），Python，入口 `setup(ctx)` | 注册工具、定时任务、上下文提供者、给界面用的接口 |
+| 界面 | ark-obsidian 里，TS，入口 `setup(view_ctx)` | 注册侧栏视图、标签页、命令、设置页 |
+| 数据 | vault 里的 Markdown + frontmatter，放在插件数据目录 `<data_dir>/<name>/`（`data_dir` 默认 `Ark 工作区`，见 §6） | 和普通笔记一样能看、能搜、能撤销、能 forget |
+
+只有后端或只有界面的插件也可以。
+
+**`ctx` 能力**（后端）：
+
+| 能力 | 说明 |
+|---|---|
+| `ctx.vault` | 读写 vault，经 ark-core 的 MCP 工具。一次定时任务运行或一次接口请求里的写入合成一个快照，来源记为 `plugin:<name>`（§4.4）。定时任务只能写自己的数据目录，要写别处须由用户在对话或界面里发起 |
+| `ctx.llm` | 调用模型，计入 `[budget.agent]` |
+| `ctx.schedule` | 注册 cron 定时任务，可设 `catch_up`：`ark serve` 没开期间错过时，启动后是否补跑一次（§6） |
+| `ctx.context` | 更新插件数据目录里的 `context.md`（如今日待办）。`resume` 会把已启用插件的 `context.md` 带进常驻层，所以外部宿主也能拿到；占用常驻层预算 |
+| `ctx.notify` | 发通知到 Obsidian、QQ 或邮件；QQ 和邮件属于外部写动作，按 §6 的规则确认或在启用定时任务时一次性授权 |
+| `ctx.tools` | 注册工具，和 Core 工具一起导出到 `ark serve` 的 `/mcp`，工具名为 `<插件>_<工具>`（宿主里显示为 `mcp__<服务名>__<插件>_<工具>`） |
+| `ctx.http` | 注册 `/v1/plugins/<name>/...` 接口，给自己的界面用 |
+| `ctx.settings` | 声明设置项（类型、默认值、说明），值存在插件数据目录的 `settings.md` frontmatter 里，可以手改，也可以在 ark-obsidian 自动生成的设置页里改，改动和普通笔记一样能撤销。不放 `ark.toml`，免得程序改写用户手写的安全配置 |
+
+每次注册都返回一个撤销函数，插件停用时按注册的相反顺序全部撤回。这一点借鉴自 Cordis 的副作用管理，Ark 不引入 Cordis 本身（TS 实现、API 未稳定，依赖注入和热重载用不上）。
+
+**规则**：
+
+- **数据只放 vault。** 插件不建私有数据库，否则 git 回滚、搜索和 forget 都覆盖不到。需要的派生缓存放 `<vault>/.ark/cache/<name>/`，删了能重建。
+- **能力跨宿主。** 插件的核心操作都要有对应工具，在 QQ 或 Claude Code 里说"加个任务"，调的是同一个工具。界面只是更方便的入口。
+- **互相独立。** 插件之间不 import、不写对方的数据目录；每个都能单独停用、卸载，零插件时 Ark 照常可用。
+- **完全信任。** 进程内插件和 Ark 本身权限相同，不是安全边界。只装自己写的或审过代码的插件，这一点写进安装文档。
+- **不进 core。** ark-core 不知道插件存在，只按约定读插件数据目录里的 `context.md`。
+
+**安装和启用**：
+
+- 插件就是一个目录，内含 `ark-plugin.toml`（名字、版本、后端入口、界面入口、所需 Ark 版本）、后端 Python 包和构建好的界面 JS。
+- 两个查找位置：仓库自带的 `plugins/<name>/`，以及用户插件目录 `~/.ark/plugins/<name>/`（放在 vault 外，代码不进笔记同步，也不进快照）。装插件就是把目录放进去。
+- `ark serve` 启动时扫描这两个位置，`ark plugins` 列出发现的插件、版本和是否启用；ark-obsidian 设置页也显示同样的列表。
+- 发现不等于启用。插件和 Ark 权限相同，所以首版只认 `ark.toml` 里 `[plugins] enabled` 的名单，由用户手动加，重启 `ark serve` 生效。界面开关、热加载、在线安装和更新推送都先不做。
+- M2b 只有仓库自带插件，借首个插件定下 `ctx` 接口；接口稳定前用户插件目录只给自己用，不对第三方承诺兼容（§10.4）。
+
+**首批插件**（只列定位；数据格式、外部依赖和验收各自单独设计）：
+
+- **任务管理**（`tasks`，M2b）：任务存为 `<data_dir>/tasks/` 下的笔记（frontmatter 记状态、截止时间、父任务）。看板视图录入和拖动；定时提醒经 `notify`；`plan_tasks`、`split_task` 两个工具做规划和拆分；今日待办写进 `context.md` 带进对话。作为第一个插件，用来检验 API 够不够。
+- **产出工坊**（`workshop`，M3）：每个产出需求一个 `<data_dir>/workshop/` 下的笔记，写明周期、prompt 或 Skill、输入范围、输出位置和是否发邮件；插件把它们注册成定时任务。每日摘要是它的第一个模板。
+- **采集**（`collect`，M3）：信息源配置放在 `<data_dir>/collect/sources/` 下（B 站 UP 主、公众号、RSS 等），定时轮询调 ark-bili、ark-article 等扩展 MCP，结果写入收件箱目录，在收件箱视图里存档或丢弃。M1 的 QQ 发链接采集不依赖它。
+
+**跨宿主的轻量卡片**：MCP Apps（工具返回 `ui://` 资源，宿主在对话里用 iframe 渲染）可以给外部宿主提供任务卡片、视频预览、发信确认这类小界面。它绑定在单次工具调用上，拿不到 Obsidian API，也不能常驻，所以不承担插件的主界面；各宿主支持情况不一，接入时再核对。
+
+### 10.4 不做
+
+- 自定义插件清单格式给外部宿主用。对外宿主仍只靠 MCP + Agent Skills + AGENTS.md；Ark 插件的元信息只在 Ark 内部使用。
 - 自定义 hook 格式，或者对外开放 hook API。
-- 给第三方的进程内插件 API。第三方扩展只能是 MCP server 或 Skill。
+- 在接口稳定前对第三方开放进程内插件 API（§10.3 加载第二步之前）。
 - 自建插件市场。
 
 未核实的生态归属、产品更名与清单格式不作为设计依据；需要新增宿主支持时，以当时的官方文档和实机验收为准。
@@ -489,8 +577,9 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 |---|---|---|
 | M0 | ark-core 的 vault 和 history，单个常驻 MCP HTTP 服务（含实例锁和 token），`ask` Skill；资料限 Markdown 正文及基础元数据 | 先在 Claude Code 接上真实 vault，普通问答只读且带出处、资料不足时说明；用户要求后能写笔记并撤销写入；完成真实问题验收，随后在 Codex、dsh 验证同一服务与 Skill |
 | M1 | context 和 memory，`ark-protocol` Skill；采集扩展 ark-bili、ark-article，`summarize` Skill，AstrBot 接入 | 在 QQ 里发一个 B 站链接或文章链接，生成笔记，然后在 Claude Code 里能检索到并接着讨论；A 设备保存话题断点后 B 设备能恢复；抽取失败不影响已保存断点；抽取全部为 `inferred`；模型修订不覆盖已确认记忆；过期并发更新待合并；普通检索不混入状态和日志 |
-| M2 | ark-agent 和 ark-obsidian（聊天、命令、记忆面板、历史面板），外部写动作确认流程，`organize` `review-memory`，`summarize` 加总结当前笔记 | 在 Obsidian 里完成"总结当前笔记 → 不满意就撤销"，在记忆面板里确认或驳回推断；调用一个不在免确认名单里的工具时出现确认卡片，拒绝后不执行 |
-| M3 | 邮件 MCP，每日摘要 pipeline | 在 Obsidian 里让 agent 把一篇笔记的摘要发到自己邮箱，确认后才发出；启用每日摘要后按时收到邮件 |
+| M2a | ark-agent 进入 `ark serve` 进程（loop、`/v1`、外部写动作确认流程），ark-obsidian 基础面板（聊天、命令、记忆面板、历史面板），`organize` `review-memory`，`summarize` 加总结当前笔记 | 在 Obsidian 里完成"总结当前笔记 → 不满意就撤销"，一轮对话的多次写入只产生一个快照；在记忆面板里确认或驳回推断；调用一个不在免确认名单里的工具时出现确认卡片，拒绝后不执行 |
+| M2b | 调度器（含补跑）、插件宿主和 `ctx` 接口草案、插件发现和启用、ark-obsidian 插件视图加载；用第一个插件任务管理检验接口 | 在任务视图里加一个任务，到点收到提醒，关掉 `ark serve` 错过的提醒在启动后补发一次；在 Claude Code 里问"今天有什么任务"能查到；停用任务插件后 Ark 其余功能不受影响 |
+| M3 | 邮件 MCP；产出工坊插件（每日摘要作为第一个模板）；采集插件（信息源管理和定时轮询） | 在 Obsidian 里让 agent 把一篇笔记的摘要发到自己邮箱，确认后才发出；在工坊里启用每日摘要后按时收到邮件；添加一个 B 站 UP 主作为信息源，新视频自动进收件箱 |
 
 ### 指标
 
@@ -515,21 +604,25 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 |---|---|---|
 | vault 写入的审批队列 | git 回滚已经兜底 | 出现过 git 救不回来的写入事故 |
 | 多 agent、planner、模式切换 | 当前交付先用简单 loop | 出现单 loop 做不了的真实任务 |
-| 任务状态机 | 没有长时编排的需求 | 同上 |
+| agent 运行的任务状态机 | 没有长时编排的需求；任务管理插件里用户的待办状态只是 frontmatter 字段，不是编排 | 同上 |
 | MVP 阶段的向量检索 | FTS5 trigram 先跑真实问题题集 | 真实问题暴露词面检索无法合理解决的质量缺口；与 v1 的比较仅在满足 §12 条件时采用 |
 | 自建 QQ 网关 | AstrBot 直接连 MCP | AstrBot 不能满足需求 |
 | 自写邮件收发 | 先用现成的 IMAP/SMTP MCP server | 现成的满足不了，比如缺少需要的筛选或不支持国内邮箱 |
 | 按注解自动放行外部动作 | 注解由 server 自报，不可信 | — |
 | 守护进程、自动重启 | 交给操作系统的开机自启 | — |
+| Core、agent、插件分成多个常驻进程 | Ark 本身就是一个 agent，一个 `ark serve` 进程、一个端口、一个 token 就够；包之间仍按 MCP 接口隔离 | 出现单进程扛不住的负载，或需要单独重启某一部分 |
+| 插件的在线安装、热加载、更新推送 | 首版放进目录、改 `ark.toml`、重启即可 | 第三方插件多到手动管理吃力 |
 | 按宿主或分身划分记忆范围 | 多分身就是共用一个大脑 | — |
 | 自建评测框架 | golden 题集加一个打分脚本就够了 | 评测规模超出脚本能处理的程度 |
 | 自写各家模型的客户端 | 用 LiteLLM | — |
 | 迁移 v1 的记忆数据 | 已确认新版状态从空开始，继续使用既有笔记 | — |
 | 多用户、云端部署 | 个人系统 | — |
-| v1 插件里的各类面板 | 见 §8 | 真的每天在用 |
+| 照搬 v1 插件里的各类面板 | 见 §8 | 真的每天在用，按 Ark 插件约定重写（§10.3） |
+| Ark 插件用私有数据库 | git 回滚、搜索、forget 覆盖不到 | — |
 | 给 AI 编码助手写的长规则文档 | AGENTS.md 不超过 50 行 | — |
 | `sys.path` hack、多套配置系统 | 用 uv workspace，配置只有三个文件 | — |
-| 自定义插件清单、hook 格式、进程内插件 API、插件市场 | MCP + Agent Skills + AGENTS.md 已经覆盖，见 §10.3 | 出现这三样表达不了的真实扩展 |
+| 给外部宿主的自定义插件清单、hook 格式、插件市场 | 对外宿主 MCP + Agent Skills + AGENTS.md 已经覆盖，见 §10.4 | 出现这三样表达不了的真实跨宿主扩展 |
+| 接口稳定前对第三方开放 Ark 插件 API | 先用自有插件把接口磨稳 | 三个插件跑通、接口一段时间没有破坏性改动 |
 | Obsidian 移动端适配 | 多端先覆盖不同 agent、QQ 和邮件渠道 | 有在手机 Obsidian 里使用 Ark 的真实需求 |
 | 设备之间同步 git 或 `.ark/` | 只有一台机器跑大脑，见 §3.3 | — |
 | Agent 框架（Pydantic AI、LangGraph 等） | 先实现自有简单 loop，模型调用走 LiteLLM | 出现简单 loop 无法合理支持的真实需求或明显的维护负担；行数只作参考 |
@@ -565,7 +658,7 @@ Q1–Q24 逐项确认后，用户于 2026-10-31 回复“整体确认”，本�
 - 规则：ark-agent 中执行前确认；定时任务启用时一次性授权；外部宿主调用时由宿主负责审批。见 §2、§6。
 - 首个外部动作是邮件，优先用现成 MCP server。见 §9、§12 M3。
 
-**采集提前到 M1**：ark-bili、ark-article、`summarize` 和 AstrBot 接入从 M3 移到 M1，和接续思考同期验收；M3 只剩邮件和每日摘要。见 §0.1、§7、§12。
+**采集提前到 M1**：ark-bili、ark-article、`summarize` 和 AstrBot 接入从 M3 移到 M1，和接续思考同期验收；M3 只剩邮件和每日摘要（v0.6 起每日摘要并入产出工坊插件，M3 另加采集插件）。见 §0.1、§7、§12。
 
 **多端的范围**：现阶段指不同 agent、Obsidian、QQ 和邮件这些渠道；Obsidian 移动端暂不适配，插件声明仅桌面。见 §0、§8、§13。
 
@@ -575,7 +668,7 @@ Q1–Q24 逐项确认后，用户于 2026-10-31 回复“整体确认”，本�
 - `remember` 只写推断；确认记录通道并可一键降级：§4.3、§5.2。
 - `rev` / `base_rev` 检测过期更新，待合并文件位置：§4.2、§5.3。
 - Obsidian 记忆和历史面板直连 Core：§3.2、§8。
-- `ark.toml` 两个进程共用，预算分开计数：§6。
+- 预算分开计数：§6（v0.7 起改为单进程）。
 
 **减法**：
 
@@ -585,9 +678,38 @@ Q1–Q24 逐项确认后，用户于 2026-10-31 回复“整体确认”，本�
 
 **考虑过、未采纳**：把记忆抽取挪到宿主侧。仍由 Core 在 `checkpoint` 时抽取。
 
+### v0.6 修订（2026-10-31）：Ark 插件
+
+用户确认按"Ark 原生功能插件"方向修改设计。任务管理、产出工坊、采集这类功能需要独立界面、定时运行，还要用 Ark 自己的上下文、预算内模型调用和通知；普通 Obsidian 插件拿不到这些，MCP Apps 的界面绑定在单次工具调用上、不能常驻，也都不够。
+
+- **新增扩展类型 Ark 插件**：后端在 ark-agent、界面在 ark-obsidian、数据在 vault（v0.7 起改为可见的插件数据目录）；`ctx` 能力清单、规则和加载见 §10.1、§10.3。
+- **ark-agent 改为常驻**，内置调度器，作为插件宿主（v0.7 起和 Core 同一进程）；原 pipelines 改由插件注册定时任务。见 §3、§6。
+- **ark-obsidian 增加插件视图加载接口**，主插件不写死任何功能界面。见 §8。
+- **ark-core 不变**，M0、M1 不受影响。
+- **里程碑**：M2 加插件 API（v0.7 拆为 M2a、M2b） 和任务管理插件；M3 的每日摘要并入产出工坊插件，另加采集插件。见 §12。
+- **放宽的"不做"**：原"不做进程内插件 API"改为"接口稳定前不对第三方开放"；对外宿主仍只靠 MCP + Agent Skills + AGENTS.md。见 §10.4、§13。
+- **借鉴 Cordis 的一点**：每次注册返回撤销函数，停用时逆序撤回；不引入 Cordis 本身。
+- **MCP Apps** 只用于跨宿主的轻量卡片，不承担插件主界面，接入时再核对宿主支持。
+
+### v0.7 修订（2026-10-31）：单进程、快照、插件落地细节
+
+用户审阅 v0.6 后确认以下修订。
+
+- **单进程**：Ark 本身就是一个 agent。Core、自带 agent 和插件跑在同一个常驻 `ark serve` 里，一个端口、一个 token、一个开机自启项；ark-core、ark-agent 仍是独立的包，agent 经 MCP 客户端接口调 Core。见 §0、§3、§6。
+- **快照按操作，不按调用**：一轮对话、一次 Skill、一次定时任务运行合成一个快照，提交信息带来源，历史可按来源筛选；外部宿主仍是每次写工具调用一个快照。见 §2、§4.4。
+- **存储可替换**：history 对内只有建快照、列快照、撤销三个操作，现阶段用 git 实现，以后可换云端存储（可能的商业化方向），工具接口不变。见 §4.4。
+- **插件数据放可见目录**：`ark.toml` 的 `plugins.data_dir`（默认 `Ark 工作区`），每个插件一个子目录，能看、能搜；`ark/` 只放内部状态。见 §5.1、§10.3。
+- **插件上下文走文件**：插件写 `context.md`，`resume` 读入常驻层，外部宿主也能拿到；Core 仍不知道插件。见 §4.2、§5.4、§10.3。
+- **路径守卫收紧**：通用工具拒绝点开头路径、`ark.toml` 和 `ark/` 状态目录，`write`/`patch` 只写 `.md`。见 §4.1。
+- **补跑**：错过的定时任务按 `catch_up` 启动后补跑一次，提醒类默认开启。见 §6、§10.3。
+- **插件设置不进 `ark.toml`**：存在插件数据目录的 `settings.md`，`ark.toml` 只由用户手写。见 §6、§10.3。
+- **插件安装**：放进 `plugins/` 或 `~/.ark/plugins/`，Ark 启动时发现并列出，首版由用户在 `ark.toml` 手动启用；在线安装、热加载、更新推送不做。见 §10.3、§13。
+- **M2 拆成 M2a、M2b**：先 agent 和基础面板，再调度器、插件 API 和任务管理。见 §12。
+- **具体插件另行设计**：任务管理、产出工坊、采集的数据格式（如是否兼容 Obsidian Tasks 语法）和外部依赖（如公众号要 RSSHub 一类服务）各自单独设计和验收，本文只定插件约定。
+
 ### 仍待定，等数据再定
 
 1. **中文检索要不要分词？** 设计先让 1–2 个字的短查询走 `LIKE` 扫描。要不要加 jieba，看真实问题题集的结果。
-2. **记忆一条一个文件，数量多了会不会太乱？** 先在 Obsidian 里排除 `ark/` 目录。按 `kind` 合并成几个文件的代价是 git diff 变粗，条目过千再看。
+2. **记忆一条一个文件，数量多了会不会太乱？** 先在 Obsidian 里排除 `ark/` 目录（只含内部状态）。按 `kind` 合并成几个文件的代价是 git diff 变粗，条目过千再看。
 3. **常驻层 2k token 够不够？** 等 M1 跑起来后，用真实数据调整。
 
