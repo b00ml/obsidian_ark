@@ -16,6 +16,12 @@ def _git(vault: Path, *args: str) -> str:
     return out.stdout.decode("utf-8")
 
 
+def _commit(vault: Path, message: str, rel: str) -> None:
+    """Commit only `rel`; other files' staged or unstaged changes are left alone."""
+    _git(vault, "add", "--", rel)
+    _git(vault, "commit", "-q", "-m", message, "--only", "--", rel)
+
+
 def commit_write(
     config: Config,
     host: str,
@@ -32,7 +38,8 @@ def commit_write(
     target = resolve_in_vault(config.vault, path)
     if check:
         check(target)
-    apply(target)
     rel = target.relative_to(config.vault.resolve()).as_posix()
-    _git(config.vault, "add", "--", rel)
-    _git(config.vault, "commit", "-q", "-m", f"ark({host}): {tool} {rel}", "--only", "--", rel)
+    if _git(config.vault, "status", "--porcelain", "--untracked-files=all", "--", rel).strip():
+        _commit(config.vault, f"ark({host}): snapshot {rel}", rel)
+    apply(target)
+    _commit(config.vault, f"ark({host}): {tool} {rel}", rel)
