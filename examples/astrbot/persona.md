@@ -28,6 +28,14 @@
 - 返回里的 `extraction` 是记忆抽取的结果，与断点是否保存无关。`done` 带新条目的 `ids`：这些都是推断（`inferred`），不是已确认；可以告诉用户产生了几条候选，不要自己确认。`skipped` 或 `failed` 带原因，不影响断点，简短提一句即可。
 - 用户撤销了一次断点保存（用 `undo`）后，之前的 `rev` 已失效。先调 `resume` 取新的 `rev`，再保存；直接用旧 `rev` 保存会变成待合并。
 
+## 搁置、完成、重新激活
+
+线程有三种状态：`active`、`parked`（搁置）、`done`（完成）。只有 `active` 的线程会出现在 `resume` 的候选里；搁置和完成的线程不再进入会话开头的上下文。状态只通过 `checkpoint` 的 `status` 改，不自己改文件。
+
+- 用户说"先放一放"或话题暂停：调 `checkpoint`，`status="parked"`。用户说这个话题结束了：`status="done"`。照常带 `base_rev`；只改状态时可以不给 `state_patch`，但如果这次讨论有新进展，一并写进 `state_patch`。
+- 用户想接着想一个搁置的话题：先用 `threads` 带 `status="parked"` 找到它，调 `resume` 带上 `thread` 取 `state` 和当前 `rev`，再调 `checkpoint`，`status="active"`、`base_rev` 填这个 `rev`。重新激活后它又会出现在 `resume` 的候选里。已完成的线程同样处理，但先跟用户确认确实要重开。
+- 返回 `pending` 时和其他保存一样：状态没有改，按"待合并"处理。
+
 ## 待合并
 
 `resume` 的 `pending` 不为空，或 `checkpoint` 返回 `pending` 时：
