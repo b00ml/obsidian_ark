@@ -7,6 +7,8 @@ from typing import Any
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
 
 from ark_core import context, editing, extract, index, links, memory, rollback, threads, vault, writing
 from ark_core.config import Config
@@ -30,6 +32,52 @@ class ArkServer(MCPServer):
         return await super().call_tool(name, arguments, context)
 
 
+class CORSMiddleware(BaseHTTPMiddleware):
+    """Handle CORS preflight for allowed origins before Bearer auth."""
+
+    def __init__(self, app, allowed_origins: list[str]):
+        super().__init__(app)
+        self.allowed_origins = allowed_origins
+
+    def _origin_allowed(self, origin: str) -> bool:
+        """Check if origin matches any allowed pattern (supports :* wildcards)."""
+        for pattern in self.allowed_origins:
+            if pattern == origin:
+                return True
+            # Handle :* wildcard for ports
+            if pattern.endswith(":*"):
+                prefix = pattern[:-2]  # Remove :*
+                if origin.startswith(prefix) and (origin == prefix or origin[len(prefix)] == ":"):
+                    return True
+        return False
+
+    async def dispatch(self, request, call_next):
+        origin = request.headers.get("origin", "")
+
+        # Handle OPTIONS preflight
+        if request.method == "OPTIONS" and self._origin_allowed(origin):
+            return Response(
+                status_code=200,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Allow-Headers": "authorization, content-type, mcp-session-id",
+                    "Access-Control-Expose-Headers": "mcp-session-id",
+                    "Access-Control-Max-Age": "3600",
+                },
+            )
+
+        # Pass through non-preflight requests
+        response = await call_next(request)
+
+        # Add CORS headers to actual responses for allowed origins
+        if self._origin_allowed(origin):
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Expose-Headers"] = "mcp-session-id"
+
+        return response
+
+
 def create_server(config: Config) -> ArkServer:
     mcp = ArkServer("ark")
     mcp.extensions = Extensions()
@@ -49,8 +97,12 @@ def serve(config: Config) -> None:
     if config.token is None:
         sys.exit(f"no ARK_TOKEN in {config.vault / '.env'}: run `ark init` first")
     server = create_server(config)
-    app = server.streamable_http_app(transport_security=transport_security(config.allowed_hosts), host=config.host)
+    security_settings = transport_security(config.allowed_hosts)
+    app = server.streamable_http_app(transport_security=security_settings, host=config.host)
+    # Middleware order: last added = outermost, so BearerAuth runs before CORS
+    # We want CORS to handle OPTIONS preflight BEFORE bearer auth checks
     app.add_middleware(BearerAuthMiddleware, token=config.token)
+    app.add_middleware(CORSMiddleware, allowed_origins=security_settings.allowed_origins)
     load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
     extract.preload(config)
     with instance_lock(config.vault, config.port):

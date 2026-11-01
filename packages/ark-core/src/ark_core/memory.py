@@ -25,7 +25,7 @@ from ark_core.history import WRITE_LOCK, commit_paths, one_line
 ID_RE = re.compile(r"m-\d{8}-[a-z0-9]{4}")
 ID_SUFFIX = string.ascii_lowercase + string.digits
 STATUSES = ("inferred", "confirmed")
-FIELD_ORDER = ("id", "kind", "status", "quote", "source", "host", "created", "updated", "supersedes")
+FIELD_ORDER = ("id", "kind", "status", "quote", "source", "host", "created", "updated", "supersedes", "confirmed_via")
 FEEDBACK_REL = "ark/feedback.jsonl"
 TRIGRAM_MIN = 3
 
@@ -41,6 +41,7 @@ class MemoryHit(TypedDict):
     status: str
     updated: str
     content: str
+    confirmed_via: str | None
 
 
 def _now() -> str:
@@ -133,9 +134,17 @@ class MemoryIndex:
                 db.close()
         if not query.strip():
             rows.sort(key=lambda r: (datetime.fromisoformat(r[3]), r[0]), reverse=True)
-        return [
-            MemoryHit(id=i, kind=k, status=s, updated=u, content=c) for i, k, s, u, c in rows[:limit]
-        ]
+        # Parse confirmed_via from content for each hit
+        hits = []
+        for i, k, s, u, c in rows[:limit]:
+            confirmed_via = None
+            try:
+                fields, _ = _parse(c)
+                confirmed_via = fields.get("confirmed_via")
+            except (ValueError, KeyError):
+                pass
+            hits.append(MemoryHit(id=i, kind=k, status=s, updated=u, content=c, confirmed_via=confirmed_via))
+        return hits
 
     def _sync(self, db: sqlite3.Connection) -> None:
         known = {i: (rowid, content) for rowid, i, content in db.execute("SELECT rowid, id, content FROM memories")}
@@ -243,17 +252,31 @@ def register(mcp: MCPServer, config: Config) -> None:
 
     @mcp.tool()
     def search_memory(
-        query: str | None = None, status: str | None = None, kind: str | None = None, limit: int = 20
+        query: str | None = None, status: str | None = None, kind: str | None = None, via: str | None = None, limit: int = 20
     ) -> list[MemoryHit]:
         """Search current memory entries; words are ANDed. Each hit has the entry's full text and its status.
 
-        Without `query` the entries are listed by update time, newest first.
+        Without `query` the entries are listed by update time, newest first. `via` filters by `confirmed_via` field.
         """
         if status is not None and status not in STATUSES:
             raise ToolError(f"status must be one of {', '.join(STATUSES)}, got {status!r}")
         if limit < 1:
             raise ToolError(f"limit must be at least 1, got {limit}")
-        return index.search(query or "", status, kind, limit)
+        hits = index.search(query or "", status, kind, limit)
+
+        # Filter by via if specified
+        if via is not None:
+            filtered = []
+            for hit in hits:
+                try:
+                    fields, _ = _parse(hit["content"])
+                    if fields.get("confirmed_via") == via:
+                        filtered.append(hit)
+                except (ValueError, KeyError):
+                    continue
+            return filtered
+
+        return hits
 
     def state(fields: dict[str, str], text: str) -> dict[str, str | None]:
         return {"status": fields["status"], "text": text, "quote": fields.get("quote")}
@@ -277,6 +300,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             updated = fields | {"status": "confirmed", "updated": _now()}
             if quote:
                 updated["quote"] = quote
+                updated["confirmed_via"] = quote
 
             def apply() -> None:
                 save_entry(vault, id, updated, text)
@@ -309,6 +333,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             updated = fields | {"updated": _now()}
             if downgrade:
                 updated["status"] = "inferred"
+                updated.pop("confirmed_via", None)
             action = "downgrade" if downgrade else "edit"
 
             def apply() -> None:
