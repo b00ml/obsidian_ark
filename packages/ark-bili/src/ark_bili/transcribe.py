@@ -11,7 +11,7 @@ import os
 import secrets
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ark_bili import transcript
 
@@ -60,6 +60,9 @@ def load_transcriber() -> Transcriber:
     return asr.transcribe
 
 
+KEEP_FINISHED = 20
+
+
 @dataclass
 class Job:
     id: str
@@ -70,7 +73,6 @@ class Job:
     fraction: float | None = None
     transcript: str | None = None
     failure: str | None = None
-    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def report(self) -> dict:
         out: dict = {"job": self.id, "state": self.state, "bvid": self.bvid, "page": self.page}
@@ -95,6 +97,9 @@ class Jobs:
 
     def start(self, request: Request) -> Job:
         job = Job(id=secrets.token_hex(4), bvid=request.bvid, page=request.page)
+        finished = [j for j in self._jobs if self._jobs[j].state != "running"]
+        for old in finished[: max(0, len(finished) - KEEP_FINISHED)]:  # oldest first; keeps the transcripts from piling up
+            del self._jobs[old]
         self._jobs[job.id] = job
         # A daemon thread: the extension can exit while a long transcription is still running.
         threading.Thread(target=self._run, args=(job, request), daemon=True).start()
