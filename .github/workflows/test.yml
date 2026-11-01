@@ -19,4 +19,4 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-      - run: uv run --frozen --package ark-core pytest packages -q --no-header -rs
+      - run: uv run --frozen --all-packages pytest packages -q --no-header -rs

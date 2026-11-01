@@ -5,10 +5,10 @@
 在仓库根目录运行：
 
 ```bash
-python -m uv run --package ark-core pytest packages -q --no-header -p no:cacheprovider
+python -m uv run --all-packages pytest packages -q --no-header -p no:cacheprovider
 ```
 
-- 必须带 `--package ark-core`，否则找不到依赖。
+- 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。只跑一个包时用 `--package ark-bili` 并把路径换成 `packages/ark-bili`。
 - 全量约 11 分钟：每个用例都启动真实的 `ark serve` 子进程，并通过 MCP 客户端调用。放到后台运行，不要等。
 - 单个文件约 1 到 2 分钟，改动一处时只跑相关文件。
 - Bash 工具每次调用都会重置工作目录，用绝对路径，或在同一条命令里先 `cd`。
@@ -18,6 +18,19 @@ python -m uv run --package ark-core pytest packages -q --no-header -p no:cachepr
 - 测试只通过 MCP 工具和 vault 文件、`git log` 观察结果，不导入 `ark_core` 内部。
 - 夹具在 `packages/ark-core/tests/conftest.py`：`ark_server`（`.call`、`.text`、`.tools`、`.vault`、`.token`）和 `start_ark`（可传 `core_toml`）。
 - `test_path_guard_all_tools.py` 对服务器发布的每个工具的每个路径参数（`path`、`src`、`dst`）尝试隐藏路径。新增带路径参数的工具会被自动覆盖；新增没有路径参数的工具要把名字加进该文件的 `NO_PATH_PARAMS`，否则测试失败。
+
+## 扩展包：stdio 子进程 + 假上游
+
+ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-testkit`（独立包，各扩展包的 dev 依赖）：
+
+- `FakeUpstream`：测试进程里的假 HTTP 服务，监听 127.0.0.1 的随机端口。`.url` 是根地址；`.route(path, Response.json(...) | Response.html(...) | Response.redirect(...) | 函数)` 登记响应，函数收到 `Request`（`.path`、`.query`、小写键的 `.headers`）；`.requests` 按顺序记录收到的请求，可断言扩展发了什么、没发什么。
+- `StdioExtension(command, env, log)`：每次 `.call(tool, **args)` 拉起一个新的扩展子进程，经 MCP stdio 客户端调用并返回 `CallToolResult`；`.text(...)` 要求不是错误并返回文本；`.tools()` 列出工具；`.log_text` 是扩展 stderr 日志，用来断言日志里没有凭据。
+
+每个扩展包在自己的 `tests/` 下写两样东西：一个 `fake_<服务>.py`（用 `FakeUpstream.route` 装上该服务的固定响应，一个场景一个标识）和一个 `conftest.py`（`upstream` 夹具启动假服务，`start_<扩展>` 夹具用 `sys.executable -m <模块>` 加指向 `upstream.url` 的环境变量拉起扩展）。ark-bili 的见 `packages/ark-bili/tests/`，ark-article（票 09）照此复用。
+
+- 环境变量只传测试需要的，扩展不会读到开发机上的真实凭据。
+- ark-bili 的上游根地址用 `ARK_BILI_UPSTREAM` 覆盖，仅用于测试，默认是真实地址。
+- ark-bili 用 bilibili-api-python 17.4.2 的 WBI 签名工具（私有函数 `_enc_wbi` 和表 `OE`，已固定版本），因为该库写死了 `api.bilibili.com`，所有请求改由 httpx 发往可覆盖的根地址。升级该库时先跑 `packages/ark-bili`。
 
 ## 在 Windows 上被跳过的测试
 
