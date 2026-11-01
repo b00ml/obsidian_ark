@@ -102,6 +102,12 @@ uv run pytest
 - 补丁层：profile 目录里的 `cordis.patch.yml` 是顶层数组，支持按 id 改配置和 `insert`；`--patch` 可叠加。`dsh --profile web --patch examples/dsh/cordis.patch.yml --dump-config` 已确认合成配置包含 `mcp-ark-core` 条目（只验证配置合成，没有连接 Core）。
 - Skill 加载：`dsh-skill-filesystem` 与 `dsh-tool-skill` README（随 npm 包安装，目录 `@deepseek-ai/dsh/node_modules/@deepseek-ai/`）。web 档案默认合成的是 `standard` 预设，由预设挂载这两个插件；`headless` 档案直接启用。没有实机运行确认 `ask` 出现在技能目录里。
 
+## 接入 AstrBot
+
+**状态：待验收。** 示例按 AstrBot v4.29.4 源码核对，没有在真实的 AstrBot 上跑过，验收清单见 [docs/acceptance-astrbot.md](docs/acceptance-astrbot.md)。通过前不标"支持"。
+
+示例在 [examples/astrbot/](examples/astrbot/)：`mcp_server.json` 是三个 MCP server 的配置（`ark-core` 用 `streamable_http` 加 `Authorization: Bearer`，`ark-bili`、`ark-article` 用 stdio、`uv run --directory`，带 `--env-file`），`persona.md` 是人格提示词。AstrBot 默认没有开 Computer Use，模型读不到 `SKILL.md`，所以人格提示词由 `ark-protocol`、`ask`、`summarize` 三个 Skill 的正文按固定顺序拼成；改了 Skill 后运行 `python examples/astrbot/build_persona.py` 重新生成，`test_host_examples.py` 在两边不一致时失败。部署前提（AstrBot 与 `ark serve` 同机、源码部署、不开 Computer Use）和配置步骤见 [examples/astrbot/README.md](examples/astrbot/README.md)。
+
 ## Codex 与 dsh 的手动验收
 
 Claude Code、dsh 两个宿主通过 M0 验收并记录版本，是首次公开发布的前提，两者已于 2026-11-01 通过（见各自章节）；Codex 已跳过，不在前提内，通过验收前不标"已支持"。验收手动做，不进 CI。
