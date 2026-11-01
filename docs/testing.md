@@ -16,7 +16,9 @@ python -m uv run --all-packages pytest packages -q --no-header -p no:cacheprovid
 ## 约定
 
 - 测试只通过 MCP 工具和 vault 文件、`git log` 观察结果，不导入 `ark_core` 内部。
-- 夹具在 `packages/ark-core/tests/conftest.py`：`ark_server`（`.call`、`.text`、`.tools`、`.vault`、`.token`）和 `start_ark`（可传 `core_toml`）。
+- 夹具在 `packages/ark-core/tests/conftest.py`：`ark_server`（`.call`、`.text`、`.tools`、`.vault`、`.token`）和 `start_ark`（可传 `core_toml`，追加在 ark.toml 的 `[core]` 表之后；可传 `env`，追加到知识库的 `.env`，`ark serve` 启动时读入环境变量，例如 `start_ark(core_toml=toml, env=ENV)`）。
+- 记忆抽取的测试用 `fake_model` 夹具：测试进程里的假 OpenAI 兼容端点（`FakeModel`）。把 `extract_api_base` 指向它的 `.api_base`；`.content` 是模型的回复（`.reply_with(候选列表)` 按抽取格式 `{text, kind, quote}` 生成），`.status` 设成 HTTP 错误码时返回错误，`.hang` 为真时一直不回答，`.tokens` 是它报告的用量，`.requests` 记录 Core 发来的每次请求（`headers`、`body`）。
+- 环境变量 `ARK_EXTRACT_TIMEOUT_SECONDS` 仅用于测试：缩短抽取调用的超时（默认 30 秒），让假模型挂起的用例不必等满。通过 `start_ark(env=...)` 传入。
 - `test_path_guard_all_tools.py` 对服务器发布的每个工具的每个路径参数（`path`、`src`、`dst`）尝试隐藏路径。新增带路径参数的工具会被自动覆盖；新增没有路径参数的工具要把名字加进该文件的 `NO_PATH_PARAMS`，否则测试失败。
 
 ## 扩展包：stdio 子进程 + 假上游
@@ -29,7 +31,7 @@ ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-te
 每个扩展包在自己的 `tests/` 下写两样东西：一个 `fake_<服务>.py`（用 `FakeUpstream.route` 装上该服务的固定响应，一个场景一个标识）和一个 `conftest.py`（`upstream` 夹具启动假服务，`start_<扩展>` 夹具用 `sys.executable -m <模块>` 加指向 `upstream.url` 的环境变量拉起扩展）。ark-bili 的见 `packages/ark-bili/tests/`，ark-article（票 09）照此复用。
 
 - 环境变量只传测试需要的，扩展不会读到开发机上的真实凭据。
-- ark-bili 的上游根地址用 `ARK_BILI_UPSTREAM` 覆盖，仅用于测试，默认是真实地址。
+- ark-bili 的上游根地址用 `ARK_BILI_UPSTREAM` 覆盖，仅用于测试，默认是真实地址。ark-article 同理用 `ARK_ARTICLE_UPSTREAM`：设置后所有文章都从这个根地址取，路径沿用传入链接的路径（`tests/fake_article.py`）。
 - ark-bili 用 bilibili-api-python 17.4.2 的 WBI 签名工具（私有函数 `_enc_wbi` 和表 `OE`，已固定版本），因为该库写死了 `api.bilibili.com`，所有请求改由 httpx 发往可覆盖的根地址。升级该库时先跑 `packages/ark-bili`。
 - ark-bili 的本地转写（`bili_transcribe_start/status`）自动测试从不下载模型、不跑 yt-dlp：`start_bili(transcriber=True)` 用环境变量 `ARK_BILI_TRANSCRIBER=fake_transcriber:transcribe`（仅用于测试）把真实流水线换成 `tests/fake_transcriber.py`，它等 `gate` 夹具的 `gate.open()` 才返回，所以测试能在任务运行中查进度。可选依赖（`transcribe` 组）不在 `--all-packages` 里，缺依赖时的“不可用”测试用 `skipif` 在装了依赖的环境里跳过。真实转写只做一次手工验证。
 
