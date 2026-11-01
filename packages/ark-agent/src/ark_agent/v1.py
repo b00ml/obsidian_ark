@@ -54,7 +54,7 @@ class ModelsResponse(BaseModel):
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
     """Create FastAPI router for /v1 endpoints."""
-    router = APIRouter()
+    router = APIRouter(prefix="/v1")
 
     @router.get("/models", response_model=ModelsResponse)
     async def list_models():
