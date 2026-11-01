@@ -147,18 +147,17 @@ def test_rev_changes_with_content_and_is_the_same_in_checkpoint_and_resume(ark_s
     assert ok(ark_server, "resume", thread="t")["rev"] == second["rev"]
 
 
-def test_checkpoint_on_existing_thread_needs_the_current_rev(ark_server):
+def test_checkpoint_on_existing_thread_without_the_current_rev_never_changes_the_thread(ark_server):
     vault = ark_server.vault
     first = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"})
-    commits, content = subjects(vault), thread_file(vault, "t")
+    content = thread_file(vault, "t")
 
-    refused(ark_server, "checkpoint", thread="t", base_rev="0000", state_patch={"下一步": "二"})
-    refused(ark_server, "checkpoint", thread="t", state_patch={"下一步": "二"})
+    wrong = ok(ark_server, "checkpoint", thread="t", base_rev="0000", state_patch={"下一步": "二"})
+    missing = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "三"})
 
-    assert subjects(vault) == commits
+    assert wrong["status"] == missing["status"] == "pending"
     assert thread_file(vault, "t") == content
-    ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"下一步": "二"})
-    assert len(subjects(vault)) == len(commits) + 1
+    assert ok(ark_server, "resume", thread="t")["rev"] == first["rev"]
 
 
 def test_resume_without_active_threads_returns_an_empty_checkpoint(ark_server):
@@ -322,3 +321,226 @@ def test_note_search_never_returns_thread_files(ark_server):
 
     assert [h["path"] for h in found] == ["笔记/读书/三体.md"]
     assert ark_server.call("search", query="断点").structured_content["result"] == []
+
+
+def pending_files(vault, slug: str) -> list:
+    folder = vault / "ark" / "threads" / f"{slug}.pending"
+    return sorted(folder.glob("*.md")) if folder.is_dir() else []
+
+
+def test_checkpoint_with_the_current_rev_reports_saved(ark_server):
+    first = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"})
+    second = ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"下一步": "二"})
+
+    assert first["status"] == "saved"
+    assert second["status"] == "saved"
+    assert "merge" not in second["message"]
+    assert pending_files(ark_server.vault, "t") == []
+
+
+def test_stale_base_rev_becomes_pending_and_leaves_the_thread_untouched(ark_server):
+    vault = ark_server.vault
+    first = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "先到"}, host="claude-code")
+    ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"下一步": "先到二"}, host="claude-code")
+    content, commits = thread_file(vault, "t"), subjects(vault)
+
+    late = ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"未决问题": "后到的问题"}, host="dsh")
+
+    assert late["status"] == "pending"
+    assert "merge" in late["message"]
+    assert thread_file(vault, "t") == content
+    assert late["rev"] == ok(ark_server, "resume", thread="t")["rev"]
+    [file] = pending_files(vault, "t")
+    assert file.stem == late["pending_id"]
+    assert file.stem.endswith("-dsh")
+    text = file.read_text(encoding="utf-8")
+    assert f"base_rev: {first['rev']}" in text
+    assert "host: dsh" in text
+    assert "## 未决问题\n\n后到的问题" in text
+    assert "先到" not in text
+    assert len(subjects(vault)) == len(commits) + 1
+    assert subjects(vault)[0] == "ark(dsh): checkpoint t (pending)"
+    assert git(vault, "status", "--porcelain", "-uall", "--", "ark") == ""
+
+
+def test_missing_base_rev_on_an_existing_thread_becomes_pending(ark_server):
+    vault = ark_server.vault
+    ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "原有"})
+    content = thread_file(vault, "t")
+
+    late = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "没带 rev"})
+
+    assert late["status"] == "pending"
+    assert thread_file(vault, "t") == content
+    [file] = pending_files(vault, "t")
+    assert "没带 rev" in file.read_text(encoding="utf-8")
+
+
+def test_pending_keeps_a_requested_title_and_status_change(ark_server):
+    first = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"})
+    ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"下一步": "二"})
+
+    ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], title="新标题", status="parked")
+
+    assert "title: 新标题" not in thread_file(ark_server.vault, "t")
+    text = pending_files(ark_server.vault, "t")[0].read_text(encoding="utf-8")
+    assert "title: 新标题" in text
+    assert "status: parked" in text
+
+
+def test_a_new_thread_ignores_base_rev(ark_server):
+    saved = ok(ark_server, "checkpoint", thread="t", base_rev="abc123", state_patch={"下一步": "新建"})
+
+    assert saved["status"] == "saved"
+    assert "新建" in thread_file(ark_server.vault, "t")
+    assert pending_files(ark_server.vault, "t") == []
+
+
+def stale_pending(ark_server, slug="t", host="dsh"):
+    """A thread saved twice, then a late update on the first rev: returns (current rev, pending id)."""
+    first = ok(ark_server, "checkpoint", thread=slug, state_patch={"下一步": "一"}, host="claude-code")
+    second = ok(ark_server, "checkpoint", thread=slug, base_rev=first["rev"], state_patch={"下一步": "二"}, host="claude-code")
+    late = ok(ark_server, "checkpoint", thread=slug, base_rev=first["rev"], state_patch={"未决问题": "后到"}, host=host)
+    return second["rev"], late["pending_id"]
+
+
+def test_resume_returns_each_pending_update_with_id_host_time_and_a_merge_hint(ark_server):
+    rev, pending_id = stale_pending(ark_server)
+
+    resumed = ok(ark_server, "resume", thread="t")
+
+    [pending] = resumed["pending"]
+    assert pending["id"] == pending_id
+    assert pending["host"] == "dsh"
+    assert pending["created"]
+    assert pending["state_patch"] == {"未决问题": "后到"}
+    assert "merge" in resumed["pending_hint"]
+    assert resumed["rev"] == rev
+
+
+def test_resume_without_pending_has_no_pending_hint(ark_server):
+    ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"})
+
+    resumed = ok(ark_server, "resume", thread="t")
+
+    assert resumed["pending"] == []
+    assert resumed["pending_hint"] == ""
+
+
+def test_threads_shows_the_pending_count_per_thread(ark_server):
+    stale_pending(ark_server, "a")
+    ok(ark_server, "checkpoint", thread="b", state_patch={"下一步": "乙"})
+
+    by_slug = {t["slug"]: t for t in ok(ark_server, "threads")["result"]}
+
+    assert by_slug["a"]["pending"] == "1"
+    assert by_slug["b"]["pending"] == "0"
+
+
+def test_merging_with_the_current_rev_and_resolves_is_one_commit_that_deletes_the_pending_file(ark_server):
+    vault = ark_server.vault
+    rev, pending_id = stale_pending(ark_server)
+    commits = subjects(vault)
+
+    merged = ok(ark_server, "checkpoint", thread="t", base_rev=rev, state_patch={"下一步": "二", "未决问题": "后到"}, resolves=[pending_id], host="merger")
+
+    assert merged["status"] == "saved"
+    assert len(subjects(vault)) == len(commits) + 1
+    assert pending_files(vault, "t") == []
+    assert "后到" in thread_file(vault, "t")
+    changed = sorted(git(vault, "show", "--name-status", "--format=", "HEAD").splitlines())
+    assert changed == sorted([f"D\tark/threads/t.pending/{pending_id}.md", "M\tark/threads/t.md"])
+    assert ok(ark_server, "resume", thread="t")["pending"] == []
+    assert git(vault, "status", "--porcelain", "-uall", "--", "ark") == ""
+
+
+def test_resolves_is_ignored_when_base_rev_is_stale(ark_server):
+    vault = ark_server.vault
+    _, pending_id = stale_pending(ark_server)
+    content = thread_file(vault, "t")
+
+    again = ok(ark_server, "checkpoint", thread="t", base_rev="0000", state_patch={"下一步": "三"}, resolves=[pending_id])
+
+    assert again["status"] == "pending"
+    assert thread_file(vault, "t") == content
+    assert len(pending_files(vault, "t")) == 2
+    assert pending_id in {p.stem for p in pending_files(vault, "t")}
+
+
+def test_resolving_an_unknown_pending_id_is_an_error_and_changes_nothing(ark_server):
+    vault = ark_server.vault
+    rev, _ = stale_pending(ark_server)
+    content, commits = thread_file(vault, "t"), subjects(vault)
+
+    message = refused(ark_server, "checkpoint", thread="t", base_rev=rev, state_patch={"下一步": "三"}, resolves=["20990101-000000-nobody"])
+
+    assert "20990101-000000-nobody" in message
+    assert thread_file(vault, "t") == content
+    assert subjects(vault) == commits
+
+
+@pytest.mark.parametrize("bad", ["../t", "a/b", "a\\b", "..", ".", "", "A", "x.md", ".hidden", "a b", "x" * 129])
+def test_resolves_ids_outside_the_character_set_are_refused(ark_server, bad):
+    vault = ark_server.vault
+    rev, pending_id = stale_pending(ark_server)
+    content, commits = thread_file(vault, "t"), subjects(vault)
+
+    refused(ark_server, "checkpoint", thread="t", base_rev=rev, state_patch={"下一步": "三"}, resolves=[pending_id, bad])
+
+    assert thread_file(vault, "t") == content
+    assert subjects(vault) == commits
+    assert len(pending_files(vault, "t")) == 1
+
+
+def test_after_undoing_a_saved_checkpoint_the_old_rev_is_stale(ark_server):
+    vault = ark_server.vault
+    first = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"})
+    second = ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"下一步": "二"})
+    ark_server.text("undo", commit=ark_server.text("history").splitlines()[0].split("\t")[0])
+
+    late = ok(ark_server, "checkpoint", thread="t", base_rev=second["rev"], state_patch={"下一步": "三"})
+
+    assert late["status"] == "pending"
+    assert "二" not in thread_file(vault, "t")
+    assert "三" not in thread_file(vault, "t")
+    assert len(pending_files(vault, "t")) == 1
+
+
+def test_two_clients_on_the_same_rev_checkpointing_at_once_save_exactly_one(ark_server):
+    from concurrent.futures import ThreadPoolExecutor
+
+    vault = ark_server.vault
+    first = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"})
+
+    def client(host: str) -> dict:
+        return ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"下一步": f"来自{host}"}, host=host)
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(client, ["a", "b"]))
+
+    assert sorted(r["status"] for r in results) == ["pending", "saved"]
+    winner = "a" if results[0]["status"] == "saved" else "b"
+    loser = "b" if winner == "a" else "a"
+    assert f"来自{winner}" in thread_file(vault, "t")
+    [file] = pending_files(vault, "t")
+    assert f"来自{loser}" in file.read_text(encoding="utf-8")
+    assert git(vault, "status", "--porcelain", "-uall", "--", "ark") == ""
+    assert git(vault, "ls-files", "ark/threads").count(".pending/") == 1
+
+
+def test_a_client_on_another_host_sees_the_same_thread_and_rev(ark_server):
+    saved = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"}, host="claude-code")
+
+    resumed = ok(ark_server, "resume", thread="t")
+
+    assert resumed["rev"] == saved["rev"]
+    assert resumed["state"]["下一步"] == "一"
+
+
+def test_note_search_never_returns_pending_files(ark_server):
+    ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "一"})
+    ok(ark_server, "checkpoint", thread="t", state_patch={"当前假设": "黑暗森林与断点"})
+
+    assert ark_server.call("search", query="断点").structured_content["result"] == []
+    found = ark_server.call("search", query="黑暗森林").structured_content["result"]
+    assert [h["path"] for h in found] == ["笔记/读书/三体.md"]

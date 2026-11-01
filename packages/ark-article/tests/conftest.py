@@ -1,0 +1,47 @@
+"""Fixture: the ark-article extension as a stdio subprocess, upstream pointed at a fake site.
+
+Tests call tools through an MCP stdio client and assert tool results, the extension's
+stderr log, and the requests the fake upstream received. Nothing imports ark_article.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+from ark_testkit import FakeUpstream, StdioExtension
+
+sys.path.insert(0, str(Path(__file__).parent))
+import fake_article  # noqa: E402
+
+
+@pytest.fixture
+def upstream():
+    with FakeUpstream() as fake:
+        fake_article.install(fake)
+        yield fake
+
+
+@pytest.fixture
+def start_article(upstream, tmp_path):
+    """Factory: `start_article(env={...}, env_file_text=None)` returns a `StdioExtension`.
+
+    `env` is the whole process environment on top of the OS minimum; the upstream
+    override is always added. `env_file_text` writes that text to an env file and
+    passes `--env-file <path>`.
+    """
+
+    def start(env: dict[str, str] | None = None, env_file_text: str | None = None) -> StdioExtension:
+        command = [sys.executable, "-m", "ark_article"]
+        if env_file_text is not None:
+            env_file = tmp_path / "vault.env"
+            env_file.write_text(env_file_text, encoding="utf-8")
+            command += ["--env-file", str(env_file)]
+        full_env = {"ARK_ARTICLE_UPSTREAM": upstream.url, **(env or {})}
+        return StdioExtension(command, full_env, tmp_path / "ark-article.log")
+
+    return start
+
+
+@pytest.fixture
+def article(start_article):
+    return start_article()
