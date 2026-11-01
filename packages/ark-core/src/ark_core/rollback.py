@@ -94,11 +94,14 @@ def _undo_one(vault: Path, host: str, sha: str, subject: str) -> str:
 
 def register(mcp: MCPServer, config: Config) -> None:
     @mcp.tool()
-    def history(path: str | None = None, limit: int = 20, diff: bool = False) -> str:
+    def history(path: str | None = None, limit: int = 20, diff: bool = False, source: str | None = None) -> str:
         """List the commits Ark made, newest first.
 
         `path` limits them to a note or directory, `limit` caps how many are listed,
-        `diff` adds each commit's change.
+        `diff` adds each commit's change, `source` filters by the host that made the commit
+        (exact match on the ark(<source>): prefix).
+
+        Row format: SHA[:8]\\tYYYY-MM-DD\\tsubject
         """
         if limit < 1:
             raise ToolError(f"limit must be at least 1, got {limit}")
@@ -115,9 +118,13 @@ def register(mcp: MCPServer, config: Config) -> None:
                 pathspec = ["--", rel]
         log = _git(config.vault, "log", "--format=%H\t%cs\t%s", *pathspec)
         rows = []
+        source_prefix = f"ark({source}):" if source is not None else None
         for line in log.splitlines():
             sha, date, subject = line.split("\t", 2)
             if not _is_ark(subject):
+                continue
+            # Filter by source if specified
+            if source_prefix is not None and not subject.startswith(source_prefix):
                 continue
             row = f"{sha[:SHA_WIDTH]}\t{date}\t{subject}"
             if diff:
