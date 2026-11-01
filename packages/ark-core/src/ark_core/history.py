@@ -41,6 +41,11 @@ REVERT_PENDING = (
 )
 
 
+def head_commit(vault: Path) -> str:
+    """The id of the current commit."""
+    return _git(vault, "rev-parse", "HEAD").strip()
+
+
 def revert_in_progress(vault: Path) -> bool:
     """True while a conflicted `git revert` waits for the user."""
     return (vault / _git(vault, "rev-parse", "--git-path", "REVERT_HEAD").strip()).exists()

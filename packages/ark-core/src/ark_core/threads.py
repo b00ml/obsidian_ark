@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ark_core import context
 from ark_core.config import Config
 from ark_core.extract import extract
-from ark_core.history import WRITE_LOCK, commit_paths, one_line
+from ark_core.history import WRITE_LOCK, commit_paths, head_commit, one_line
 
 SECTIONS = ("当前假设", "未决问题", "待定决策", "下一步", "已确认")
 FRONTMATTER_KEYS = ("thread", "title", "status", "updated", "updated_by")
@@ -138,7 +138,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         excerpt: str | None = None,
         host: str = "unknown",
     ) -> dict[str, Any]:
-        """Save thread progress into ark/threads/<thread>.md and commit it. `state_patch` maps section names (当前假设, 未决问题, 待定决策, 下一步, 已确认) to new text; sections not given stay as they are. For an existing thread pass `base_rev`, the `rev` from the last `resume` or `checkpoint`. If `base_rev` is missing or not the current `rev`, the thread is left unchanged and the update is stored as a pending update (`status` is `pending`): show it to the user so they can merge. After merging, save the merged sections with the current `rev` and `resolves`, the ids of the pending updates that were merged; they are deleted in the same commit. Returns `status` (`saved` or `pending`), the thread's current `rev` and a `message`. `excerpt` is what the user themselves said in this session that may matter across topics (not the whole conversation); it is used once for memory extraction and never stored. The reply's `extraction` is `done` with new entry `ids`, `skipped` or `failed` with a `reason`; it never changes whether the checkpoint was saved."""
+        """Save thread progress into ark/threads/<thread>.md and commit it. `state_patch` maps section names (当前假设, 未决问题, 待定决策, 下一步, 已确认) to new text; sections not given stay as they are. For an existing thread pass `base_rev`, the `rev` from the last `resume` or `checkpoint`. If `base_rev` is missing or not the current `rev`, the thread is left unchanged and the update is stored as a pending update (`status` is `pending`): show it to the user so they can merge. After merging, save the merged sections with the current `rev` and `resolves`, the ids of the pending updates that were merged; they are deleted in the same commit. Returns `status` (`saved` or `pending`), the thread's current `rev`, the `commit` id of the commit it made and a `message`. `excerpt` is what the user themselves said in this session that may matter across topics (not the whole conversation); it is used once for memory extraction and never stored. The reply's `extraction` is `done` with new entry `ids`, `skipped` or `failed` with a `reason`; it never changes whether the checkpoint was saved."""
         saved = save_checkpoint(thread, state_patch, base_rev, title, status, resolves, host)
         # After the write lock is released: the model call is slow and the checkpoint is already committed.
         return {**saved, "extraction": extract(config, _slug(thread), one_line(host, "host"), excerpt)}
@@ -195,7 +195,7 @@ def register(mcp: MCPServer, config: Config) -> None:
                     pending_dir(slug).rmdir()
 
             commit_paths(config, host, "checkpoint", slug, [f"{THREADS_DIR}/{slug}.md", *gone], apply)
-            return {"thread": slug, "status": "saved", "thread_status": front["status"], "rev": _rev(content), "message": f"saved: checkpoint {slug} is committed"}
+            return {"thread": slug, "status": "saved", "thread_status": front["status"], "rev": _rev(content), "commit": head_commit(config.vault), "message": f"saved: checkpoint {slug} is committed"}
 
     def save_pending(
         slug: str,
@@ -231,6 +231,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             "status": "pending",
             "pending_id": pending_id,
             "rev": _rev(text),
+            "commit": head_commit(config.vault),
             "message": f"pending: {slug} changed since base_rev, so the thread was not updated and this update was kept as pending update {pending_id}; it needs to be merged: show the user the thread and the pending update, then checkpoint the merged result with the current rev and resolves=[{pending_id!r}]",
         }
 
