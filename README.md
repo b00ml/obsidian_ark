@@ -23,7 +23,7 @@ uv run pytest
 
 ## 接入 Claude Code
 
-**状态：待验收。** 下面的示例在手动验收（提问并核对引用、资料不足时回答"没找到"、按要求写一篇笔记、撤销这次写入）通过之前，不标记为"已支持"。
+**状态：已支持（MCP 接入）。** 2026-11-01 在 Claude 桌面端的 Code 标签完成手动验收（Claude Code 2.1.304，模型 Opus 5.5），四步（提问并核对引用、资料不足时回答"没找到"、按要求写一篇笔记、撤销这次写入）全部通过。桌面端的 MCP 只支持 stdio，验收时用 `mcp-remote` 0.15.2 把 Core 的 HTTP 地址桥接成 stdio，`ask` Skill 以用户级 Skill 装在 `~/.claude/skills/ask`。下面的 `--plugin-dir` 插件路径只验证了清单（`claude plugin validate .`）和连接，没有跑完四步，不属于本次"已支持"的范围。
 
 本仓库根目录本身就是一个 Claude Code 插件：`.claude-plugin/plugin.json` 是清单，`.mcp.json` 连接本机 Core，`skills/ask/SKILL.md` 是所有宿主共用的 `ask` Skill。
 
@@ -47,7 +47,7 @@ uv run pytest
 
 ## 接入 Codex
 
-**状态：待验收。** 通过下方"Codex 与 dsh 的手动验收"之前，不标记为"已支持"。
+**状态：已跳过，未验收。** 作者没有 Codex 环境，示例没有实机验证过，不标记为"已支持"。欢迎有 Codex 的人按下方"Codex 与 dsh 的手动验收"跑一遍并反馈。
 
 原生示例是 [examples/codex/config.toml](examples/codex/config.toml)：`~/.codex/config.toml` 里一个 `[mcp_servers.ark-core]` 表，HTTP 服务用 `url`，token 用 `bearer_token_env_var` 指向环境变量名，文件里没有 token。`ask` Skill 与其他宿主共用 `skills/ask/SKILL.md`，不改内容。
 
@@ -70,13 +70,15 @@ uv run pytest
 
 ## 接入 dsh
 
-**状态：待验收。** 通过下方"Codex 与 dsh 的手动验收"之前，不标记为"已支持"。
+**状态：已支持（MCP 接入）。** 2026-11-01 验收，四步全部通过：dsh 0.1.0-rc.7，实际运行的是 Claude 桌面应用 44.7.0 内置的 dsh，模型 `mx/deepseek-flash`。验收走的是桌面应用的 `desktop` profile，不是下面第 3 步的 `dsh --profile web` 命令；原因见第 3 步的说明。
 
 原生示例是 [examples/dsh/cordis.patch.yml](examples/dsh/cordis.patch.yml)：dsh 的 Cordis 补丁层，用 `insert` 追加一个 `@deepseek-ai/dsh-mcp-client` 插件实例，一个 MCP server 一个条目，`transport: streamable-http`。token 用 `!!js` 表达式在 dsh 进程里读环境变量 `ARK_TOKEN`，文件里没有 token。`!!js` 是 Cordis 的自定义标签，普通 YAML 解析器要注册该标签才能读。
 
 1. 同 Claude Code 的第 1、2 步：知识库里 `ark init`，再 `ark serve --config <知识库>/ark.toml` 保持运行。
 2. 让 `ARK_TOKEN` 在启动 dsh 的环境里可见，命令同 Claude Code 的第 3 步。没设置时表达式得到 `Bearer undefined`，服务返回 401。
 3. 带补丁启动：`dsh --profile web --patch <本仓库>/examples/dsh/cordis.patch.yml`。要长期使用，把条目并入 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`（`DSH_HOME` 默认 `~/.dsh`）。`dsh --profile web --patch <文件> --dump-config` 可以先看合成后的配置里有没有 `mcp-ark-core`。
+
+   如果这条命令一启动就报 `credentials-local: the value for "version" in ...\.dsh\.credentials.yaml must be a string`，说明 npm 版 `dsh` CLI（验收时是 0.1.0-rc.8 的 `dsh-credentials-local`）只认旧的扁平凭据格式，而 `~/.dsh/.credentials.yaml` 已被较新的 dsh 改成带 `version` / `refs` / `records` 的结构，这与 Ark 无关。两种做法任选其一：升级 npm 版 CLI；或不用 CLI，把同样的 `mcp-ark-core` 条目并入桌面应用的 `~/.dsh/profiles/desktop/cordis.patch.yml`，并从已导出 `ARK_TOKEN` 的终端启动桌面应用（本次验收就是这样做的）。
 4. 安装 Skill：dsh 的 `dsh-skill-filesystem` 按顺序查找 `<项目>/.dsh/skills`、`<项目>/.agents/skills`、`~/.dsh/skills`、`~/.agents/skills`（可用 `DSH_AGENTS_HOME` 改），只认 `<目录>/<name>/SKILL.md`。把 `skills/ask` 复制到 `~/.agents/skills/ask` 即可，与 Codex 共用同一份；项目根是最近含 `.git` 的祖先目录。
 5. 启动后工具名为 `mcp__ark-core__search` 等；提问，或让模型通过 `skill` 工具加载 `ask`。连接失败时 `failOnStartupError` 默认 `false`，dsh 不报错，只是没有这些工具，要看日志排查。
 
@@ -90,7 +92,7 @@ uv run pytest
 
 ## Codex 与 dsh 的手动验收
 
-Claude Code、Codex、dsh 三个宿主都通过 M0 验收并记录版本，是首次公开发布的前提。通过前，README 和 `docs/design.md` §10.2 都不把 Codex、dsh 标为"已支持"。验收按 Claude Code、Codex、dsh 的顺序手动做，不进 CI。
+Claude Code、dsh 两个宿主通过 M0 验收并记录版本，是首次公开发布的前提，两者已于 2026-11-01 通过（见各自章节）；Codex 已跳过，不在前提内，通过验收前不标"已支持"。验收手动做，不进 CI。
 
 在每个宿主上按下面做一遍，Skill 与连接都按上面各自的章节装好：
 

@@ -1,4 +1,4 @@
-# dsh（DeepSeek Harness）连接 Ark Core 的示例。状态：待验收，见 README 的"接入 dsh"。
+# dsh（DeepSeek Harness）连接 Ark Core 的示例。状态：已支持（2026-11-01 经桌面应用内置 dsh 验收），见 README 的"接入 dsh"。
 #
 # 这是一份 Cordis 补丁层：顶层是数组，用 insert 追加一个 MCP 客户端插件实例，
 # 一个 MCP server 对应一个条目。放法见 README：

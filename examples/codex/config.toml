@@ -1,4 +1,4 @@
-# Codex 连接 Ark Core 的示例。状态：待验收，见 README 的"接入 Codex"。
+# Codex 连接 Ark Core 的示例。状态：已跳过，未验收，见 README 的"接入 Codex"。
 #
 # 把下面的表合并进 ~/.codex/config.toml（已有 [mcp_servers.*] 时并列追加，不要覆盖整个文件）。
 # 等价的命令行写法：

@@ -456,16 +456,16 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 
 ### 10.2 对外兼容
 
-目标是共享 **MCP 服务与 Skill 内容**，项目说明使用 `AGENTS.md`。宿主连接配置、插件清单、路径变量和规则文件加载方式需分别核对，不能从协议支持推导安装配置通用。下表记录官方资料支持的接入方向，均不等于已完成 Ark 实机验收。
+目标是共享 **MCP 服务与 Skill 内容**，项目说明使用 `AGENTS.md`。宿主连接配置、插件清单、路径变量和规则文件加载方式需分别核对，不能从协议支持推导安装配置通用。下表"接入方式"列记录官方资料支持的方向，"验收状态"列记录 Ark 实机验收的结果。
 
-**验收顺序**：先在 Claude Code 跑通 M0，再验证 Codex、dsh；首次公开发布前，三者都须完成 M0 验收并记录版本。分别提供原生连接配置，不做通用配置转换器；现阶段均为待验收。
+**验收顺序**：先在 Claude Code 跑通 M0，再验证 dsh；首次公开发布前，这两者须完成 M0 验收并记录版本，两者已于 2026-11-01 通过。Codex 已跳过（没有环境），示例保留但不标"已支持"。分别提供原生连接配置，不做通用配置转换器。
 
-| 宿主 | 接入方式 |
-|---|---|
-| Claude Code | 插件可用 `.claude-plugin/plugin.json`、`skills/` 与 `.mcp.json`；插件路径变量按该宿主的文档配置 |
-| Codex | 常规 MCP 接入使用 `config.toml` 中的 `[mcp_servers.<name>]`，HTTP server 用 `url`，token 用 `bearer_token_env_var` 引用环境变量；插件打包与路径变量独立核对，不直接照搬 Claude 配置 |
-| dsh（DeepSeek Harness） | MCP client 使用 Cordis YAML 配置，每个 server 一个条目；支持 stdio 与 Streamable HTTP，需独立接入示例与验收 |
-| AstrBot 与其他宿主 | 暂列接入方向；实施到对应阶段时核对官方文档及实际运行，不提前宣称支持 |
+| 宿主 | 接入方式 | 验收状态 |
+|---|---|---|
+| Claude Code | 插件可用 `.claude-plugin/plugin.json`、`skills/` 与 `.mcp.json`；插件路径变量按该宿主的文档配置 | 已支持（MCP 接入）。2026-11-01，Claude 桌面端 Code 标签，Claude Code 2.1.304、Opus 5.5，经 `mcp-remote` 0.15.2 桥接 stdio、用户级 `ask` Skill，四步通过；`--plugin-dir` 插件路径未跑完四步 |
+| Codex | 常规 MCP 接入使用 `config.toml` 中的 `[mcp_servers.<name>]`，HTTP server 用 `url`，token 用 `bearer_token_env_var` 引用环境变量；插件打包与路径变量独立核对，不直接照搬 Claude 配置 | 已跳过，未验收 |
+| dsh（DeepSeek Harness） | MCP client 使用 Cordis YAML 配置，每个 server 一个条目；支持 stdio 与 Streamable HTTP，需独立接入示例与验收 | 已支持（MCP 接入）。2026-11-01，桌面应用 44.7.0 内置 dsh（dsh 0.1.0-rc.7）、模型 `mx/deepseek-flash`，通过 `desktop` profile 的补丁层，四步通过；npm 版 CLI 因凭据格式不兼容未能用 `--profile web` 启动 |
+| AstrBot 与其他宿主 | 暂列接入方向；实施到对应阶段时核对官方文档及实际运行，不提前宣称支持 | 未验收 |
 
 `.claude-plugin/plugin.json` 只写必填项：
 
@@ -594,7 +594,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 | 前置依赖就绪后装好并跑通 M0 | ≤ 5 步，一条可复现安装路径；开机自启是可选步骤，不计入 |
 | 推断被驳回的比例 | 只记录趋势，不设目标 |
 | Ark 自有运行配置文件数量 | 3（`ark.toml` + `mcp.json` + `.env`）；外部宿主的连接配置另行提供 |
-| 同一份 `skills/` 和 ark-core 在 Claude Code、Codex、dsh 里能用 | 三个宿主都跑通 M0 验收 |
+| 同一份 `skills/` 和 ark-core 在 Claude Code、dsh 里能用 | 两个宿主都跑通 M0 验收（Codex 已跳过） |
 
 ## 13. 不做清单
 
@@ -640,7 +640,7 @@ Q1–Q24 逐项确认后，用户于 2026-10-31 回复“整体确认”，本�
 - 并发更新留待合并；Git 修改前快照仅覆盖本次操作涉及的文件：见 §4.4、§5.3。
 - 真实问题验收与比较条件、问答默认只读、忘记只移除当前记忆、首发安装面向愿意配置本地服务的用户：见 §0.1、§4.3、§12。
 - 单个常驻 HTTP Core，本机与远程共用，首发不提供 stdio Core：见 §3.3 与 ADR 0001。
-- Claude Code → Codex → dsh 的 M0 验收顺序，首次公开发布前三者均验收，连接配置独立：见 §10.2。
+- Claude Code → dsh 的 M0 验收顺序，首次公开发布前两者均验收，Codex 已跳过，连接配置独立：见 §10.2。
 - 保留三层架构，M2 再做自有 loop 与 LiteLLM；行数只作复杂度参考：见 §6、§12、§13。
 - ~~首发不接入外部写动作~~（v0.5 改为接入，见下节）；采集扩展只返回素材，第三方工具的确认由调用宿主负责：见 §6、§9。
 - 模型修订已确认记忆时只生成推断候选，用户接受后才替换；断点保存独立于可选抽取报告结果：见 §4.2、§4.3、§5.2。
