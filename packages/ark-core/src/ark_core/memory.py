@@ -20,7 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ark_core.config import Config
 from ark_core.editing import _yaml_value
-from ark_core.history import commit_paths
+from ark_core.history import WRITE_LOCK, commit_paths, one_line
 
 ID_RE = re.compile(r"m-\d{8}-[a-z0-9]{4}")
 ID_SUFFIX = string.ascii_lowercase + string.digits
@@ -197,11 +197,6 @@ def register(mcp: MCPServer, config: Config) -> None:
         except (UnicodeDecodeError, ValueError) as e:
             raise ToolError(f"memory entry is unreadable: {memory_id}: {e}") from e
 
-    def save(memory_id: str, fields: dict[str, str], text: str) -> None:
-        path = vault / _entry_rel(memory_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_render(fields, text), encoding="utf-8", newline="\n")
-
     def log(memory_id: str, action: str, via: str, before: object, after: object) -> None:
         row = {"ts": _now(), "id": memory_id, "action": action, "via": via, "before": before, "after": after}
         path = vault / FEEDBACK_REL
@@ -227,19 +222,21 @@ def register(mcp: MCPServer, config: Config) -> None:
             raise ToolError("text is empty")
         if not kind.strip():
             raise ToolError("kind is empty")
+        host = one_line(host, "host")
         if supersedes is not None and not (vault / _entry_rel(_check_id(supersedes))).is_file():
             raise ToolError(f"supersedes names a memory that does not exist: {supersedes}")
-        memory_id = new_id(vault)
-        now = _now()
-        fields = {"id": memory_id, "kind": kind.strip(), "status": "inferred"}
-        for key, value in (("quote", quote), ("source", source)):
-            if value:
-                fields[key] = value
-        fields |= {"host": host, "created": now, "updated": now}
-        if supersedes:
-            fields["supersedes"] = supersedes
-        rel = _entry_rel(memory_id)
-        commit_paths(config, host, "remember", memory_id, [rel], lambda: save(memory_id, fields, text))
+        with WRITE_LOCK:  # the id is only free until another call writes it
+            memory_id = new_id(vault)
+            now = _now()
+            fields = {"id": memory_id, "kind": kind.strip(), "status": "inferred"}
+            for key, value in (("quote", quote), ("source", source)):
+                if value:
+                    fields[key] = value
+            fields |= {"host": host, "created": now, "updated": now}
+            if supersedes:
+                fields["supersedes"] = supersedes
+            rel = _entry_rel(memory_id)
+            commit_paths(config, host, "remember", memory_id, [rel], lambda: save_entry(vault, memory_id, fields, text))
         if supersedes:
             return f"remembered {memory_id} (inferred): a candidate to replace {supersedes}, which stays in force until this one is confirmed"
         return f"remembered {memory_id} (inferred)"
@@ -267,25 +264,27 @@ def register(mcp: MCPServer, config: Config) -> None:
 
         If the entry is a replacement candidate, the entry it supersedes is deleted in the same commit.
         """
-        fields, text = load(id)
-        if fields["status"] == "confirmed":
-            raise ToolError(f"memory {id} is already confirmed")
-        rels = [_entry_rel(id), FEEDBACK_REL]
-        old = fields.get("supersedes")
-        replaced = old is not None and ID_RE.fullmatch(old) and (vault / _entry_rel(old)).is_file()
-        if replaced:
-            rels.append(_entry_rel(old))
-        updated = fields | {"status": "confirmed", "updated": _now()}
-        if quote:
-            updated["quote"] = quote
-
-        def apply() -> None:
-            save(id, updated, text)
-            log(id, "confirm", host, state(fields, text), state(updated, text))
+        host = one_line(host, "host")
+        with WRITE_LOCK:  # load and write under one lock, so the write is based on the current file
+            fields, text = load(id)
+            if fields["status"] == "confirmed":
+                raise ToolError(f"memory {id} is already confirmed")
+            rels = [_entry_rel(id), FEEDBACK_REL]
+            old = fields.get("supersedes")
+            replaced = old is not None and ID_RE.fullmatch(old) and (vault / _entry_rel(old)).is_file()
             if replaced:
-                (vault / _entry_rel(old)).unlink()
+                rels.append(_entry_rel(old))
+            updated = fields | {"status": "confirmed", "updated": _now()}
+            if quote:
+                updated["quote"] = quote
 
-        commit_paths(config, host, "confirm", id, rels, apply)
+            def apply() -> None:
+                save_entry(vault, id, updated, text)
+                log(id, "confirm", host, state(fields, text), state(updated, text))
+                if replaced:
+                    (vault / _entry_rel(old)).unlink()
+
+            commit_paths(config, host, "confirm", id, rels, apply)
         return f"confirmed {id}" + (f"; deleted the entry it replaced, {old}" if replaced else "")
 
     @mcp.tool()
@@ -294,37 +293,41 @@ def register(mcp: MCPServer, config: Config) -> None:
 
         The only status accepted is `inferred`; `confirm` is the one way to confirmed.
         """
-        fields, old_text = load(id)
+        host = one_line(host, "host")
         if status is not None and status != "inferred":
             raise ToolError("status can only be set to 'inferred' (a downgrade); use confirm to confirm")
         if text is None and status is None:
             raise ToolError("nothing to change: give text or status")
         if text is not None and not text.strip():
             raise ToolError("text is empty")
-        new_text = old_text if text is None else text.strip()
-        downgrade = status is not None and fields["status"] != "inferred"
-        if new_text == old_text and not downgrade:
-            raise ToolError(f"nothing to change in {id}")
-        updated = fields | {"updated": _now()}
-        if downgrade:
-            updated["status"] = "inferred"
-        action = "downgrade" if downgrade else "edit"
+        with WRITE_LOCK:  # load and write under one lock, so the write is based on the current file
+            fields, old_text = load(id)
+            new_text = old_text if text is None else text.strip()
+            downgrade = status is not None and fields["status"] != "inferred"
+            if new_text == old_text and not downgrade:
+                raise ToolError(f"nothing to change in {id}")
+            updated = fields | {"updated": _now()}
+            if downgrade:
+                updated["status"] = "inferred"
+            action = "downgrade" if downgrade else "edit"
 
-        def apply() -> None:
-            save(id, updated, new_text)
-            log(id, action, host, state(fields, old_text), state(updated, new_text))
+            def apply() -> None:
+                save_entry(vault, id, updated, new_text)
+                log(id, action, host, state(fields, old_text), state(updated, new_text))
 
-        commit_paths(config, host, "edit", id, [_entry_rel(id), FEEDBACK_REL], apply)
+            commit_paths(config, host, "edit", id, [_entry_rel(id), FEEDBACK_REL], apply)
         return f"edited {id}" + (" (downgraded to inferred)" if downgrade else "")
 
     @mcp.tool()
     def forget(id: str, host: str = "unknown") -> str:
         """Delete a memory so it is no longer used; the reply states what is not erased."""
-        fields, text = load(id)
+        host = one_line(host, "host")
+        with WRITE_LOCK:
+            fields, text = load(id)
 
-        def apply() -> None:
-            (vault / _entry_rel(id)).unlink()
-            log(id, "reject", host, state(fields, text), None)
+            def apply() -> None:
+                (vault / _entry_rel(id)).unlink()
+                log(id, "reject", host, state(fields, text), None)
 
-        commit_paths(config, host, "forget", id, [_entry_rel(id), FEEDBACK_REL], apply)
+            commit_paths(config, host, "forget", id, [_entry_rel(id), FEEDBACK_REL], apply)
         return f"forgot {id}: {FORGET_NOTE}"

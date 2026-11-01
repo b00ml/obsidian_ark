@@ -64,8 +64,13 @@ def with_memory(config: Config, resumed: dict[str, Any], budget: int) -> dict[st
     hits = MemoryIndex(config.vault).search("", "confirmed", None, 10_000)
     entries = [{"id": h["id"], "kind": h["kind"], "text": _parse(h["content"])[1]} for h in hits]
     state = resumed.get("state")
+    pending = resumed.get("pending") or []
+    candidates = resumed.get("candidates") or []
     sections = list(state.items()) if state else []
-    thread_cost = sum(estimate_tokens(text) for _, text in sections)
+    patches = [(p, name, text) for p, update in enumerate(pending) for name, text in update["state_patch"].items()]
+    thread_texts = [text for _, text in sections] + [text for _, _, text in patches]
+    candidate_costs = [estimate_tokens(c["slug"] + c["title"]) for c in candidates]
+    thread_cost = sum(map(estimate_tokens, thread_texts)) + sum(candidate_costs)
     cut: list[str] = []
 
     texts, memory_cut = _fit([("", e["text"]) for e in entries], max(0, budget - thread_cost))
@@ -73,10 +78,22 @@ def with_memory(config: Config, resumed: dict[str, Any], budget: int) -> dict[st
         cut.append("memory")
     kept = [{**e, "text": t} for e, t in zip(entries, texts)]
     if thread_cost > budget:
-        fitted, _ = _fit([("", text) for _, text in sections], budget)
-        state = {name: (fitted[i] if i < len(fitted) else "") for i, (name, _) in enumerate(sections)}
+        # The checkpoint side: the thread list (only present without a chosen thread) first, then the state and pending updates in order.
+        shown, left = 0, budget
+        while shown < len(candidates) and candidate_costs[shown] <= left:
+            left -= candidate_costs[shown]
+            shown += 1
+        candidates = candidates[:shown]
+        fitted, _ = _fit([("", text) for text in thread_texts], left)
+        fitted += [""] * (len(thread_texts) - len(fitted))
+        if state:
+            state = {name: fitted[i] for i, (name, _) in enumerate(sections)}
+        rest = iter(fitted[len(sections):])
+        pending = [{**update, "state_patch": dict.fromkeys(update["state_patch"])} for update in pending]
+        for p, name, _ in patches:
+            pending[p]["state_patch"][name] = next(rest)
         cut.append("thread")
-    return {**resumed, "state": state, "memory": kept, "truncated": cut}
+    return {**resumed, "state": state, "pending": pending, "candidates": candidates, "memory": kept, "truncated": cut}
 
 
 def register(mcp: MCPServer, config: Config) -> None:

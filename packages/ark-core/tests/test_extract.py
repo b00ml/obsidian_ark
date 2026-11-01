@@ -241,3 +241,21 @@ def test_the_excerpt_is_not_written_anywhere(start, fake_model):
         if path.is_file() and ".git" not in path.parts and path.name != "ark-serve.log":
             assert marker not in path.read_bytes().decode("utf-8", errors="replace"), path
     assert marker not in git(server.vault, "log", "-p", "--all")
+
+
+def test_candidates_with_an_unknown_kind_or_a_quote_not_in_the_excerpt_are_dropped_and_counted(start, fake_model):
+    server = start()
+    fake_model.reply_with(
+        [
+            CANDIDATES[0],
+            {"text": "用户爱喝茶。", "kind": "mood", "quote": "我爱喝茶"},
+            {"text": "用户住在上海。", "kind": "fact", "quote": "我住在上海"},
+        ]
+    )
+
+    result = save(server, excerpt=EXCERPT + "我爱喝茶。")
+
+    assert result["extraction"]["status"] == "done"
+    assert len(result["extraction"]["ids"]) == 1
+    assert result["extraction"]["dropped"] == 2
+    assert len(memory_files(server.vault)) == 1

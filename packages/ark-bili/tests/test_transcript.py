@@ -41,6 +41,14 @@ def test_mismatched_ai_subtitle_is_rejected_and_falls_through(bili):
     assert "bili_transcribe_start" in result["hint"]
 
 
+def test_mismatched_cc_subtitle_is_rejected_and_the_ai_subtitle_is_used(bili):
+    result = transcript(bili, fb.BV_CC_MISMATCH)
+
+    assert result["source"] == "AI"
+    assert "红烧肉" not in json.dumps(result, ensure_ascii=False)
+    assert "欢迎来到 Python 入门" in result["transcript"]
+
+
 def test_page_selects_the_subtitle_of_that_page(bili):
     first = transcript(bili, fb.BV_MULTI)
     second = transcript(bili, fb.BV_MULTI, page=2)

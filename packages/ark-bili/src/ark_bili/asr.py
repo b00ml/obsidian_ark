@@ -24,6 +24,9 @@ def _env_text(name: str, default: str) -> str:
     return os.environ.get(name, "").strip() or default
 
 
+_shim_dir: Path | None = None
+
+
 def ensure_ffmpeg() -> None:
     """yt-dlp needs ffmpeg to extract audio: use the system one, else the bundled imageio-ffmpeg."""
     if shutil.which("ffmpeg"):
@@ -34,12 +37,12 @@ def ensure_ffmpeg() -> None:
 
     exe = Path(imageio_ffmpeg.get_ffmpeg_exe())
     # yt-dlp looks for a binary named ffmpeg, which imageio's file is usually not.
-    shim = Path(tempfile.gettempdir()) / "ark-bili-ffmpeg"
-    shim.mkdir(exist_ok=True)
-    target = shim / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
-    if not target.exists():
-        shutil.copy2(exe, target)
-    os.environ["PATH"] = str(shim) + os.pathsep + os.environ.get("PATH", "")
+    # A private directory (mkdtemp is owner-only): a predictable shared path in front of PATH could be planted.
+    global _shim_dir
+    if _shim_dir is None or not _shim_dir.is_dir():
+        _shim_dir = Path(tempfile.mkdtemp(prefix="ark-bili-ffmpeg-"))
+        shutil.copy2(exe, _shim_dir / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg"))
+        os.environ["PATH"] = str(_shim_dir) + os.pathsep + os.environ.get("PATH", "")
 
 
 def cookies_file_text(cookies: dict[str, str]) -> str:

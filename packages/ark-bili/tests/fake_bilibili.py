@@ -12,6 +12,7 @@ BV_CC = "BV1ccsub0001"  # CC and AI subtitles
 BV_AI = "BV1aisub0001"  # AI subtitle only
 BV_NONE = "BV1nosub0001"  # no subtitle at all
 BV_MISMATCH = "BV1missub001"  # the AI subtitle belongs to another video
+BV_CC_MISMATCH = "BV1ccmis0001"  # the CC subtitle belongs to another video; the AI one fits
 BV_MULTI = "BV1multip001"  # two pages, each with its own CC subtitle
 BV_GONE = "BV1gone00001"  # the view API answers with an error
 
@@ -20,7 +21,7 @@ CREDENTIALS = {"BILI_SESSDATA": "sess-secret-123", "BILI_JCT": "jct-secret-456",
 
 TITLE = "Python 入门教程"
 PUBDATE = 1714521600  # 2024-05-01 08:00 at +08:00
-ALL_BVS = [BV_CC, BV_AI, BV_NONE, BV_MISMATCH, BV_MULTI]
+ALL_BVS = [BV_CC, BV_AI, BV_NONE, BV_MISMATCH, BV_CC_MISMATCH, BV_MULTI]
 
 
 def _cookie(request: Request) -> dict[str, str]:
@@ -35,7 +36,7 @@ def _login(request: Request) -> str:
     return "expired" if sessdata.startswith("expired") else "valid"
 
 
-CIDS = {BV_CC: 1001, BV_AI: 1002, BV_NONE: 1003, BV_MISMATCH: 1004, BV_MULTI: 1005}
+CIDS = {BV_CC: 1001, BV_AI: 1002, BV_NONE: 1003, BV_MISMATCH: 1004, BV_CC_MISMATCH: 1006, BV_MULTI: 1005}
 MULTI_CIDS = [9001, 9002]
 
 
@@ -104,6 +105,7 @@ def install(upstream: FakeUpstream) -> None:
             CIDS[BV_AI]: [sub("ai", "ai-zh")],
             CIDS[BV_NONE]: [],
             CIDS[BV_MISMATCH]: [sub("wrong", "ai-zh")],
+            CIDS[BV_CC_MISMATCH]: [sub("wrong", "zh-CN"), sub("ai", "ai-zh")],
             MULTI_CIDS[0]: [sub("cc-p1", "zh-CN")],
             MULTI_CIDS[1]: [sub("cc-p2", "zh-CN")],
         }

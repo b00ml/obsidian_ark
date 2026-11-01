@@ -23,7 +23,7 @@ _KEYWORD = re.compile(r"[一-鿿]{2,}|[A-Za-z]{3,}")
 
 @dataclass
 class Result:
-    source: str | None = None  # "CC", "AI", or None when nothing usable was found
+    source: str | None = None  # "CC" (human-made), "AI", or None when nothing usable was found
     transcript: str | None = None
     failure: str | None = None
     notes: list[str] = field(default_factory=list)
@@ -40,7 +40,7 @@ def format_subtitle(body: list[dict]) -> str:
 
 
 def matches_video(title: str, transcript: str, duration: int) -> bool:
-    """Reject an AI subtitle that obviously belongs to another video."""
+    """Reject a subtitle that obviously belongs to another video."""
     last = None
     for last in _TIMESTAMP.finditer(transcript):
         pass
@@ -100,12 +100,15 @@ async def fetch(client: httpx.AsyncClient, settings: Settings, video: dict, page
     aid, cid, duration = video["aid"], page_info["cid"], page_info["duration"]
 
     subtitles = await _subtitle_list(client, settings, nav, aid, cid)
+    rejected = False
     cc = next((s for lan in CC_LANGS for s in subtitles if s["lan"] == lan), None)
     if cc:
-        result.source, result.transcript = "CC", await _download(cc["subtitle_url"])
-        return result
+        text = await _download(cc["subtitle_url"])
+        if matches_video(video["title"], text, duration):
+            result.source, result.transcript = "CC", text
+            return result
+        rejected = True
 
-    rejected = False
     for attempt in range(AI_ATTEMPTS):
         if attempt:  # the subtitle link can be stale or point at another video; ask again
             subtitles = await _subtitle_list(client, settings, nav, aid, cid)
@@ -114,14 +117,15 @@ async def fetch(client: httpx.AsyncClient, settings: Settings, video: dict, page
             break
         text = await _download(ai["subtitle_url"])
         if matches_video(video["title"], text, duration):
-            result.source, result.transcript = "AI", text
+            # Whatever is not an "ai-" language was made by a person.
+            result.source, result.transcript = ("AI" if ai["lan"].startswith("ai-") else "CC"), text
             return result
         rejected = True
 
     if expired:
         result.failure = LOGIN_EXPIRED
     elif rejected:
-        result.failure = "AI 字幕与视频内容不匹配，已丢弃"
+        result.failure = "字幕与视频内容不匹配，已丢弃"
     else:
         result.failure = "该视频没有字幕（CC 与 AI 字幕均不可用）"
     return result

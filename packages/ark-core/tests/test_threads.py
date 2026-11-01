@@ -67,6 +67,7 @@ def test_checkpoint_creates_thread_file_and_one_commit(ark_server):
     assert "- loop 放在 ark-agent" in body
     assert "- 写 M0" in body
     assert saved["rev"]
+    assert saved["commit"] == head(vault)
     assert len(subjects(vault)) == before + 1
     assert subjects(vault)[0] == "ark(claude-code): checkpoint ark-design"
 
@@ -360,6 +361,7 @@ def test_stale_base_rev_becomes_pending_and_leaves_the_thread_untouched(ark_serv
     assert "先到" not in text
     assert len(subjects(vault)) == len(commits) + 1
     assert subjects(vault)[0] == "ark(dsh): checkpoint t (pending)"
+    assert late["commit"] == head(vault)
     assert git(vault, "status", "--porcelain", "-uall", "--", "ark") == ""
 
 
