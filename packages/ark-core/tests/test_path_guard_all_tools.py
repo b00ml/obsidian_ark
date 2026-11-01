@@ -10,7 +10,17 @@ import subprocess
 from test_path_guard_hidden import HIDDEN_READS, HIDDEN_WRITES
 
 PATH_PARAMS = {"path", "src", "dst"}
-NO_PATH_PARAMS = {"undo"}
+NO_PATH_PARAMS = {
+    "undo",
+    "resume",
+    "checkpoint",
+    "threads",
+    "remember",
+    "search_memory",
+    "confirm",
+    "edit",
+    "forget",
+}
 VALID_NOTE = {"src": "收件箱.md", "dst": "新位置.md"}
 
 
