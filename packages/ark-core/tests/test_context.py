@@ -138,3 +138,20 @@ def test_resume_cuts_memory_before_the_checkpoint(ark_server):
 
 def test_resume_budget_must_be_positive(ark_server):
     assert ark_server.call("resume", budget=0).is_error
+
+
+def test_resume_budget_counts_pending_updates_and_cuts_them_after_the_checkpoint(ark_server):
+    first = ok(ark_server, "checkpoint", thread="a", state_patch={"当前假设": "假" * 60})
+    ok(ark_server, "checkpoint", thread="a", base_rev=first["rev"], state_patch={"下一步": "走"})
+    late = ok(ark_server, "checkpoint", thread="a", base_rev=first["rev"], state_patch={"未决问题": "问" * 100})
+    assert late["status"] == "pending"
+
+    roomy = resume(ark_server, thread="a", budget=200)
+    assert roomy["truncated"] == []
+    assert roomy["pending"][0]["state_patch"]["未决问题"] == "问" * 100
+
+    tight = resume(ark_server, thread="a", budget=100)
+    assert tight["truncated"] == ["thread"]
+    assert tight["state"]["当前假设"] == "假" * 60
+    assert 0 < len(tight["pending"][0]["state_patch"]["未决问题"]) <= 40
+    assert tight["pending"][0]["id"] == late["pending_id"]

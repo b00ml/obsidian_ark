@@ -283,7 +283,7 @@ def register(mcp: MCPServer, config: Config) -> None:
 
     @mcp.tool()
     def resume(thread: str | None = None, budget: int = 2000) -> dict[str, Any]:
-        """Get the saved progress of a thread and its `rev`. Without `thread`: the only active thread, or just a `candidates` list when several are active (ask the user which one), or an empty checkpoint when none is. Always carries the confirmed long-term `memory`. Within `budget` estimated tokens: memory is cut first, the checkpoint second; `truncated` names what was cut."""
+        """Get the saved progress of a thread and its `rev`. Without `thread`: the only active thread, or just a `candidates` list when several are active (ask the user which one), or an empty checkpoint when none is. Always carries the confirmed long-term `memory`. Within `budget` estimated tokens: memory is cut first, then the checkpoint (its sections, the pending updates and the candidate list all count); `truncated` names what was cut."""
         empty: dict[str, Any] = {"thread": None, "state": None, "rev": None, "candidates": []}
         if thread is None:
             active = listing("active")
