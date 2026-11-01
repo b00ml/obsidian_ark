@@ -78,6 +78,16 @@ class ArkServer:
 
         return asyncio.run(run())
 
+    def tools(self):
+        """The tools the server publishes, as MCP `Tool` objects (name, input_schema)."""
+
+        async def run():
+            http_client = httpx2.AsyncClient(headers={"Authorization": f"Bearer {self.token}"})
+            async with http_client, Client(streamable_http_client(self.url, http_client=http_client)) as client:
+                return (await client.list_tools()).tools
+
+        return asyncio.run(run())
+
     def text(self, tool: str, **arguments) -> str:
         """Call a tool and return its text; fails the test if the tool errored."""
         result = self.call(tool, **arguments)
