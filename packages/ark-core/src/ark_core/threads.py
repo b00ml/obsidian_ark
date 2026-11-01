@@ -9,6 +9,7 @@ from typing import Any, Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import context
 from ark_core.config import Config
 from ark_core.history import WRITE_LOCK, commit_paths
 
@@ -264,13 +265,13 @@ def register(mcp: MCPServer, config: Config) -> None:
         return listing(status)
 
     @mcp.tool()
-    def resume(thread: str | None = None) -> dict[str, Any]:
-        """Get the saved progress of a thread and its `rev`. Without `thread`: the only active thread, or just a `candidates` list when several are active (ask the user which one), or an empty checkpoint when none is."""
+    def resume(thread: str | None = None, budget: int = 2000) -> dict[str, Any]:
+        """Get the saved progress of a thread and its `rev`. Without `thread`: the only active thread, or just a `candidates` list when several are active (ask the user which one), or an empty checkpoint when none is. Always carries the confirmed long-term `memory`. Within `budget` estimated tokens: memory is cut first, the checkpoint second; `truncated` names what was cut."""
         empty: dict[str, Any] = {"thread": None, "state": None, "rev": None, "candidates": []}
         if thread is None:
             active = listing("active")
             if len(active) != 1:
-                return {**empty, "candidates": active}
+                return context.with_memory(config, {**empty, "candidates": active}, budget)
             slug = active[0]["slug"]
         else:
             slug = _slug(thread)
@@ -280,11 +281,11 @@ def register(mcp: MCPServer, config: Config) -> None:
         text, front, sections = loaded
         pending = pending_updates(slug)
         hint = f"{len(pending)} pending update(s) were saved from stale copies of this thread and are not in `state`: show them to the user, merge them into the sections, then checkpoint the merged result with this `rev` and `resolves` set to their ids" if pending else ""
-        return {
+        return context.with_memory(config, {
             "thread": {"slug": slug, "title": front.get("title", slug), "status": front.get("status", ""), "updated": front.get("updated", ""), "updated_by": front.get("updated_by", "")},
             "state": sections,
             "rev": _rev(text),
             "pending": pending,
             "pending_hint": hint,
             "candidates": [],
-        }
+        }, budget)

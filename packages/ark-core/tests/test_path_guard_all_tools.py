@@ -20,6 +20,7 @@ NO_PATH_PARAMS = {
     "confirm",
     "edit",
     "forget",
+    "recall",
 }
 VALID_NOTE = {"src": "收件箱.md", "dst": "新位置.md"}
 
