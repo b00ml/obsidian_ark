@@ -298,3 +298,32 @@ def test_search_and_generic_file_tools_never_reach_memory_or_the_log(ark_server)
     assert ark_server.call("read", path=f"ark/memory/{memory_id}.md").is_error
     assert ark_server.call("read", path="ark/feedback.jsonl").is_error
     assert ark_server.call("write", path=f"ark/memory/{memory_id}.md", content="x", mode="overwrite").is_error
+
+
+def test_a_host_with_a_newline_is_refused_by_every_write_tool(ark_server):
+    memory_id = remember(ark_server)
+    log = subjects(ark_server.vault)
+    bad = "dsh\nsneaky"
+
+    results = [
+        ark_server.call("remember", text="x", kind="fact", host=bad),
+        ark_server.call("confirm", id=memory_id, host=bad),
+        ark_server.call("edit", id=memory_id, text="y", host=bad),
+        ark_server.call("forget", id=memory_id, host=bad),
+    ]
+
+    assert all(r.is_error for r in results)
+    assert subjects(ark_server.vault) == log
+    assert feedback(ark_server.vault) == []
+
+
+def test_concurrent_remembers_each_get_their_own_entry_and_commit(ark_server):
+    from concurrent.futures import ThreadPoolExecutor
+
+    before = len(subjects(ark_server.vault))
+    with ThreadPoolExecutor(8) as pool:
+        replies = list(pool.map(lambda n: ark_server.text("remember", text=f"第{n}条", kind="fact"), range(8)))
+
+    ids = {ID_RE.search(r).group() for r in replies}
+    assert len(ids) == 8
+    assert len(subjects(ark_server.vault)) == before + 8

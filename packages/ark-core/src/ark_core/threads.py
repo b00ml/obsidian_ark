@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ark_core import context
 from ark_core.config import Config
 from ark_core.extract import extract
-from ark_core.history import WRITE_LOCK, commit_paths
+from ark_core.history import WRITE_LOCK, commit_paths, one_line
 
 SECTIONS = ("当前假设", "未决问题", "待定决策", "下一步", "已确认")
 FRONTMATTER_KEYS = ("thread", "title", "status", "updated", "updated_by")
@@ -36,7 +36,7 @@ def _pending_id(value: str) -> str:
     return value
 
 
-def _one_line(value: str, what: str) -> str:
+def one_line(value: str, what: str) -> str:
     if "\n" in value or "\r" in value:
         raise ToolError(f"{what} must be a single line")
     return value.strip()
@@ -141,7 +141,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         """Save thread progress into ark/threads/<thread>.md and commit it. `state_patch` maps section names (当前假设, 未决问题, 待定决策, 下一步, 已确认) to new text; sections not given stay as they are. For an existing thread pass `base_rev`, the `rev` from the last `resume` or `checkpoint`. If `base_rev` is missing or not the current `rev`, the thread is left unchanged and the update is stored as a pending update (`status` is `pending`): show it to the user so they can merge. After merging, save the merged sections with the current `rev` and `resolves`, the ids of the pending updates that were merged; they are deleted in the same commit. Returns `status` (`saved` or `pending`), the thread's current `rev` and a `message`. `excerpt` is what the user themselves said in this session that may matter across topics (not the whole conversation); it is used once for memory extraction and never stored. The reply's `extraction` is `done` with new entry `ids`, `skipped` or `failed` with a `reason`; it never changes whether the checkpoint was saved."""
         saved = save_checkpoint(thread, state_patch, base_rev, title, status, resolves, host)
         # After the write lock is released: the model call is slow and the checkpoint is already committed.
-        return {**saved, "extraction": extract(config, _slug(thread), _one_line(host, "host"), excerpt)}
+        return {**saved, "extraction": extract(config, _slug(thread), one_line(host, "host"), excerpt)}
 
     def save_checkpoint(
         thread: str,
@@ -156,8 +156,8 @@ def register(mcp: MCPServer, config: Config) -> None:
         slug = _slug(thread)
         patch = state_patch or {}
         _check_patch(patch)
-        host = _one_line(host, "host")
-        title = _one_line(title, "title") if title is not None else None
+        host = one_line(host, "host")
+        title = one_line(title, "title") if title is not None else None
         resolved = list(dict.fromkeys(_pending_id(i) for i in resolves or []))
         if not patch and title is None and status is None:
             raise ToolError("nothing to save: give state_patch, title or status")

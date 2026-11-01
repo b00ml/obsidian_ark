@@ -15,6 +15,13 @@ from ark_core.paths import resolve_for_write
 _GIT = ["git", "-c", "user.name=ark", "-c", "user.email=ark@localhost", "--literal-pathspecs"]
 
 
+def one_line(value: str, what: str) -> str:
+    """`value` stripped; a ToolError if it spans lines (it would break a commit message or frontmatter)."""
+    if "\n" in value or "\r" in value:
+        raise ToolError(f"{what} must be a single line")
+    return value.strip()
+
+
 def _git(vault: Path, *args: str) -> str:
     out = subprocess.run([*_GIT, *args], cwd=vault, check=True, capture_output=True)
     return out.stdout.decode("utf-8")
