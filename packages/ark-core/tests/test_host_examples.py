@@ -43,21 +43,65 @@ def test_codex_example_is_one_http_server_with_bearer_token_from_env():
     assert "Bearer" not in text  # the token is read from the environment, never written here
 
 
-def test_dsh_example_is_one_streamable_http_entry_with_bearer_token_from_env():
+def _dsh_entries() -> list[dict]:
     path = ROOT / "examples" / "dsh" / "cordis.patch.yml"
     patch = yaml.load(path.read_text(encoding="utf-8"), Loader=_DshLoader)
     assert isinstance(patch, list) and len(patch) == 1
     entries = patch[0]["insert"]
-    assert len(entries) == 1
-    entry = entries[0]
-    assert entry["name"] == "@deepseek-ai/dsh-mcp-client"
-    config = entry["config"]
-    assert re.fullmatch(r"[A-Za-z0-9_-]{1,32}", config["serverName"])
+    assert all(entry["name"] == "@deepseek-ai/dsh-mcp-client" for entry in entries)
+    return entries
+
+
+def test_dsh_example_connects_core_over_streamable_http_with_bearer_token_from_env():
+    entries = {entry["config"]["serverName"]: entry["config"] for entry in _dsh_entries()}
+    assert list(entries) == ["ark-core", "ark-bili", "ark-article"]
+    for name in entries:
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name)
+    config = entries["ark-core"]
     assert config["transport"] == "streamable-http"
     assert config["url"] == CORE_URL
     authorization = config["headers"]["Authorization"]
     assert isinstance(authorization, _JsExpr), "Authorization must be a !!js expression, not a literal token"
     assert "process.env.ARK_TOKEN" in authorization
+
+
+def test_dsh_example_runs_the_two_extensions_over_stdio_with_an_env_file():
+    entries = {entry["config"]["serverName"]: entry["config"] for entry in _dsh_entries()}
+    for name in ("ark-bili", "ark-article"):
+        config = entries[name]
+        assert config["transport"] == "stdio"
+        assert _extension_command(config["command"], config["args"], name)
+        assert not set(config) & {"env", "headers"}, "credentials come from the vault .env, not from this file"
+
+
+def _extension_command(command: str, args: list[str], name: str) -> bool:
+    """`uv run --directory <repo> --package <name> <name> --env-file <vault>/.env`, as the spec shows."""
+    assert command == "uv"
+    assert args[:2] == ["run", "--directory"]
+    assert args[args.index("--package") + 1] == name
+    assert args[args.index("--package") + 2] == name
+    assert args[-2] == "--env-file" and args[-1].endswith(".env")
+    return True
+
+
+def test_claude_code_plugin_runs_the_two_extensions_over_stdio_with_an_env_file():
+    servers = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    assert list(servers) == ["ark-core", "ark-bili", "ark-article"]
+    for name in ("ark-bili", "ark-article"):
+        server = servers[name]
+        assert server.get("type", "stdio") == "stdio"
+        assert _extension_command(server["command"], server["args"], name)
+        assert not set(server) & {"env", "headers", "url"}, "credentials come from the vault .env, not from this file"
+
+
+def test_host_examples_carry_no_plaintext_token_or_bilibili_credentials():
+    texts = {
+        ".mcp.json": (ROOT / ".mcp.json").read_text(encoding="utf-8"),
+        "dsh": (ROOT / "examples" / "dsh" / "cordis.patch.yml").read_text(encoding="utf-8"),
+    }
+    for where, text in texts.items():
+        assert not re.search(r"BILI_(SESSDATA|JCT|BUVID3)", text), f"{where} must not name B站 credentials"
+        assert not re.search(r"Bearer (?!\$\{)[A-Za-z0-9_-]{8,}", text), f"{where} has a literal bearer token"
 
 
 def test_readme_marks_codex_and_dsh_as_pending_acceptance():

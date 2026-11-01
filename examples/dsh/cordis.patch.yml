@@ -15,3 +15,20 @@
         url: http://127.0.0.1:8650/mcp
         headers:
           Authorization: !!js '`Bearer ${process.env.ARK_TOKEN}`'
+    # 下面两个扩展用 stdio 启动，凭据（B 站登录态等）只从知识库的 .env 读取，不写在这里。
+    # 使用前把 <本仓库> 换成本仓库的绝对路径，<知识库> 换成知识库目录的绝对路径。
+    # 扩展条目尚未在 dsh 实机验收，见 docs/acceptance-dsh.md 的"summarize 与扩展"一节。
+    - id: mcp-ark-bili
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: ark-bili
+        transport: stdio
+        command: uv
+        args: [run, --directory, <本仓库>, --package, ark-bili, ark-bili, --env-file, <知识库>/.env]
+    - id: mcp-ark-article
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: ark-article
+        transport: stdio
+        command: uv
+        args: [run, --directory, <本仓库>, --package, ark-article, ark-article, --env-file, <知识库>/.env]
