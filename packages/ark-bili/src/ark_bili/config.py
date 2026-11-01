@@ -26,9 +26,13 @@ class Settings:
     def has_login(self) -> bool:
         return self.sessdata is not None
 
-    def cookie_header(self) -> str:
+    def cookies(self) -> dict[str, str]:
+        """The configured credentials under their browser cookie names."""
         pairs = (("SESSDATA", self.sessdata), ("bili_jct", self.bili_jct), ("buvid3", self.buvid3))
-        return "; ".join(f"{name}={value}" for name, value in pairs if value)
+        return {name: value for name, value in pairs if value}
+
+    def cookie_header(self) -> str:
+        return "; ".join(f"{name}={value}" for name, value in self.cookies().items())
 
 
 def parse_env_file(text: str) -> dict[str, str]:
