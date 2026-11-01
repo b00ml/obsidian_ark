@@ -1,0 +1,58 @@
+"""Session management for agent chat sessions."""
+
+import asyncio
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from ark_agent.agent import Agent
+from ark_core.config import Config
+
+
+class SessionManager:
+    """Manages active agent chat sessions with timeout."""
+
+    def __init__(self, config: Config, vault: Path, timeout_minutes: int = 30):
+        self.config = config
+        self.vault = vault
+        self.timeout_minutes = timeout_minutes
+        self._sessions: dict[str, tuple[Agent, datetime]] = {}
+        self._lock = asyncio.Lock()
+
+    async def get_or_create(self, session_id: str) -> Agent:
+        """Get existing session or create new one."""
+        async with self._lock:
+            # Clean up expired sessions first
+            await self._cleanup_expired()
+
+            if session_id in self._sessions:
+                agent, _ = self._sessions[session_id]
+                # Update last access time
+                self._sessions[session_id] = (agent, datetime.now())
+                return agent
+
+            # Create new session
+            agent = Agent(config=self.config, session_id=session_id, vault=self.vault)
+            self._sessions[session_id] = (agent, datetime.now())
+            return agent
+
+    async def _cleanup_expired(self) -> None:
+        """Remove sessions that have timed out."""
+        cutoff = datetime.now() - timedelta(minutes=self.timeout_minutes)
+        expired = [sid for sid, (_, last_access) in self._sessions.items() if last_access < cutoff]
+        for sid in expired:
+            del self._sessions[sid]
+
+    async def get(self, session_id: str) -> Agent | None:
+        """Get existing session without creating."""
+        async with self._lock:
+            await self._cleanup_expired()
+            if session_id in self._sessions:
+                agent, _ = self._sessions[session_id]
+                self._sessions[session_id] = (agent, datetime.now())
+                return agent
+            return None
+
+    def count(self) -> int:
+        """Return number of active sessions."""
+        return len(self._sessions)

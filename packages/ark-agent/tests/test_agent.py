@@ -22,7 +22,7 @@ async def test_agent_creates_session_and_tracks_state(tmp_path):
 
     # Load config and create agent
     config = load_config(vault / "ark.toml")
-    agent = Agent(config, session_id="test-session")
+    agent = Agent(config=config, session_id="test-session", vault=vault)
 
     # Agent should track session_id and config
     assert agent.session_id == "test-session"
