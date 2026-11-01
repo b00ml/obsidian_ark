@@ -117,7 +117,6 @@ def test_summarize_skill_names_the_flow_the_ticket_requires():
         "一句话摘要", "要点", "值得追问的问题",
     ):
         assert term in text, term
-    assert text.index("`search`") < text.index("`write`")
     assert text.index("`bili_transcribe_start`") < text.index("`bili_transcribe_status`")
 
 
@@ -135,7 +134,14 @@ def test_summarize_skill_only_names_tools_and_parameters_the_servers_publish(ark
     }
     text = _skill("summarize")
     expected = {
-        "ark-core": {"search": {"query"}, "write": {"path", "content", "mode", "host"}, "history": {"limit"}, "undo": set()},
+        "ark-core": {
+            "read": {"path"},
+            "patch": {"path", "content", "heading", "host"},
+            "search": {"query"},
+            "write": {"path", "content", "mode", "host"},
+            "history": {"limit"},
+            "undo": set(),
+        },
         "ark-bili": {
             "bili_meta": {"url"},
             "bili_transcript": {"url"},
@@ -149,3 +155,33 @@ def test_summarize_skill_only_names_tools_and_parameters_the_servers_publish(ark
             assert tool in published[server], f"{server} does not publish {tool}"
             assert params <= published[server][tool], (tool, params)
             assert f"`{tool}`" in text, tool
+
+
+def test_summarize_skill_supports_current_note_mode():
+    text = _skill("summarize")
+    for term in ("`read`", "`patch`", "## 总结", "当前笔记", "来源::"):
+        assert term in text, term
+
+
+def test_organize_skill_is_valid():
+    text = _skill("organize")
+    fields = _frontmatter(text)
+    assert fields["name"] == "organize"
+    assert fields["description"]
+    for tool in ("read", "search", "links", "set_props", "move"):
+        assert f"`{tool}`" in text
+    assert "[[" in text
+    assert "host" in text
+    assert "只读" in text
+
+
+def test_review_memory_skill_is_valid():
+    text = _skill("review-memory")
+    fields = _frontmatter(text)
+    assert fields["name"] == "review-memory"
+    assert fields["description"]
+    for tool in ("search_memory", "confirm", "edit", "forget"):
+        assert f"`{tool}`" in text
+    assert "推断" in text
+    assert "host" in text
+    assert "一次展示一条" in text

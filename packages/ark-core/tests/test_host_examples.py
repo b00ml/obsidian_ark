@@ -95,7 +95,7 @@ def test_readme_manual_acceptance_lists_steps_and_release_prerequisite():
 
 
 ASTRBOT = ROOT / "examples" / "astrbot"
-SKILL_ORDER = ("ark-protocol", "ask", "summarize")
+SKILL_ORDER = ("ark-protocol", "ask", "summarize", "organize", "review-memory")
 
 
 def _astrbot_servers() -> dict[str, dict]:
