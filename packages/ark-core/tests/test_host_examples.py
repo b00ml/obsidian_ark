@@ -1,4 +1,4 @@
-"""The Codex and dsh connection examples parse, point at the same Core, and carry no literal token."""
+"""The Codex, dsh and AstrBot connection examples parse, point at the same Core, and carry no literal token."""
 
 import json
 import re
@@ -98,6 +98,7 @@ def test_host_examples_carry_no_plaintext_token_or_bilibili_credentials():
     texts = {
         ".mcp.json": (ROOT / ".mcp.json").read_text(encoding="utf-8"),
         "dsh": (ROOT / "examples" / "dsh" / "cordis.patch.yml").read_text(encoding="utf-8"),
+        "astrbot": (ROOT / "examples" / "astrbot" / "mcp_server.json").read_text(encoding="utf-8"),
     }
     for where, text in texts.items():
         assert not re.search(r"BILI_(SESSDATA|JCT|BUVID3)", text), f"{where} must not name B站 credentials"
@@ -115,3 +116,72 @@ def test_readme_manual_acceptance_lists_steps_and_release_prerequisite():
     section = _readme_section("Codex 与 dsh 的手动验收")
     for phrase in ("没找到", "撤销", "Comments", "首次公开发布"):
         assert phrase in section
+
+
+ASTRBOT = ROOT / "examples" / "astrbot"
+# AstrBot v4.29.4 stdio allowlist (spec, Further Notes); `ASTRBOT_MCP_STDIO_ALLOWED_COMMANDS` overrides it.
+ASTRBOT_STDIO_COMMANDS = {
+    "python", "python3", "py", "node", "npx", "npm", "pnpm", "yarn", "bun", "bunx", "deno", "uv", "uvx",
+}
+SKILL_ORDER = ("ark-protocol", "ask", "summarize")
+
+
+def _astrbot_servers() -> dict[str, dict]:
+    return json.loads((ASTRBOT / "mcp_server.json").read_text(encoding="utf-8"))["mcpServers"]
+
+
+def _skill_body(name: str) -> str:
+    text = (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+    match = re.match(r"---\n.*?\n---\n(.*)\Z", text, re.DOTALL)
+    assert match, f"skills/{name}/SKILL.md has no frontmatter"
+    return match.group(1).strip()
+
+
+def test_astrbot_persona_is_the_three_skill_bodies_concatenated_in_order():
+    persona = (ASTRBOT / "persona.md").read_text(encoding="utf-8")
+    assert persona == "\n\n".join(_skill_body(name) for name in SKILL_ORDER) + "\n"
+    assert not persona.startswith("---"), "frontmatter must be stripped"
+    assert "description:" not in persona.split("# ark-protocol", 1)[0]
+    positions = [persona.index(f"# {name}：") for name in SKILL_ORDER]
+    assert positions == sorted(positions)
+
+
+def test_astrbot_persona_generator_reproduces_the_committed_persona():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_persona", ASTRBOT / "build_persona.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.build_persona() == (ASTRBOT / "persona.md").read_text(encoding="utf-8")
+
+
+def test_astrbot_example_connects_core_over_streamable_http_with_a_bearer_placeholder():
+    servers = _astrbot_servers()
+    assert list(servers) == ["ark-core", "ark-bili", "ark-article"]
+    core = servers["ark-core"]
+    assert core["transport"] == "streamable_http"
+    assert core["url"] == CORE_URL
+    assert re.fullmatch(r"Bearer <[A-Z_]+>", core["headers"]["Authorization"])
+
+
+def test_astrbot_example_runs_the_extensions_over_stdio_inside_the_default_allowlist():
+    servers = _astrbot_servers()
+    for name in ("ark-bili", "ark-article"):
+        config = servers[name]
+        assert config["command"] in ASTRBOT_STDIO_COMMANDS
+        assert "-c" not in config["args"], "AstrBot rejects `python -c`"
+        assert _extension_command(config["command"], config["args"], name)
+        assert not set(config) & {"env", "headers", "url"}, "credentials come from the vault .env, not from this file"
+
+
+def test_astrbot_example_documents_deployment_premises():
+    text = (ASTRBOT / "README.md").read_text(encoding="utf-8")
+    for phrase in ("同一台机器", "源码部署", "Computer Use", "build_persona.py", "待验收"):
+        assert phrase in text, phrase
+
+
+def test_readme_marks_astrbot_as_pending_acceptance_not_supported():
+    section = _readme_section("接入 AstrBot")
+    assert "待验收" in section
+    assert "docs/acceptance-astrbot.md" in section
+    assert "已支持" not in section, "AstrBot is marked supported only after the manual acceptance run"
