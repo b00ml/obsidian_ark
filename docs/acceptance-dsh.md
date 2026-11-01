@@ -111,3 +111,21 @@
 ```
 
 四步都通过后，由人决定是否在 README 的"接入 dsh"和 `docs/design.md` §10.2 里把 dsh 标为已支持，并写上通过的版本。
+
+## summarize 与扩展（M1，票 10）
+
+M0 的四步只验收了 `ark-core`。示例补丁现在还有 `ark-bili`、`ark-article` 两个 stdio 条目，加上共用的 `summarize` Skill，这一节验收它们。**尚未验收**，没有人实际跑过之前，不要在 README 或 `docs/design.md` §10.2 里写"已通过"。结果记在 `.scratch/m1-continue-and-collect/issues/10-summarize-skill-and-extension-wiring.md` 的 Comments 末尾，不改票的 Status。
+
+准备：
+
+1. 把 `examples/dsh/cordis.patch.yml` 里两个扩展条目的 `<本仓库>`、`<知识库>` 换成绝对路径（复制一份再改，不要改仓库里的示例）。验收知识库的 `.env` 按需放 B 站登录态。
+2. 复制 Skill：`Copy-Item -Recurse -Force E:\vibe_coding\ark-v2\main\skills\summarize $HOME\.agents\skills\summarize`。
+3. 用改好的补丁启动 dsh（环境里要有 `ARK_TOKEN`，且 `uv` 在 `PATH` 上）。
+
+检查项：
+
+- [ ] 工具列表里有 `mcp__ark-bili__bili_meta`、`mcp__ark-bili__bili_transcript`、`mcp__ark-bili__bili_transcribe_start`、`mcp__ark-bili__bili_transcribe_status`、`mcp__ark-article__article_fetch`。dsh 的 stdio 子进程环境里名字含 KEY、PASSWORD、SECRET、TOKEN 的变量会被丢弃，所以凭据必须靠 `--env-file` 读知识库 `.env`，不能靠继承环境。
+- [ ] 一条带字幕的 B 站视频链接生成笔记，写入 `收件箱/采集/`，`host` 为 `dsh`，回复里有路径和提交号。
+- [ ] 同一条链接再发一次，回复"已有笔记"，不新增提交。
+- [ ] 没有字幕的视频：`bili_transcribe_start` 之后该次回复结束；稍后用 `bili_transcribe_status` 查询并生成笔记。dsh 的单次工具调用默认超时是 60 秒（`toolCallTimeoutMs`），也是要两步而不是等待的原因。
+- [ ] 结果与 `dsh --version`、模型名记入票 10 的 Comments。

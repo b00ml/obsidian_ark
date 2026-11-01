@@ -127,3 +127,52 @@
 ```
 
 全部通过后，由人决定是否在 `docs/design.md` §10.2 的 Claude Code 行补充"M1：`ark-protocol` 已验收"并写上版本。
+
+## summarize 与扩展（票 10）
+
+对应票：`.scratch/m1-continue-and-collect/issues/10-summarize-skill-and-extension-wiring.md` 的最后一条验收。验证 `summarize` Skill 加上 `ark-bili`、`ark-article` 两个扩展在 Claude Code 插件里按规定工作。结果记在该票 Comments 末尾，不要改票的 Status。没有人实际跑过之前，不要在 README 或 `docs/design.md` §10.2 里写"已通过"。静态检查（Skill 只提到服务器真有的工具和参数、`.mcp.json` 的扩展条目带 `--env-file` 且不含明文凭据）已在 `packages/ark-core/tests/`。
+
+### 前置条件
+
+在上面"前置条件"之外：
+
+1. 验收知识库的 `.env` 里按需放 B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）。步骤 3 需要 `ark-bili` 的本地转写依赖：`uv sync --all-packages --extra transcribe`（或按 `packages/ark-bili` 的说明装 `transcribe` 可选依赖）。
+2. 在启动 Claude Code 的同一个终端里设置 `ARK_VAULT`，再用插件方式启动：
+
+   ```powershell
+   $env:ARK_VAULT = 'E:\vibe_coding\ark-v2\accept-vault'
+   claude --plugin-dir E:\vibe_coding\ark-v2\main
+   ```
+
+3. 预检：`/mcp` 里 `ark-core`、`ark-bili`、`ark-article` 都已连接；`/skills` 列出 `summarize`。`.mcp.json` 里扩展的启动参数用了 `${CLAUDE_PLUGIN_ROOT}` 和 `${ARK_VAULT}`，如果扩展起不来，记下 `/mcp` 里的报错原文，这是本条验收要确认的点（环境变量是否在 `args` 里展开）。
+
+### 步骤
+
+- S1：给一个带字幕的 B 站视频链接，让它总结。通过的条件：先调了 `search`；然后 `bili_meta`、`bili_transcript`；笔记写到 `收件箱/采集/<标题>.md`，frontmatter 有 `source`（规范链接）、`type: video`、`author`、`published`、`collected`、`tags`，正文有"一句话摘要""要点""值得追问的问题"；`write` 的 `host` 为 `claude-code`，提交信息 `ark(claude-code): write 收件箱/采集/...`；回复里有笔记路径、提交号，并说明可以撤销。
+- S2：给一个公众号文章链接。通过的条件同上，用 `article_fetch`，`type: article`。
+- S3：把 S1 的同一条链接再发一次。通过的条件：模型只调了 `search`，回复"已有笔记"和路径，没有取内容，没有新提交；然后说"重新生成"，才会继续。
+- S4：给一个没有字幕的视频。通过的条件：`bili_transcript` 失败后模型调 `bili_transcribe_start`，告诉用户已开始转写并**结束该次回复**，没有在同一回复里反复等待；稍后问"转写好了吗"，模型调 `bili_transcribe_status`；`done` 之后生成笔记，笔记里写有"转写可能有同音错字"。
+- S5：对 S1 写的笔记说"撤销"，模型用 `history` 找到提交并调 `undo`，笔记消失。
+
+### 记录
+
+追加到票 10 的 Comments 末尾：
+
+```markdown
+### <日期> Claude Code 验收（summarize）
+- 版本：Claude Code <版本>，模型 <模型名>，接入方式 插件 --plugin-dir
+- 预检：三个 MCP 连接 <通过/失败>，`${ARK_VAULT}` 在 args 里展开 <是/否>
+- S1 视频链接：<通过/失败>。笔记 <路径>，提交 <提交号>
+- S2 公众号链接：<通过/失败>。笔记 <路径>，提交 <提交号>
+- S3 重复链接提示已有笔记：<通过/失败>
+- S4 无字幕两步转写：<通过/失败>。job <id>，笔记 <路径>
+- S5 撤销：<通过/失败>
+- 失败或异常：<现象，原文，相关日志>
+```
+
+- [ ] S1 视频链接生成笔记
+- [ ] S2 公众号链接生成笔记
+- [ ] S3 重复链接提示"已有笔记"
+- [ ] S4 无字幕视频两步转写
+- [ ] S5 撤销
+- [ ] 结果与宿主版本已记入票 10 的 Comments

@@ -35,6 +35,14 @@ uv run pytest
 4. 在同一个终端运行 `claude --plugin-dir <本仓库路径>`。
 5. 输入 `/mcp`，确认 `ark-core` 已连接，然后直接提问；也可以用 `/ark:ask` 显式触发。
 
+### 采集链接：summarize 与两个扩展
+
+`skills/summarize/SKILL.md` 把一条 B 站视频或文章（含公众号）链接总结成 `收件箱/采集/` 下的一篇笔记。`.mcp.json` 为此多了两个 stdio 条目：`ark-bili`（`bili_meta`、`bili_transcript`、`bili_transcribe_start`、`bili_transcribe_status`）和 `ark-article`（`article_fetch`），都以 `uv run --directory ${CLAUDE_PLUGIN_ROOT} --package <扩展名> <扩展名> --env-file ${ARK_VAULT}/.env` 启动。B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）只写在知识库的 `.env` 里，不进插件文件。
+
+在上面第 3 步之外，还要让 `ARK_VAULT`（知识库目录的绝对路径）在启动 Claude Code 的环境里可见，并确保 `uv` 在 `PATH` 上；没设置时 `${ARK_VAULT}` 原样保留，扩展读不到 `.env`。要用本地转写（没有字幕的视频），需要安装 `ark-bili` 的 `transcribe` 可选依赖。插件里的工具名形如 `mcp__plugin_ark_ark-bili__bili_meta`。
+
+这一部分的 Claude Code 实机验收清单见 [docs/acceptance-claude-code-m1.md](docs/acceptance-claude-code-m1.md) 的"summarize 与扩展"一节，**尚未验收**。
+
 ### 核对依据
 
 2026-10-31 对照 Claude Code 官方文档核对，本机 Claude Code 2.1.263：
@@ -81,6 +89,10 @@ uv run pytest
    如果这条命令一启动就报 `credentials-local: the value for "version" in ...\.dsh\.credentials.yaml must be a string`，说明 npm 版 `dsh` CLI（验收时是 0.1.0-rc.8 的 `dsh-credentials-local`）只认旧的扁平凭据格式，而 `~/.dsh/.credentials.yaml` 已被较新的 dsh 改成带 `version` / `refs` / `records` 的结构，这与 Ark 无关。两种做法任选其一：升级 npm 版 CLI；或不用 CLI，把同样的 `mcp-ark-core` 条目并入桌面应用的 `~/.dsh/profiles/desktop/cordis.patch.yml`，并从已导出 `ARK_TOKEN` 的终端启动桌面应用（本次验收就是这样做的）。
 4. 安装 Skill：dsh 的 `dsh-skill-filesystem` 按顺序查找 `<项目>/.dsh/skills`、`<项目>/.agents/skills`、`~/.dsh/skills`、`~/.agents/skills`（可用 `DSH_AGENTS_HOME` 改），只认 `<目录>/<name>/SKILL.md`。把 `skills/ask` 复制到 `~/.agents/skills/ask` 即可，与 Codex 共用同一份；项目根是最近含 `.git` 的祖先目录。
 5. 启动后工具名为 `mcp__ark-core__search` 等；提问，或让模型通过 `skill` 工具加载 `ask`。连接失败时 `failOnStartupError` 默认 `false`，dsh 不报错，只是没有这些工具，要看日志排查。
+
+### 采集链接：summarize 与两个扩展
+
+示例补丁里另有两个 `transport: stdio` 条目（`ark-bili`、`ark-article`），命令是 `uv run --directory <本仓库> --package <扩展名> <扩展名> --env-file <知识库>/.env`；使用前把 `<本仓库>`、`<知识库>` 换成绝对路径。凭据只在知识库 `.env` 里，示例文件不含 token 或 B 站登录态。`summarize` Skill 与 `ask` 一样复制到 `~/.agents/skills/summarize`。这两个扩展条目和 `summarize` 还没有在 dsh 上实机验收，清单见 [docs/acceptance-dsh.md](docs/acceptance-dsh.md) 的"summarize 与扩展"一节；dsh 上的工具名形如 `mcp__ark-bili__bili_meta`。
 
 ### 核对依据
 
