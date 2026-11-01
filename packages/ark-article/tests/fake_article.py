@@ -5,7 +5,7 @@ tests assert the noise strings never reach the result. The extension fetches wha
 path of the link it is given from this server (see `ARK_ARTICLE_UPSTREAM`).
 """
 
-from ark_testkit import FakeUpstream, Request, Response
+from ark_testkit import FakeUpstream, Response
 
 WECHAT = "/s/wechat-ok"  # official-account style article
 BLOG = "/blog/python-tips"  # plain blog post

@@ -271,7 +271,6 @@ def test_slug_outside_the_character_set_is_refused_without_a_commit(ark_server, 
 
 
 def test_history_lists_checkpoints_and_undo_restores_the_old_content_with_a_new_rev(ark_server):
-    vault = ark_server.vault
     first = ok(ark_server, "checkpoint", thread="t", state_patch={"下一步": "旧"}, host="dsh")
     second = ok(ark_server, "checkpoint", thread="t", base_rev=first["rev"], state_patch={"下一步": "新"})
 

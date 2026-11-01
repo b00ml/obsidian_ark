@@ -8,7 +8,7 @@
 
 ### Tests
 
-运行、修改或新增测试前读取 `docs/testing.md`；全量约 11 分钟，须放后台。
+运行、修改或新增测试前读取 `docs/testing.md`；全量约 25 分钟，须放后台。
 
 ### Domain docs
 

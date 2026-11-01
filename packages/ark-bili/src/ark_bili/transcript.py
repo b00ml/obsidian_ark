@@ -41,9 +41,8 @@ def format_subtitle(body: list[dict]) -> str:
 
 def matches_video(title: str, transcript: str, duration: int) -> bool:
     """Reject a subtitle that obviously belongs to another video."""
-    last = None
-    for last in _TIMESTAMP.finditer(transcript):
-        pass
+    stamps = list(_TIMESTAMP.finditer(transcript))
+    last = stamps[-1] if stamps else None
     if last and duration > 0:
         h, m, s = last.groups()
         seconds = int(h) * 60 + int(m) if s is None else int(h) * 3600 + int(m) * 60 + int(s)

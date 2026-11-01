@@ -36,12 +36,6 @@ def _pending_id(value: str) -> str:
     return value
 
 
-def one_line(value: str, what: str) -> str:
-    if "\n" in value or "\r" in value:
-        raise ToolError(f"{what} must be a single line")
-    return value.strip()
-
-
 def _rev(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 

@@ -8,7 +8,6 @@ import subprocess
 import sys
 import time
 
-from mcp import Client
 
 
 def _core_lock(vault) -> dict:

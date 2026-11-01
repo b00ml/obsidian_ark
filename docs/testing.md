@@ -2,16 +2,29 @@
 
 ## 命令
 
-在仓库根目录运行：
+在仓库根目录运行（本机全局 Python 的 `mcp` 太旧，直接 `python -m pytest` 会报 `ImportError: cannot import name 'Client' from 'mcp'`，必须经 uv）：
 
 ```bash
-python -m uv run --all-packages pytest packages -q --no-header -p no:cacheprovider
+python -m uv run --all-packages --group dev python -m pytest packages -q --no-header -p no:cacheprovider
 ```
 
-- 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。只跑一个包时用 `--package ark-bili` 并把路径换成 `packages/ark-bili`。
-- 全量约 11 分钟：每个用例都启动真实的 `ark serve` 子进程，并通过 MCP 客户端调用。放到后台运行，不要等。
-- 单个文件约 1 到 2 分钟，改动一处时只跑相关文件。
+- 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。
+- 全量约 25 分钟（402 个用例）：每个用例都启动真实的 `ark serve` 子进程，并通过 MCP 客户端调用。Bash 工具 10 分钟就会把命令转入后台，所以直接放到后台运行，用输出文件查进度，不要等。
+- 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件。
 - Bash 工具每次调用都会重置工作目录，用绝对路径，或在同一条命令里先 `cd`。
+
+## 静态检查
+
+```bash
+python -m uv run --all-packages --group dev ruff check packages
+```
+
+规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑同一条命令。提交前先跑它，比等全量测试快得多。
+
+## 改文档
+
+- 文档里的 Windows 路径含反斜杠。用 Python 改 Markdown 时用原始字符串（r 前缀），或直接用编辑工具；普通字符串会把反斜杠加 v、反斜杠加 a 变成控制字符，悄悄写坏文件。
+- `test_docs_clean.py` 检查 README、GLOSSARY、`docs/`、`examples/`、`skills/` 下的 Markdown 没有 ASCII 控制字符。
 
 ## 约定
 
