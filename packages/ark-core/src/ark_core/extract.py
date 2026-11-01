@@ -14,6 +14,7 @@ from datetime import date
 from typing import Any
 
 from ark_core.config import Config
+from ark_core.context import estimate_tokens
 from ark_core.history import WRITE_LOCK, commit_paths
 from ark_core.memory import _entry_rel, _now, entry_texts, new_id, save_entry
 
@@ -22,6 +23,9 @@ TIMEOUT_SECONDS = 30
 TIMEOUT_ENV = "ARK_EXTRACT_TIMEOUT_SECONDS"
 MEMORY_TOKENS = 2000
 USAGE_FILE = "extract-usage.json"
+KINDS = ("preference", "fact", "decision", "person", "project")
+# Held from the budget check through the spend: concurrent checkpoints take turns, so each
+# one sees the previous one's usage and the budget is checked before every call.
 _USAGE_LOCK = threading.Lock()
 
 PROMPT = """从下列用户原话摘录中提取长期记忆候选。只保留用户亲口说出、可能跨话题长期复用的偏好、背景和约定。\
@@ -48,12 +52,6 @@ def preload(config: Config) -> None:
     if config.extract_model:
         os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")  # no network fetch on import
         import litellm  # noqa: F401
-
-
-def estimate_tokens(text: str) -> int:
-    """CJK characters count 1 token each, the rest 4 characters per token."""
-    cjk = len(re.findall(r"[぀-ヿ㐀-鿿가-힯＀-￯]", text))
-    return cjk + (len(text) - cjk + 3) // 4
 
 
 def _memory_block(vault) -> str:
@@ -83,11 +81,13 @@ def _used_today(config: Config) -> int:
 def _add_usage(config: Config, tokens: int) -> None:
     path = _usage_path(config)
     path.parent.mkdir(exist_ok=True)
-    path.write_text(
+    temp = path.with_suffix(".tmp")
+    temp.write_text(
         json.dumps({"date": date.today().isoformat(), "tokens": _used_today(config) + tokens}),
         encoding="utf-8",
         newline="\n",
     )
+    os.replace(temp, path)
 
 
 def _scrub(message: str) -> str:
@@ -139,42 +139,48 @@ def extract(config: Config, thread: str, host: str, excerpt: str | None) -> dict
         return _skipped("no [budget.extract] daily_tokens is configured in ark.toml; extraction does not run without a limit")
     with _USAGE_LOCK:
         used = _used_today(config)
-    if used >= config.extract_daily_tokens:
-        return _skipped(f"the daily extraction budget is used up ({used} of {config.extract_daily_tokens} tokens)")
-    prompt = PROMPT.format(memory=_memory_block(config.vault), excerpt=excerpt.strip())
-    try:
-        import litellm
+        if used >= config.extract_daily_tokens:
+            return _skipped(f"the daily extraction budget is used up ({used} of {config.extract_daily_tokens} tokens)")
+        prompt = PROMPT.format(memory=_memory_block(config.vault), excerpt=excerpt.strip())
+        try:
+            import litellm
 
-        response = litellm.completion(
-            model=config.extract_model,
-            messages=[{"role": "user", "content": prompt}],
-            api_base=config.extract_api_base,
-            timeout=float(os.environ.get(TIMEOUT_ENV, TIMEOUT_SECONDS)),
-            num_retries=0,
-            temperature=0,
-        )
-    except Exception as e:
-        return _failed(f"the model call failed: {type(e).__name__}: {e}")
-    usage = getattr(response, "usage", None)
-    with _USAGE_LOCK:
+            response = litellm.completion(
+                model=config.extract_model,
+                messages=[{"role": "user", "content": prompt}],
+                api_base=config.extract_api_base,
+                timeout=float(os.environ.get(TIMEOUT_ENV, TIMEOUT_SECONDS)),
+                num_retries=0,
+                temperature=0,
+            )
+        except Exception as e:
+            return _failed(f"the model call failed: {type(e).__name__}: {e}")
+        usage = getattr(response, "usage", None)
         _add_usage(config, int(getattr(usage, "total_tokens", 0) or 0))
     try:
         candidates = _parse(response.choices[0].message.content or "")
     except (ValueError, AttributeError, IndexError) as e:
         return _failed(f"the model's reply could not be used: {e}")
-    return _write(config, thread, host, candidates)
+    return _write(config, thread, host, candidates, excerpt)
 
 
-def _write(config: Config, thread: str, host: str, candidates: list[dict[str, str | None]]) -> dict[str, Any]:
+def _written(ids: list[str], dropped: int) -> dict[str, Any]:
+    return {"status": "done", "ids": ids} | ({"dropped": dropped} if dropped else {})
+
+
+def _write(config: Config, thread: str, host: str, candidates: list[dict[str, str | None]], excerpt: str) -> dict[str, Any]:
+    """Write the usable candidates; `dropped` counts those with an unknown kind or a quote not in the excerpt."""
+    valid = [c for c in candidates if c["kind"] in KINDS and (c["quote"] is None or c["quote"] in excerpt)]
+    dropped = len(candidates) - len(valid)
     with WRITE_LOCK:
         known = {text.strip() for text in entry_texts(config.vault)}
         fresh = []
-        for candidate in candidates:
+        for candidate in valid:
             if candidate["text"] not in known:
                 known.add(candidate["text"])
                 fresh.append(candidate)
         if not fresh:
-            return {"status": "done", "ids": []}
+            return _written([], dropped)
         entries: list[tuple[str, dict[str, str], str]] = []
         for candidate in fresh:
             memory_id = new_id(config.vault)
@@ -195,4 +201,4 @@ def _write(config: Config, thread: str, host: str, candidates: list[dict[str, st
             commit_paths(config, host, "extract", f"{len(entries)} memories", [_entry_rel(i) for i, _, _ in entries], apply)
         except Exception as e:
             return _failed(f"the entries could not be committed: {type(e).__name__}: {e}")
-        return {"status": "done", "ids": [i for i, _, _ in entries]}
+        return _written([i for i, _, _ in entries], dropped)
