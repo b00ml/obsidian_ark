@@ -1,7 +1,7 @@
 import json
 
 import fake_bilibili as fb
-from conftest import CREDENTIALS
+from fake_bilibili import CREDENTIALS
 
 SECRETS = list(CREDENTIALS.values())
 ENV_FILE = "# knowledge-base .env\nBILI_SESSDATA=file-sess-1\nBILI_JCT='file-jct-2'\nBILI_BUVID3=file-buvid-3\nOTHER=x\n"

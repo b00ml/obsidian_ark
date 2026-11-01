@@ -15,6 +15,9 @@ BV_MISMATCH = "BV1missub001"  # the AI subtitle belongs to another video
 BV_MULTI = "BV1multip001"  # two pages, each with its own CC subtitle
 BV_GONE = "BV1gone00001"  # the view API answers with an error
 
+# Credentials the tests give the extension; none may ever show up in its output.
+CREDENTIALS = {"BILI_SESSDATA": "sess-secret-123", "BILI_JCT": "jct-secret-456", "BILI_BUVID3": "buvid-secret-789"}
+
 TITLE = "Python 入门教程"
 PUBDATE = 1714521600  # 2024-05-01 08:00 at +08:00
 ALL_BVS = [BV_CC, BV_AI, BV_NONE, BV_MISMATCH, BV_MULTI]

@@ -12,8 +12,7 @@ from ark_testkit import FakeUpstream, StdioExtension
 
 sys.path.insert(0, str(Path(__file__).parent))
 import fake_bilibili  # noqa: E402
-
-CREDENTIALS = {"BILI_SESSDATA": "sess-secret-123", "BILI_JCT": "jct-secret-456", "BILI_BUVID3": "buvid-secret-789"}
+from fake_bilibili import CREDENTIALS  # noqa: E402
 
 
 @pytest.fixture

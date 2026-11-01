@@ -1,7 +1,7 @@
 import json
 
 import fake_bilibili as fb
-from conftest import CREDENTIALS
+from fake_bilibili import CREDENTIALS
 
 
 def transcript(ext, url, **kwargs) -> dict:
