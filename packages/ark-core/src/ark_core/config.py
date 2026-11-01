@@ -21,6 +21,10 @@ class Config:
     extract_model: str | None = None
     extract_api_base: str | None = None
     extract_daily_tokens: int | None = None
+    chat_model: str | None = None
+    chat_api_base: str | None = None
+    agent_session_tokens: int | None = None
+    agent_daily_tokens: int | None = None
 
 
 class ConfigError(Exception):
@@ -43,10 +47,18 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f'{path}: set `vault = "."` (the vault directory, relative to this file)')
     vault = (path.parent / data["vault"]).resolve()
     model = data.get("model", {})
-    daily = data.get("budget", {}).get("extract", {}).get("daily_tokens")
-    if daily is not None and (isinstance(daily, bool) or not isinstance(daily, int) or daily < 1):
-        raise ConfigError(f"{path}: [budget.extract] daily_tokens must be a positive whole number, got {daily!r}")
-    for key in ("extract", "extract_api_base"):
+    budget = data.get("budget", {})
+    extract_daily = budget.get("extract", {}).get("daily_tokens")
+    if extract_daily is not None and (isinstance(extract_daily, bool) or not isinstance(extract_daily, int) or extract_daily < 1):
+        raise ConfigError(f"{path}: [budget.extract] daily_tokens must be a positive whole number, got {extract_daily!r}")
+    agent_budget = budget.get("agent", {})
+    agent_session = agent_budget.get("session_tokens")
+    agent_daily = agent_budget.get("daily_tokens")
+    if agent_session is not None and (isinstance(agent_session, bool) or not isinstance(agent_session, int) or agent_session < 1):
+        raise ConfigError(f"{path}: [budget.agent] session_tokens must be a positive whole number, got {agent_session!r}")
+    if agent_daily is not None and (isinstance(agent_daily, bool) or not isinstance(agent_daily, int) or agent_daily < 1):
+        raise ConfigError(f"{path}: [budget.agent] daily_tokens must be a positive whole number, got {agent_daily!r}")
+    for key in ("extract", "extract_api_base", "chat", "chat_api_base"):
         if key in model and not isinstance(model[key], str):
             raise ConfigError(f"{path}: [model] {key} must be a string")
     extensions = core.get("extensions", [])
@@ -62,5 +74,9 @@ def load_config(path: Path) -> Config:
         extensions=tuple(extensions),
         extract_model=model.get("extract") or None,
         extract_api_base=model.get("extract_api_base") or None,
-        extract_daily_tokens=daily,
+        extract_daily_tokens=extract_daily,
+        chat_model=model.get("chat") or None,
+        chat_api_base=model.get("chat_api_base") or None,
+        agent_session_tokens=agent_session,
+        agent_daily_tokens=agent_daily,
     )
