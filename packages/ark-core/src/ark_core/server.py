@@ -99,6 +99,22 @@ def serve(config: Config) -> None:
     server = create_server(config)
     security_settings = transport_security(config.allowed_hosts)
     app = server.streamable_http_app(transport_security=security_settings, host=config.host)
+
+    # Mount /v1 routes if chat model configured
+    if config.chat_model:
+        try:
+            from ark_agent.sessions import SessionManager
+            from ark_agent.usage import UsageTracker
+            from ark_agent.v1 import create_router
+
+            session_manager = SessionManager(config, config.vault, timeout_minutes=30)
+            usage_tracker = UsageTracker(config.vault)
+            v1_router = create_router(config, session_manager, usage_tracker)
+            app.mount("/v1", v1_router)
+        except ImportError:
+            # ark-agent not installed, /v1/* will 404
+            pass
+
     # Middleware order: last added = outermost, so BearerAuth runs before CORS
     # We want CORS to handle OPTIONS preflight BEFORE bearer auth checks
     app.add_middleware(BearerAuthMiddleware, token=config.token)

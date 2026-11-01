@@ -213,6 +213,9 @@ class FakeModel:
     Point `extract_api_base` at `api_base`. Set `content` (the model's reply), `status` (an HTTP
     error code instead of a reply), `hang` (never answer) or `tokens` (the usage it reports), and read
     `requests` (one dict per call: `headers`, `body`) to see what Core sent.
+
+    For agent testing, use `script` (list of response dicts) to return scripted responses with tool_calls.
+    Each script entry can have: content (str), tool_calls (list), or both.
     """
 
     def __init__(self):
@@ -222,6 +225,8 @@ class FakeModel:
         self.hang = False
         self.tokens = 100
         self.release = threading.Event()
+        self.script: list[dict] = []
+        self._script_index = 0
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -232,24 +237,114 @@ class FakeModel:
                     model.release.wait(120)
                     return
                 if model.status != 200:
-                    payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                    if body.get("stream"):
+                        self.send_response(model.status)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        error_payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                        self.wfile.write(f"data: {json.dumps(error_payload)}\n\n".encode())
+                    else:
+                        payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                        data = json.dumps(payload).encode()
+                        self.send_response(model.status)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                    return
+
+                # Use script if available
+                if model.script and model._script_index < len(model.script):
+                    response = model.script[model._script_index]
+                    model._script_index += 1
                 else:
+                    response = {"content": model.content}
+
+                if body.get("stream"):
+                    # Streaming response
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "keep-alive")
+                    self.end_headers()
+
+                    chunk_id = "chatcmpl-fake"
+                    model_name = body.get("model", "fake")
+
+                    # First chunk with tool_calls if present
+                    if "tool_calls" in response:
+                        chunk = {
+                            "id": chunk_id,
+                            "object": "chat.completion.chunk",
+                            "created": 0,
+                            "model": model_name,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {"role": "assistant", "tool_calls": response["tool_calls"]},
+                                    "finish_reason": None,
+                                }
+                            ],
+                        }
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+
+                    # Content chunks
+                    content = response.get("content", "")
+                    if content:
+                        # Split into small chunks for realistic streaming
+                        words = content.split()
+                        for i, word in enumerate(words):
+                            chunk = {
+                                "id": chunk_id,
+                                "object": "chat.completion.chunk",
+                                "created": 0,
+                                "model": model_name,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"content": word + (" " if i < len(words) - 1 else "")},
+                                        "finish_reason": None,
+                                    }
+                                ],
+                            }
+                            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+
+                    # Final chunk
+                    chunk = {
+                        "id": chunk_id,
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": model_name,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    }
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.write(b"data: [DONE]\n\n")
+                else:
+                    # Non-streaming response
+                    message = {"role": "assistant"}
+                    if "content" in response:
+                        message["content"] = response["content"]
+                    if "tool_calls" in response:
+                        message["tool_calls"] = response["tool_calls"]
+
                     payload = {
                         "id": "chatcmpl-fake",
                         "object": "chat.completion",
                         "created": 0,
                         "model": body.get("model", "fake"),
-                        "choices": [
-                            {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": model.content}}
-                        ],
-                        "usage": {"prompt_tokens": model.tokens // 2, "completion_tokens": model.tokens - model.tokens // 2, "total_tokens": model.tokens},
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+                        "usage": {
+                            "prompt_tokens": model.tokens // 2,
+                            "completion_tokens": model.tokens - model.tokens // 2,
+                            "total_tokens": model.tokens,
+                        },
                     }
-                data = json.dumps(payload).encode()
-                self.send_response(model.status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                    data = json.dumps(payload).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
 
             def log_message(self, *args):
                 pass
