@@ -10,7 +10,9 @@ import json
 import socket
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx2
@@ -157,11 +159,13 @@ def _read_token(vault: Path) -> str:
 def start_ark(tmp_path):
     """Factory: `start_ark(core_toml="...")` runs `ark init` and `ark serve` on a fresh vault.
 
-    `core_toml` is appended inside the `[core]` table of ark.toml. Servers are stopped after the test.
+    `core_toml` is appended after the `[core]` table of ark.toml, so it may add tables such as `[model]`.
+    `env` is appended to the vault's `.env`, which `ark serve` reads into its environment. Servers are
+    stopped after the test.
     """
     running: list[tuple[subprocess.Popen, object]] = []
 
-    def start(core_toml: str = "") -> ArkServer:
+    def start(core_toml: str = "", env: str = "") -> ArkServer:
         vault = make_vault(tmp_path)
         port = _free_port()
         (vault / "ark.toml").write_text(
@@ -170,6 +174,9 @@ def start_ark(tmp_path):
             encoding="utf-8",
         )
         subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=vault, check=True, capture_output=True)
+        if env:
+            with (vault / ".env").open("a", encoding="utf-8", newline="\n") as f:
+                f.write(env)
         # stderr goes to a file: an unread pipe fills up and blocks the server.
         log = tmp_path / "ark-serve.log"
         logfile = log.open("wb")
@@ -198,3 +205,71 @@ def start_ark(tmp_path):
 def ark_server(start_ark):
     """`ark serve` against a fresh temp vault with default config."""
     return start_ark()
+
+
+class FakeModel:
+    """An OpenAI-compatible chat endpoint on a random port, run in the test process.
+
+    Point `extract_api_base` at `api_base`. Set `content` (the model's reply), `status` (an HTTP
+    error code instead of a reply), `hang` (never answer) or `tokens` (the usage it reports), and read
+    `requests` (one dict per call: `headers`, `body`) to see what Core sent.
+    """
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.content = "[]"
+        self.status = 200
+        self.hang = False
+        self.tokens = 100
+        self.release = threading.Event()
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                model.requests.append({"headers": dict(self.headers), "body": body})
+                if model.hang:
+                    model.release.wait(120)
+                    return
+                if model.status != 200:
+                    payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                else:
+                    payload = {
+                        "id": "chatcmpl-fake",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": body.get("model", "fake"),
+                        "choices": [
+                            {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": model.content}}
+                        ],
+                        "usage": {"prompt_tokens": model.tokens // 2, "completion_tokens": model.tokens - model.tokens // 2, "total_tokens": model.tokens},
+                    }
+                data = json.dumps(payload).encode()
+                self.send_response(model.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.api_base = f"http://127.0.0.1:{self.httpd.server_address[1]}/v1"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def reply_with(self, candidates: list[dict]) -> None:
+        self.content = json.dumps(candidates, ensure_ascii=False)
+
+    def close(self) -> None:
+        self.release.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def fake_model():
+    model = FakeModel()
+    yield model
+    model.close()

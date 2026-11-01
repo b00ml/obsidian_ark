@@ -17,6 +17,9 @@ class Config:
     port: int
     token: str | None = None
     allowed_hosts: tuple[str, ...] = ()
+    extract_model: str | None = None
+    extract_api_base: str | None = None
+    extract_daily_tokens: int | None = None
 
 
 class ConfigError(Exception):
@@ -38,6 +41,13 @@ def load_config(path: Path) -> Config:
     if not isinstance(data.get("vault"), str):
         raise ConfigError(f'{path}: set `vault = "."` (the vault directory, relative to this file)')
     vault = (path.parent / data["vault"]).resolve()
+    model = data.get("model", {})
+    daily = data.get("budget", {}).get("extract", {}).get("daily_tokens")
+    if daily is not None and (isinstance(daily, bool) or not isinstance(daily, int) or daily < 1):
+        raise ConfigError(f"{path}: [budget.extract] daily_tokens must be a positive whole number, got {daily!r}")
+    for key in ("extract", "extract_api_base"):
+        if key in model and not isinstance(model[key], str):
+            raise ConfigError(f"{path}: [model] {key} must be a string")
     return Config(
         vault=vault,
         readonly=tuple(data.get("readonly", ["raw/"])),
@@ -45,4 +55,7 @@ def load_config(path: Path) -> Config:
         port=int(port),
         token=read_token(vault / ".env"),
         allowed_hosts=tuple(core.get("allowed_hosts", ())),
+        extract_model=model.get("extract") or None,
+        extract_api_base=model.get("extract_api_base") or None,
+        extract_daily_tokens=daily,
     )

@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ark_core.config import Config
+from ark_core.extract import extract
 from ark_core.history import WRITE_LOCK, commit_paths
 
 SECTIONS = ("当前假设", "未决问题", "待定决策", "下一步", "已确认")
@@ -100,9 +101,10 @@ def register(mcp: MCPServer, config: Config) -> None:
         base_rev: str | None = None,
         title: str | None = None,
         status: Status | None = None,
+        excerpt: str | None = None,
         host: str = "unknown",
-    ) -> dict[str, str]:
-        """Save thread progress into ark/threads/<thread>.md and commit it. `state_patch` maps section names (当前假设, 未决问题, 待定决策, 下一步, 已确认) to new text; sections not given stay as they are. An existing thread needs `base_rev`, the `rev` from the last `resume` or `checkpoint`. Returns the new `rev`."""
+    ) -> dict[str, Any]:
+        """Save thread progress into ark/threads/<thread>.md and commit it. `state_patch` maps section names (当前假设, 未决问题, 待定决策, 下一步, 已确认) to new text; sections not given stay as they are. An existing thread needs `base_rev`, the `rev` from the last `resume` or `checkpoint`. Returns the new `rev`. `excerpt` is what the user themselves said in this session that may matter across topics (not the whole conversation); it is used once for memory extraction and never stored. The reply's `extraction` is `done` with new entry `ids`, `skipped` or `failed` with a `reason`; it never changes whether the checkpoint was saved."""
         slug = _slug(thread)
         patch = state_patch or {}
         _check_patch(patch)
@@ -136,7 +138,9 @@ def register(mcp: MCPServer, config: Config) -> None:
                 target.write_bytes(content.encode("utf-8"))
 
             commit_paths(config, host, "checkpoint", slug, [f"{THREADS_DIR}/{slug}.md"], apply)
-            return {"thread": slug, "status": front["status"], "rev": _rev(content)}
+            saved = {"thread": slug, "status": front["status"], "rev": _rev(content)}
+        # After the write lock is released: the model call is slow and the checkpoint is already committed.
+        return {**saved, "extraction": extract(config, slug, host, excerpt)}
 
     def listing(wanted: str) -> list[dict[str, str]]:
         found = []
