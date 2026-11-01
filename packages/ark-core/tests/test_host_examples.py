@@ -105,11 +105,11 @@ def test_host_examples_carry_no_plaintext_token_or_bilibili_credentials():
         assert not re.search(r"Bearer (?!\$\{)[A-Za-z0-9_-]{8,}", text), f"{where} has a literal bearer token"
 
 
-def test_readme_marks_codex_and_dsh_as_pending_acceptance():
-    for heading in ("接入 Codex", "接入 dsh"):
-        section = _readme_section(heading)
-        assert "待验收" in section
-        assert "手动验收" in section
+def test_readme_marks_codex_unaccepted_and_dsh_supported():
+    codex = _readme_section("接入 Codex")
+    assert "状态：已跳过，未验收" in codex
+    assert "手动验收" in codex
+    assert "状态：已支持" in _readme_section("接入 dsh")
 
 
 def test_readme_manual_acceptance_lists_steps_and_release_prerequisite():
