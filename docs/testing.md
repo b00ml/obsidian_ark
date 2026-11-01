@@ -24,13 +24,14 @@ python -m uv run --all-packages pytest packages -q --no-header -p no:cacheprovid
 ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-testkit`（独立包，各扩展包的 dev 依赖）：
 
 - `FakeUpstream`：测试进程里的假 HTTP 服务，监听 127.0.0.1 的随机端口。`.url` 是根地址；`.route(path, Response.json(...) | Response.html(...) | Response.redirect(...) | 函数)` 登记响应，函数收到 `Request`（`.path`、`.query`、小写键的 `.headers`）；`.requests` 按顺序记录收到的请求，可断言扩展发了什么、没发什么。
-- `StdioExtension(command, env, log)`：每次 `.call(tool, **args)` 拉起一个新的扩展子进程，经 MCP stdio 客户端调用并返回 `CallToolResult`；`.text(...)` 要求不是错误并返回文本；`.tools()` 列出工具；`.log_text` 是扩展 stderr 日志，用来断言日志里没有凭据。
+- `StdioExtension(command, env, log)`：每次 `.call(tool, **args)` 拉起一个新的扩展子进程，经 MCP stdio 客户端调用并返回 `CallToolResult`；`.text(...)` 要求不是错误并返回文本；`.tools()` 列出工具；`.session()` 是上下文管理器，在块内保持同一个扩展进程，用于测只存在进程内存里的状态（如转写任务）；`.log_text` 是扩展 stderr 日志，用来断言日志里没有凭据。
 
 每个扩展包在自己的 `tests/` 下写两样东西：一个 `fake_<服务>.py`（用 `FakeUpstream.route` 装上该服务的固定响应，一个场景一个标识）和一个 `conftest.py`（`upstream` 夹具启动假服务，`start_<扩展>` 夹具用 `sys.executable -m <模块>` 加指向 `upstream.url` 的环境变量拉起扩展）。ark-bili 的见 `packages/ark-bili/tests/`，ark-article（票 09）照此复用。
 
 - 环境变量只传测试需要的，扩展不会读到开发机上的真实凭据。
 - ark-bili 的上游根地址用 `ARK_BILI_UPSTREAM` 覆盖，仅用于测试，默认是真实地址。
 - ark-bili 用 bilibili-api-python 17.4.2 的 WBI 签名工具（私有函数 `_enc_wbi` 和表 `OE`，已固定版本），因为该库写死了 `api.bilibili.com`，所有请求改由 httpx 发往可覆盖的根地址。升级该库时先跑 `packages/ark-bili`。
+- ark-bili 的本地转写（`bili_transcribe_start/status`）自动测试从不下载模型、不跑 yt-dlp：`start_bili(transcriber=True)` 用环境变量 `ARK_BILI_TRANSCRIBER=fake_transcriber:transcribe`（仅用于测试）把真实流水线换成 `tests/fake_transcriber.py`，它等 `gate` 夹具的 `gate.open()` 才返回，所以测试能在任务运行中查进度。可选依赖（`transcribe` 组）不在 `--all-packages` 里，缺依赖时的“不可用”测试用 `skipif` 在装了依赖的环境里跳过。真实转写只做一次手工验证。
 
 ## 在 Windows 上被跳过的测试
 
