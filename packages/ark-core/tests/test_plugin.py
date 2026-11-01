@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -89,3 +90,62 @@ def test_skills_only_name_tools_and_parameters_the_server_publishes(ark_server):
     every_param = set().union(*published.values())
     for name in ("host", "base_rev", "resolves", "excerpt", "supersedes", "state_patch"):
         assert name in every_param, name
+
+
+def _extension_tools(tmp_path, module: str) -> dict[str, set[str]]:
+    from ark_testkit import StdioExtension
+
+    extension = StdioExtension([sys.executable, "-m", module], env={}, log=tmp_path / f"{module}.log")
+    return {tool.name: set(tool.input_schema["properties"]) for tool in extension.tools()}
+
+
+def test_summarize_skill_is_valid_and_does_not_depend_on_scripts():
+    fields = _frontmatter(_skill("summarize"))
+    assert fields["name"] == "summarize"
+    assert fields["description"]
+    assert not (ROOT / "skills" / "summarize" / "scripts").exists()
+    assert "scripts/" not in _skill("summarize")
+
+
+def test_summarize_skill_names_the_flow_the_ticket_requires():
+    text = _skill("summarize")
+    for term in (
+        "`search`", "`write`", "`history`", "`undo`", "`host`",
+        "`bili_meta`", "`bili_transcript`", "`bili_transcribe_start`", "`bili_transcribe_status`", "`article_fetch`",
+        "已有笔记", "重新生成", "收件箱/采集/", "转写可能有同音错字",
+        "`source`", "`type`", "`author`", "`published`", "`collected`", "`tags`", "video", "article",
+        "一句话摘要", "要点", "值得追问的问题",
+    ):
+        assert term in text, term
+    assert text.index("`search`") < text.index("`write`")
+    assert text.index("`bili_transcribe_start`") < text.index("`bili_transcribe_status`")
+
+
+def test_summarize_skill_ends_the_reply_after_starting_a_transcription_instead_of_waiting():
+    text = _skill("summarize")
+    assert "结束本次回复" in text
+    assert "不要" in text and "轮询" in text
+
+
+def test_summarize_skill_only_names_tools_and_parameters_the_servers_publish(ark_server, tmp_path):
+    published = {
+        "ark-core": {tool.name: set(tool.input_schema["properties"]) for tool in ark_server.tools()},
+        "ark-bili": _extension_tools(tmp_path, "ark_bili"),
+        "ark-article": _extension_tools(tmp_path, "ark_article"),
+    }
+    text = _skill("summarize")
+    expected = {
+        "ark-core": {"search": {"query"}, "write": {"path", "content", "mode", "host"}, "history": {"limit"}, "undo": set()},
+        "ark-bili": {
+            "bili_meta": {"url"},
+            "bili_transcript": {"url"},
+            "bili_transcribe_start": {"url"},
+            "bili_transcribe_status": {"job"},
+        },
+        "ark-article": {"article_fetch": {"url"}},
+    }
+    for server, tools in expected.items():
+        for tool, params in tools.items():
+            assert tool in published[server], f"{server} does not publish {tool}"
+            assert params <= published[server][tool], (tool, params)
+            assert f"`{tool}`" in text, tool
