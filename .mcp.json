@@ -6,16 +6,6 @@
       "headers": {
         "Authorization": "Bearer ${ARK_TOKEN}"
       }
-    },
-    "ark-bili": {
-      "type": "stdio",
-      "command": "uv",
-      "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "--package", "ark-bili", "ark-bili", "--env-file", "${ARK_VAULT}/.env"]
-    },
-    "ark-article": {
-      "type": "stdio",
-      "command": "uv",
-      "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "--package", "ark-article", "ark-article", "--env-file", "${ARK_VAULT}/.env"]
     }
   }
 }

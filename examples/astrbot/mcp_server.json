@@ -6,14 +6,6 @@
       "headers": {
         "Authorization": "Bearer <ARK_TOKEN>"
       }
-    },
-    "ark-bili": {
-      "command": "uv",
-      "args": ["run", "--directory", "<本仓库>", "--package", "ark-bili", "ark-bili", "--env-file", "<知识库>/.env"]
-    },
-    "ark-article": {
-      "command": "uv",
-      "args": ["run", "--directory", "<本仓库>", "--package", "ark-article", "ark-article", "--env-file", "<知识库>/.env"]
     }
   }
 }

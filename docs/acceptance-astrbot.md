@@ -12,13 +12,13 @@
 
 1. 验收知识库：`ark init`，`.env` 里按需放 B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）。有字幕和没有字幕的 B 站视频链接各一条，公众号文章链接一条，都准备好。
 2. 在普通终端里启动 Core 并保持运行：`ark serve --config <知识库>/ark.toml`。
-3. AstrBot 与 Core 在同一台机器、源码部署，Computer Use 保持关闭。按 [examples/astrbot/README.md](../examples/astrbot/README.md) 添加三个 MCP server、新建人格并填入 `persona.md`。
+3. AstrBot 与 Core 在同一台机器、源码部署，Computer Use 保持关闭。按 [examples/astrbot/README.md](../examples/astrbot/README.md) 添加 `ark-core` 这一个 MCP server、新建人格并填入 `persona.md`。
 4. 记录版本：AstrBot 版本（WebUI 的关于页或源码的版本号）、模型、`uv --version`。
 
 ## 预检
 
-- [ ] 三个 MCP server 在 AstrBot 里都显示已连接，工具列表含 `search`、`resume`、`checkpoint`、`bili_meta`、`bili_transcript`、`article_fetch`。HTTP 连不上时记下报错原文（`mcp` 客户端版本较旧，是核对过的风险点）。
-- [ ] 核对当时 AstrBot 版本的 MCP 配置字段（`transport`、`url`、`headers`）、`session_read_timeout` 和 `tool_call_timeout` 默认值、stdio 命令白名单、Skill 加载方式，与 `examples/astrbot/README.md` 的"核对记录"不同的，写进示例并记入 Comments。
+- [ ] `ark-core` 在 AstrBot 里显示已连接（`ark serve` 日志里两个采集扩展都已 started），工具列表含 `search`、`resume`、`checkpoint`、`bili_meta`、`bili_transcript`、`article_fetch`。HTTP 连不上时记下报错原文（`mcp` 客户端版本较旧，是核对过的风险点）。
+- [ ] 核对当时 AstrBot 版本的 MCP 配置字段（`transport`、`url`、`headers`）、`session_read_timeout` 和 `tool_call_timeout` 默认值、Skill 加载方式，与 `examples/astrbot/README.md` 的"核对记录"不同的，写进示例并记入 Comments。
 - [ ] `computer_use_runtime` 为默认的 `none`，机器人没有 shell 或文件读取工具。
 
 ## 步骤
@@ -35,7 +35,7 @@
 ```markdown
 ### <日期> AstrBot 验收
 - 版本：AstrBot <版本>，模型 <模型名>，uv <版本>
-- 预检：三个 server 连接 <通过/失败>，配置字段/超时/白名单/Skill 加载与示例 <一致/不一致：差异>
+- 预检：`ark-core` 连接 <通过/失败>，配置字段/超时/Skill 加载与示例 <一致/不一致：差异>
 - A1 带引用提问：<通过/失败>。<引用的路径>
 - A2 B 站链接：<通过/失败>。笔记 <路径>，提交 <提交号>
 - A3 公众号链接：<通过/失败>。笔记 <路径>，提交 <提交号>

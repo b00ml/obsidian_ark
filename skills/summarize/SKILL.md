@@ -1,6 +1,6 @@
 ---
 name: summarize
-description: 仅在 `ark-core` 的 MCP 工具（search、write、history、undo）以及 B 站扩展 `ark-bili` 或文章扩展 `ark-article` 可用时使用。用户给出一个 B 站视频链接或网页文章链接（含公众号文章）并要求总结、采集、存档时触发：先查知识库里有没有这条链接的笔记，没有才取内容，按固定结构总结后写成一篇采集笔记，并告诉用户笔记路径和提交号。没有 `ark-core` 工具或对应扩展时不要使用；不用于总结用户已有的笔记、本地文件或没有链接的内容，也不用于别的笔记软件。
+description: 仅在 `ark-core` 的 MCP 工具（search、write、history、undo）以及采集工具（B 站的 bili_meta、bili_transcript，网页文章的 article_fetch）可用时使用。用户给出一个 B 站视频链接或网页文章链接（含公众号文章）并要求总结、采集、存档时触发：先查知识库里有没有这条链接的笔记，没有才取内容，按固定结构总结后写成一篇采集笔记，并告诉用户笔记路径和提交号。没有 `ark-core` 工具或对应采集工具时不要使用；不用于总结用户已有的笔记、本地文件或没有链接的内容，也不用于别的笔记软件。
 ---
 
 # summarize：把一条链接总结成采集笔记
@@ -9,8 +9,8 @@ description: 仅在 `ark-core` 的 MCP 工具（search、write、history、undo�
 
 ## 1. 认出链接类型
 
-- `bilibili.com/video/`、`b23.tv` 等 B 站视频链接：视频，用 `ark-bili` 的工具。
-- 其他网页链接，包括 `mp.weixin.qq.com` 公众号文章：文章，用 `ark-article` 的 `article_fetch`。
+- `bilibili.com/video/`、`b23.tv` 等 B 站视频链接：视频，用 `bili_*` 工具。
+- 其他网页链接，包括 `mp.weixin.qq.com` 公众号文章：文章，用 `article_fetch`。
 - 认不出是哪一类，或者用户没给链接，就问用户，不要猜。
 
 ## 2. 先查有没有已有笔记
@@ -36,7 +36,7 @@ description: 仅在 `ark-core` 的 MCP 工具（search、write、history、undo�
    - `running`：告诉用户当前阶段和进度，结束本次回复。
    - `failed`：说明失败原因，停止。
    - `done`：用返回的 `transcript`（来源是本地转写）继续往下总结并写入。
-   - 报"未知的转写任务"：任务只存在于扩展进程的内存里，进程重启后会丢失。告诉用户，并问是否重新开始转写。
+   - 报"未知的转写任务"：任务只存在于采集扩展进程的内存里，ark serve 重启后会丢失。告诉用户，并问是否重新开始转写。
 
 ### 文章
 

@@ -1,19 +1,38 @@
 """The MCP server app. Tools are registered by `create_server`."""
 
+import asyncio
 import sys
+from contextlib import AsyncExitStack
+from typing import Any
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
 from ark_core import context, editing, extract, index, links, memory, rollback, threads, vault, writing
 from ark_core.config import Config
+from ark_core.extensions import Extensions
 from ark_core.init import load_env
 from ark_core.lock import instance_lock
 from ark_core.security import BearerAuthMiddleware, transport_security
 
 
-def create_server(config: Config) -> MCPServer:
-    mcp = MCPServer("ark")
+class ArkServer(MCPServer):
+    """Core's tools plus the tools of the extensions it started (see `ark_core.extensions`)."""
+
+    extensions: Extensions
+
+    async def list_tools(self):
+        return [*await super().list_tools(), *self.extensions.tools()]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        if self.extensions.owns(name):
+            return await self.extensions.call(name, arguments)
+        return await super().call_tool(name, arguments, context)
+
+
+def create_server(config: Config) -> ArkServer:
+    mcp = ArkServer("ark")
+    mcp.extensions = Extensions()
     vault.register(mcp, config)
     index.register(mcp, config)
     writing.register(mcp, config)
@@ -29,13 +48,19 @@ def create_server(config: Config) -> MCPServer:
 def serve(config: Config) -> None:
     if config.token is None:
         sys.exit(f"no ARK_TOKEN in {config.vault / '.env'}: run `ark init` first")
-    app = create_server(config).streamable_http_app(
-        transport_security=transport_security(config.allowed_hosts), host=config.host
-    )
+    server = create_server(config)
+    app = server.streamable_http_app(transport_security=transport_security(config.allowed_hosts), host=config.host)
     app.add_middleware(BearerAuthMiddleware, token=config.token)
     load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
     extract.preload(config)
     with instance_lock(config.vault, config.port):
         # Build the index only once this process owns the vault: a refused second Core must not touch `.ark/`.
         index.Index(config.vault).sync()
-        uvicorn.run(app, host=config.host, port=config.port, log_level="info")
+        asyncio.run(_run(server, app, config))
+
+
+async def _run(server: ArkServer, app, config: Config) -> None:
+    async with AsyncExitStack() as stack:
+        taken = {tool.name for tool in await MCPServer.list_tools(server)}
+        await server.extensions.start(stack, config, taken)
+        await uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port, log_level="info")).serve()

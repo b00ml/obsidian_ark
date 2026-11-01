@@ -128,23 +128,22 @@
 
 全部通过后，由人决定是否在 `docs/design.md` §10.2 的 Claude Code 行补充"M1：`ark-protocol` 已验收"并写上版本。
 
-## summarize 与扩展（票 10）
+## summarize 与采集工具（票 10）
 
-对应票：`.scratch/m1-continue-and-collect/issues/10-summarize-skill-and-extension-wiring.md` 的最后一条验收。验证 `summarize` Skill 加上 `ark-bili`、`ark-article` 两个扩展在 Claude Code 插件里按规定工作。结果记在该票 Comments 末尾，不要改票的 Status。没有人实际跑过之前，不要在 README 或 `docs/design.md` §10.2 里写"已通过"。静态检查（Skill 只提到服务器真有的工具和参数、`.mcp.json` 的扩展条目带 `--env-file` 且不含明文凭据）已在 `packages/ark-core/tests/`。
+对应票：`.scratch/m1-continue-and-collect/issues/10-summarize-skill-and-extension-wiring.md` 的最后一条验收。验证 `summarize` Skill 加上由 Core 拉起并转发的 `ark-bili`、`ark-article` 两个扩展，在 Claude Code 插件里按规定工作。结果记在该票 Comments 末尾，不要改票的 Status。没有人实际跑过之前，不要在 README 或 `docs/design.md` §10.2 里写"已通过"。静态检查（Skill 只提到服务器真有的工具和参数、`.mcp.json` 只有 `ark-core` 且不含明文凭据）和 Core 转发扩展的自动测试已在 `packages/ark-core/tests/`。
 
 ### 前置条件
 
 在上面"前置条件"之外：
 
 1. 验收知识库的 `.env` 里按需放 B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）。步骤 3 需要 `ark-bili` 的本地转写依赖：`uv sync --all-packages --extra transcribe`（或按 `packages/ark-bili` 的说明装 `transcribe` 可选依赖）。
-2. 在启动 Claude Code 的同一个终端里设置 `ARK_VAULT`，再用插件方式启动：
+2. 验收知识库的 `ark.toml` 里有 `[core] extensions = ["ark-bili", "ark-article"]`（`ark init` 默认写入；老知识库要手工加）。启动 `ark serve`，输出里应有 `extension ark-bili started: ...` 和 `extension ark-article started: ...` 两行；没有就记下警告原文。然后用插件方式启动 Claude Code：
 
    ```powershell
-   $env:ARK_VAULT = 'E:\vibe_coding\ark-v2\accept-vault'
    claude --plugin-dir E:\vibe_coding\ark-v2\main
    ```
 
-3. 预检：`/mcp` 里 `ark-core`、`ark-bili`、`ark-article` 都已连接；`/skills` 列出 `summarize`。`.mcp.json` 里扩展的启动参数用了 `${CLAUDE_PLUGIN_ROOT}` 和 `${ARK_VAULT}`，如果扩展起不来，记下 `/mcp` 里的报错原文，这是本条验收要确认的点（环境变量是否在 `args` 里展开）。
+3. 预检：`/mcp` 里只有 `ark-core` 一个 server 且已连接；工具列表里有 `bili_meta`、`bili_transcript`、`bili_transcribe_start`、`bili_transcribe_status`、`article_fetch`（插件下工具名形如 `mcp__plugin_ark_ark-core__bili_meta`）；`/skills` 列出 `summarize`。
 
 ### 步骤
 
@@ -161,7 +160,7 @@
 ```markdown
 ### <日期> Claude Code 验收（summarize）
 - 版本：Claude Code <版本>，模型 <模型名>，接入方式 插件 --plugin-dir
-- 预检：三个 MCP 连接 <通过/失败>，`${ARK_VAULT}` 在 args 里展开 <是/否>
+- 预检：`ark serve` 日志里两个扩展都已启动 <是/否>，`/mcp` 只有 ark-core 且工具列表含采集工具 <通过/失败>
 - S1 视频链接：<通过/失败>。笔记 <路径>，提交 <提交号>
 - S2 公众号链接：<通过/失败>。笔记 <路径>，提交 <提交号>
 - S3 重复链接提示已有笔记：<通过/失败>

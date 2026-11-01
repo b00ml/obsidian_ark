@@ -35,11 +35,11 @@ uv run pytest
 4. 在同一个终端运行 `claude --plugin-dir <本仓库路径>`。
 5. 输入 `/mcp`，确认 `ark-core` 已连接，然后直接提问；也可以用 `/ark:ask` 显式触发。
 
-### 采集链接：summarize 与两个扩展
+### 采集链接：summarize 与采集扩展
 
-`skills/summarize/SKILL.md` 把一条 B 站视频或文章（含公众号）链接总结成 `收件箱/采集/` 下的一篇笔记。`.mcp.json` 为此多了两个 stdio 条目：`ark-bili`（`bili_meta`、`bili_transcript`、`bili_transcribe_start`、`bili_transcribe_status`）和 `ark-article`（`article_fetch`），都以 `uv run --directory ${CLAUDE_PLUGIN_ROOT} --package <扩展名> <扩展名> --env-file ${ARK_VAULT}/.env` 启动。B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）只写在知识库的 `.env` 里，不进插件文件。
+`skills/summarize/SKILL.md` 把一条 B 站视频或文章（含公众号）链接总结成 `收件箱/采集/` 下的一篇笔记。取内容的工具（`bili_meta`、`bili_transcript`、`bili_transcribe_start`、`bili_transcribe_status`、`article_fetch`）也由 `ark-core` 这一个 MCP 入口发布，宿主不用再配别的 server：`ark serve` 启动时按 `ark.toml` 里 `[core] extensions = ["ark-bili", "ark-article"]`（`ark init` 默认写入）把两个扩展作为子进程拉起，并转发它们的工具。扩展仍是独立进程，不写知识库、不导入 ark-core；Core 只把 `ARK_BILI_`、`ARK_ARTICLE_` 开头的环境变量交给对应扩展，模型密钥和 `ARK_TOKEN` 不会传过去。B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）只写在知识库的 `.env` 里，不进插件文件。
 
-在上面第 3 步之外，还要让 `ARK_VAULT`（知识库目录的绝对路径）在启动 Claude Code 的环境里可见，并确保 `uv` 在 `PATH` 上；没设置时 `${ARK_VAULT}` 原样保留，扩展读不到 `.env`。要用本地转写（没有字幕的视频），需要安装 `ark-bili` 的 `transcribe` 可选依赖。插件里的工具名形如 `mcp__plugin_ark_ark-bili__bili_meta`。
+不想用某个扩展，就从 `extensions` 里删掉它；扩展起不来时 Core 只记一条警告，其余工具照常可用。要用本地转写（没有字幕的视频），需要安装 `ark-bili` 的 `transcribe` 可选依赖（`uv sync --all-packages --extra transcribe`）。插件里的工具名形如 `mcp__plugin_ark_ark-core__bili_meta`。
 
 这一部分的 Claude Code 实机验收清单见 [docs/acceptance-claude-code-m1.md](docs/acceptance-claude-code-m1.md) 的"summarize 与扩展"一节，**尚未验收**。
 
@@ -90,9 +90,9 @@ uv run pytest
 4. 安装 Skill：dsh 的 `dsh-skill-filesystem` 按顺序查找 `<项目>/.dsh/skills`、`<项目>/.agents/skills`、`~/.dsh/skills`、`~/.agents/skills`（可用 `DSH_AGENTS_HOME` 改），只认 `<目录>/<name>/SKILL.md`。把 `skills/ask` 复制到 `~/.agents/skills/ask` 即可，与 Codex 共用同一份；项目根是最近含 `.git` 的祖先目录。
 5. 启动后工具名为 `mcp__ark-core__search` 等；提问，或让模型通过 `skill` 工具加载 `ask`。连接失败时 `failOnStartupError` 默认 `false`，dsh 不报错，只是没有这些工具，要看日志排查。
 
-### 采集链接：summarize 与两个扩展
+### 采集链接：summarize 与采集工具
 
-示例补丁里另有两个 `transport: stdio` 条目（`ark-bili`、`ark-article`），命令是 `uv run --directory <本仓库> --package <扩展名> <扩展名> --env-file <知识库>/.env`；使用前把 `<本仓库>`、`<知识库>` 换成绝对路径。凭据只在知识库 `.env` 里，示例文件不含 token 或 B 站登录态。`summarize` Skill 与 `ask` 一样复制到 `~/.agents/skills/summarize`。这两个扩展条目和 `summarize` 还没有在 dsh 上实机验收，清单见 [docs/acceptance-dsh.md](docs/acceptance-dsh.md) 的"summarize 与扩展"一节；dsh 上的工具名形如 `mcp__ark-bili__bili_meta`。
+示例补丁只有 `ark-core` 一个条目：B 站、文章采集的工具由 Core 自己拉起扩展后一并发布（见"接入 Claude Code"里的"采集链接"一节）。凭据只在知识库 `.env` 里，示例文件不含 token 或 B 站登录态。`summarize` Skill 与 `ask` 一样复制到 `~/.agents/skills/summarize`。`summarize` 和采集工具还没有在 dsh 上实机验收，清单见 [docs/acceptance-dsh.md](docs/acceptance-dsh.md) 的"summarize 与采集工具"一节；dsh 上的工具名形如 `mcp__ark-core__bili_meta`。
 
 ### 核对依据
 
@@ -106,7 +106,7 @@ uv run pytest
 
 **状态：待验收。** 示例按 AstrBot v4.29.4 源码核对，没有在真实的 AstrBot 上跑过，验收清单见 [docs/acceptance-astrbot.md](docs/acceptance-astrbot.md)。通过前不标"支持"。
 
-示例在 [examples/astrbot/](examples/astrbot/)：`mcp_server.json` 是三个 MCP server 的配置（`ark-core` 用 `streamable_http` 加 `Authorization: Bearer`，`ark-bili`、`ark-article` 用 stdio、`uv run --directory`，带 `--env-file`），`persona.md` 是人格提示词。AstrBot 默认没有开 Computer Use，模型读不到 `SKILL.md`，所以人格提示词由 `ark-protocol`、`ask`、`summarize` 三个 Skill 的正文按固定顺序拼成；改了 Skill 后运行 `python examples/astrbot/build_persona.py` 重新生成，`test_host_examples.py` 在两边不一致时失败。部署前提（AstrBot 与 `ark serve` 同机、源码部署、不开 Computer Use）和配置步骤见 [examples/astrbot/README.md](examples/astrbot/README.md)。
+示例在 [examples/astrbot/](examples/astrbot/)：`mcp_server.json` 是 MCP 配置（只有 `ark-core` 一个 server，用 `streamable_http` 加 `Authorization: Bearer`；采集工具由 Core 拉起扩展后一并发布），`persona.md` 是人格提示词。AstrBot 默认没有开 Computer Use，模型读不到 `SKILL.md`，所以人格提示词由 `ark-protocol`、`ask`、`summarize` 三个 Skill 的正文按固定顺序拼成；改了 Skill 后运行 `python examples/astrbot/build_persona.py` 重新生成，`test_host_examples.py` 在两边不一致时失败。部署前提（AstrBot 与 `ark serve` 同机、源码部署、不开 Computer Use）和配置步骤见 [examples/astrbot/README.md](examples/astrbot/README.md)。
 
 ## Codex 与 dsh 的手动验收
 

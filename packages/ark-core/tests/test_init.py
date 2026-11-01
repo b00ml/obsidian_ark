@@ -34,6 +34,7 @@ def test_init_prepares_a_plain_directory(tmp_path):
     config = tomllib.loads((tmp_path / "ark.toml").read_text(encoding="utf-8"))
     assert config["vault"] == "."
     assert config["readonly"] == ["raw/"]
+    assert config["core"]["extensions"] == ["ark-bili", "ark-article"]
 
 
 def test_init_keeps_existing_token_and_config(tmp_path):

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 TOKEN_KEY = "ARK_TOKEN"
-MINIMAL_CONFIG = 'vault = "."\nreadonly = ["raw/"]\n'
+MINIMAL_CONFIG = 'vault = "."\nreadonly = ["raw/"]\n\n[core]\nextensions = ["ark-bili", "ark-article"]\n'
 
 
 def init_vault(vault: Path) -> None:

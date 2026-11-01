@@ -38,7 +38,7 @@ _Avoid_: 把 recall 与会话开始时由 `resume` 带回的已确认记忆混�
 _Avoid_: 把抽取出的条目称为已确认
 
 **采集扩展**：
-只负责取回外部内容的独立扩展，如 `ark-bili`（B 站视频元数据、字幕、本地转写）和 `ark-article`（网页文章）。它们只返回内容，不写知识库，也不依赖 ark-core；写笔记由 summarize Skill 经 Core 的工具完成。
+只负责取回外部内容的独立扩展，如 `ark-bili`（B 站视频元数据、字幕、本地转写）和 `ark-article`（网页文章）。它们只返回内容，不写知识库，也不依赖 ark-core；写笔记由 summarize Skill 经 Core 的工具完成。`ark serve` 按 `ark.toml` 的 `[core] extensions` 把它们作为子进程拉起，并经 ark-core 这一个 MCP 入口发布它们的工具，宿主不单独配置。
 
 **待合并更新**：
 基于过期思考断点提交、已保留但尚未合入当前断点的内容。

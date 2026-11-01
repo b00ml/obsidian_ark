@@ -28,6 +28,9 @@ ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-te
 - `FakeUpstream`：测试进程里的假 HTTP 服务，监听 127.0.0.1 的随机端口。`.url` 是根地址；`.route(path, Response.json(...) | Response.html(...) | Response.redirect(...) | 函数)` 登记响应，函数收到 `Request`（`.path`、`.query`、小写键的 `.headers`）；`.requests` 按顺序记录收到的请求，可断言扩展发了什么、没发什么。
 - `StdioExtension(command, env, log)`：每次 `.call(tool, **args)` 拉起一个新的扩展子进程，经 MCP stdio 客户端调用并返回 `CallToolResult`；`.text(...)` 要求不是错误并返回文本；`.tools()` 列出工具；`.session()` 是上下文管理器，在块内保持同一个扩展进程，用于测只存在进程内存里的状态（如转写任务）；`.log_text` 是扩展 stderr 日志，用来断言日志里没有凭据。
 
+`ark-core` 里的 `tests/test_extensions.py` 测 Core 对扩展的转发：用 `start_ark(core_toml='extensions = ["ark-article"]
+', env=...)` 起真的 `ark serve`，让它拉起扩展，断言工具出现在 Core 的工具列表里、能被调用、扩展读不到 Core 的密钥、起不来的扩展被跳过。上游同样用 `FakeUpstream`，通过 `.env` 里的 `ARK_ARTICLE_UPSTREAM` 传给扩展。
+
 每个扩展包在自己的 `tests/` 下写两样东西：一个 `fake_<服务>.py`（用 `FakeUpstream.route` 装上该服务的固定响应，一个场景一个标识）和一个 `conftest.py`（`upstream` 夹具启动假服务，`start_<扩展>` 夹具用 `sys.executable -m <模块>` 加指向 `upstream.url` 的环境变量拉起扩展）。ark-bili 的见 `packages/ark-bili/tests/`，ark-article（票 09）照此复用。
 
 - 环境变量只传测试需要的，扩展不会读到开发机上的真实凭据。

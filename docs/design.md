@@ -56,10 +56,10 @@ ark serve      一个 Python 常驻进程，内含：
       │          只经 MCP 客户端接口调用 Core，不直接调内部函数
   ark-core       vault / context / memory / history + MCP 工具（M0 起）
 
-扩展 MCP       各自独立进程，不写 vault（采集类 M1，邮件 M3）
+扩展 MCP       各自独立的子进程，不写 vault（采集类 M1，邮件 M3），由 ark serve 按 ark.toml 拉起
                采集类（ark-bili、ark-article）只返回素材
                外部写动作类（如邮件）只作用于 vault 以外的系统
-外部宿主直接连接同一个 ark serve；需要采集或外部动作时另连扩展 MCP，并加载 skills/
+外部宿主只连接 ark serve 这一个入口，扩展的工具由 Core 转发发布；宿主再加载 skills/
 ```
 
 ark-core、ark-agent 仍是两个独立的包，边界照旧（§3.2）；部署上合成一个进程，只有一个端口、一个 token、一个开机自启项。
@@ -103,7 +103,7 @@ Python 部分用一个 uv workspace 管理，不改 `sys.path`。插件用 npm �
 | 进程 | 传输 | 默认监听 |
 |---|---|---|
 | ark serve | `/mcp`：MCP Streamable HTTP，Core 工具和 Ark 插件工具都在这里；`/v1/chat/completions`：OpenAI 兼容 SSE（M2）；`/v1/plugins/<name>/...`：插件界面接口（M2） | `127.0.0.1:8650` |
-| 扩展 | MCP stdio 或 HTTP | 由宿主拉起 |
+| 扩展 | MCP stdio，只被 Core 连接 | 由 `ark serve` 按 `[core] extensions` 作为子进程拉起，宿主不直接连 |
 
 M0、M1 的 `ark serve` 只有 `/mcp`；M2 起 agent 和插件宿主加进同一个进程。`ark.toml` 里不启用 agent 时，进程只提供 Core 工具。
 
@@ -339,7 +339,7 @@ daily_tokens = 2000000
 daily_tokens = 300000
 
 [actions]
-auto_approve = ["mcp__ark-bili__*", "mcp__ark-article__*"]
+auto_approve = ["mcp__ark-core__bili_*", "mcp__ark-core__article_*"]   # 采集工具经 Core 发布
 
 [plugins]
 enabled = ["tasks"]           # 不写或为空时不加载任何插件，Ark 照常可用
@@ -352,8 +352,7 @@ data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一�
 {
   "mcpServers": {
     "ark-core": { "type": "http", "url": "http://127.0.0.1:8650/mcp",
-                  "headers": { "Authorization": "Bearer ${ARK_TOKEN}" } },
-    "ark-bili": { "command": "uv", "args": ["run", "ark-bili"] }
+                  "headers": { "Authorization": "Bearer ${ARK_TOKEN}" } }
   }
 }
 ```
@@ -380,7 +379,7 @@ data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一�
   - 不按注解判断：MCP 的 `readOnlyHint`、`destructiveHint`、`openWorldHint` 只是 server 自报的提示，规范要求不能据此做安全决定（依据见 §10.2）。默认确认，由用户自己放行。
   - 流程：loop 暂停，SSE 流里发出 `ark.pending_action` 事件（动作 id、工具名、参数），本轮结束。聊天面板显示确认卡片；用户批准或拒绝后，插件调用 `POST /v1/actions/<id>`，loop 接着执行。拒绝也作为工具结果回填给模型。
   - 定时任务：用户启用一个插件的定时任务时一次性授权它会做的外部动作，运行时不再逐次确认。
-  - 外部宿主：Claude Code 等宿主直接调用扩展时，由宿主自己的工具审批负责，Ark 不替它把关。
+  - 外部宿主：Claude Code 等宿主调用经 Core 转发的扩展工具时，由宿主自己的工具审批负责，Ark 不替它把关。
 - **常驻与调度**：ark-agent 和 ark-core 同在常驻的 `ark serve` 进程里（§3.3），内置一个 cron 调度器。定时任务都由 Ark 插件通过 `ctx.schedule` 注册；确定性批处理是插件里的普通 Python 函数，不经过 loop。例如订阅视频入库（采集插件）：拿字幕 → 一次 LLM 调用生成摘要 → `write`；每日摘要（产出工坊插件）：汇总当天新入库的笔记 → 发到用户自己的邮箱。`ark serve` 没开期间错过的任务，启动后按任务自己的 `catch_up` 设置处理：开启时补跑一次（错过多次也只补一次），关闭时跳过；提醒类任务默认开启。
 - **一次运行一个快照**：agent 的一轮对话、定时任务的一次运行，期间的所有 vault 写入合成一个快照（§4.4）。
 - **插件宿主**：启动时按 `ark.toml` 的 `[plugins]` 加载启用的插件，约定见 §10.3。
@@ -432,9 +431,9 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 | 邮件 | 收信作为采集来源，发信作为外部写动作（发信需确认，§6） | 优先选用现成的 IMAP/SMTP MCP server，接入前看来源和权限；没有合适的再自写 `ark-mail` |
 | QQ | AstrBot 作为宿主，通过 HTTP 连接 ark-core；聊天消息的收发由 AstrBot 负责 | 不写网关。定时任务要主动推送到 QQ 时，接入阶段核对 AstrBot 的主动发送接口 |
 
-长耗时转写沿用 v1 的 `start` / `status` 两步式工具（`bili_transcribe_start` / `bili_transcribe_status`），不额外引入任务系统。两个扩展都是独立的 stdio MCP server，不 import ark-core；命令行都接受 `--env-file <路径>`，从知识库的 `.env` 读取凭据（`ark-bili` 用 `BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`，没有时以游客身份访问），外部宿主以 `uv run --directory <本仓库> --package <包名> <包名> --env-file <知识库>/.env` 拉起。
+长耗时转写沿用 v1 的 `start` / `status` 两步式工具（`bili_transcribe_start` / `bili_transcribe_status`），不额外引入任务系统。两个扩展都是独立的 stdio MCP server，不 import ark-core；命令行都接受 `--env-file <路径>`，从知识库的 `.env` 读取凭据（`ark-bili` 用 `BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`，没有时以游客身份访问）。`ark serve` 启动时对 `[core] extensions` 里的每个名字用 `python -m <模块> --env-file <知识库>/.env` 起一个子进程，列出它的工具并与 Core 自己的工具一起在 `/mcp` 上发布，调用原样转发。Core 只把 `ARK_BILI_`、`ARK_ARTICLE_` 开头的环境变量交给对应子进程，模型密钥和 `ARK_TOKEN` 不外传。扩展起不来或工具名与 Core 的冲突时记警告并跳过，Core 照常服务。转写任务保存在扩展进程内存里，`ark serve` 重启后丢失。
 
-启用哪些扩展，就是在 `mcp.json` 里加哪些 server（§6）。
+启用哪些扩展，就是改 `ark.toml` 里 `[core] extensions` 的名单（`ark init` 默认写入 `["ark-bili", "ark-article"]`）；宿主侧的 MCP 配置不随之变化。
 
 ## 10. 扩展格式与兼容
 
@@ -468,7 +467,7 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 | Claude Code | 插件可用 `.claude-plugin/plugin.json`、`skills/` 与 `.mcp.json`；插件路径变量按该宿主的文档配置 | 已支持（MCP 接入）。2026-11-01，Claude 桌面端 Code 标签，Claude Code 2.1.304、Opus 5.5，经 `mcp-remote` 0.15.2 桥接 stdio、用户级 `ask` Skill，四步通过；`--plugin-dir` 插件路径未跑完四步 |
 | Codex | 常规 MCP 接入使用 `config.toml` 中的 `[mcp_servers.<name>]`，HTTP server 用 `url`，token 用 `bearer_token_env_var` 引用环境变量；插件打包与路径变量独立核对，不直接照搬 Claude 配置 | 已跳过，未验收 |
 | dsh（DeepSeek Harness） | MCP client 使用 Cordis YAML 配置，每个 server 一个条目；支持 stdio 与 Streamable HTTP，需独立接入示例与验收 | 已支持（MCP 接入）。2026-11-01，桌面应用 44.7.0 内置 dsh（dsh 0.1.0-rc.7）、模型 `mx/deepseek-flash`，通过 `desktop` profile 的补丁层，四步通过；npm 版 CLI 因凭据格式不兼容未能用 `--profile web` 启动 |
-| AstrBot | 已按 M1 实现接入（示例见 `examples/astrbot/`）：ark-core 用 `streamable_http`，`url` 指向 Core 的 `/mcp`，`headers` 带 `Authorization: Bearer <ARK_TOKEN>`（直接填在 AstrBot 配置里，不展开环境变量）；`ark-bili`、`ark-article` 用 stdio，`command` 为 `uv`，`args` 为 `run --directory <本仓库> --package <包名> <包名> --env-file <知识库>/.env`（`uv` 在 AstrBot 的 stdio 命令白名单内）。Skill 不走 AstrBot 的原生 Skill 加载：原生加载依赖 Computer Use（默认关闭），所以人格提示词 `examples/astrbot/persona.md` 由 `skills/ark-protocol`、`ask`、`summarize` 三份 `SKILL.md` 的正文（去掉 frontmatter）依次拼接而成，用 `examples/astrbot/build_persona.py` 生成，Skill 仍是唯一的内容来源，测试检查两者一致 | 待验收。示例对照 AstrBot v4.29.4 源码核对过，没有在真实 AstrBot 上跑过；实机验收和版本记录仍待进行（清单见 `docs/acceptance-astrbot.md`），通过前不标"已支持" |
+| AstrBot | 已按 M1 实现接入（示例见 `examples/astrbot/`）：ark-core 用 `streamable_http`，`url` 指向 Core 的 `/mcp`，`headers` 带 `Authorization: Bearer <ARK_TOKEN>`（直接填在 AstrBot 配置里，不展开环境变量），AstrBot 只配这一个 server；`ark-bili`、`ark-article` 的工具由 Core 拉起扩展后一并发布，不需要 AstrBot 启动 stdio 进程。Skill 不走 AstrBot 的原生 Skill 加载：原生加载依赖 Computer Use（默认关闭），所以人格提示词 `examples/astrbot/persona.md` 由 `skills/ark-protocol`、`ask`、`summarize` 三份 `SKILL.md` 的正文（去掉 frontmatter）依次拼接而成，用 `examples/astrbot/build_persona.py` 生成，Skill 仍是唯一的内容来源，测试检查两者一致 | 待验收。示例对照 AstrBot v4.29.4 源码核对过，没有在真实 AstrBot 上跑过；实机验收和版本记录仍待进行（清单见 `docs/acceptance-astrbot.md`），通过前不标"已支持" |
 | 其他宿主 | 暂列接入方向；实施到对应阶段时核对官方文档及实际运行，不提前宣称支持 | 未验收 |
 
 `.claude-plugin/plugin.json` 只写必填项：
@@ -483,18 +482,12 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 {
   "mcpServers": {
     "ark-core": { "type": "http", "url": "http://127.0.0.1:8650/mcp",
-                  "headers": { "Authorization": "Bearer ${ARK_TOKEN}" } },
-    "ark-bili": { "type": "stdio", "command": "uv",
-                  "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "--package", "ark-bili",
-                           "ark-bili", "--env-file", "${ARK_VAULT}/.env"] },
-    "ark-article": { "type": "stdio", "command": "uv",
-                     "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "--package", "ark-article",
-                              "ark-article", "--env-file", "${ARK_VAULT}/.env"] }
+                  "headers": { "Authorization": "Bearer ${ARK_TOKEN}" } }
   }
 }
 ```
 
-上表的验收状态针对 M0 的四项能力（提问、引用、写笔记、撤销）。M1 新增的接续思考、长期记忆和采集扩展（上例中的 `ark-bili`、`ark-article`）在各宿主上还没有实机验收，清单见 `docs/acceptance-claude-code-m1.md`、`docs/acceptance-dsh.md` 和 `docs/acceptance-astrbot.md`；验收通过前不在此标为已支持。
+上表的验收状态针对 M0 的四项能力（提问、引用、写笔记、撤销）。M1 新增的接续思考、长期记忆和采集工具（由 Core 转发 `ark-bili`、`ark-article`）在各宿主上还没有实机验收，清单见 `docs/acceptance-claude-code-m1.md`、`docs/acceptance-dsh.md` 和 `docs/acceptance-astrbot.md`；验收通过前不在此标为已支持。
 
 ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用各自的配置方式连接服务。配置示例在对应版本完成真实验收后才标记为支持。
 

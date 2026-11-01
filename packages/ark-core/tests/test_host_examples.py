@@ -54,7 +54,7 @@ def _dsh_entries() -> list[dict]:
 
 def test_dsh_example_connects_core_over_streamable_http_with_bearer_token_from_env():
     entries = {entry["config"]["serverName"]: entry["config"] for entry in _dsh_entries()}
-    assert list(entries) == ["ark-core", "ark-bili", "ark-article"]
+    assert list(entries) == ["ark-core"], "extensions are published by Core, hosts configure only ark-core"
     for name in entries:
         assert re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name)
     config = entries["ark-core"]
@@ -65,33 +65,9 @@ def test_dsh_example_connects_core_over_streamable_http_with_bearer_token_from_e
     assert "process.env.ARK_TOKEN" in authorization
 
 
-def test_dsh_example_runs_the_two_extensions_over_stdio_with_an_env_file():
-    entries = {entry["config"]["serverName"]: entry["config"] for entry in _dsh_entries()}
-    for name in ("ark-bili", "ark-article"):
-        config = entries[name]
-        assert config["transport"] == "stdio"
-        assert _extension_command(config["command"], config["args"], name)
-        assert not set(config) & {"env", "headers"}, "credentials come from the vault .env, not from this file"
-
-
-def _extension_command(command: str, args: list[str], name: str) -> bool:
-    """`uv run --directory <repo> --package <name> <name> --env-file <vault>/.env`, as the spec shows."""
-    assert command == "uv"
-    assert args[:2] == ["run", "--directory"]
-    assert args[args.index("--package") + 1] == name
-    assert args[args.index("--package") + 2] == name
-    assert args[-2] == "--env-file" and args[-1].endswith(".env")
-    return True
-
-
-def test_claude_code_plugin_runs_the_two_extensions_over_stdio_with_an_env_file():
+def test_claude_code_plugin_configures_only_ark_core():
     servers = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
-    assert list(servers) == ["ark-core", "ark-bili", "ark-article"]
-    for name in ("ark-bili", "ark-article"):
-        server = servers[name]
-        assert server.get("type", "stdio") == "stdio"
-        assert _extension_command(server["command"], server["args"], name)
-        assert not set(server) & {"env", "headers", "url"}, "credentials come from the vault .env, not from this file"
+    assert list(servers) == ["ark-core"], "ark-bili and ark-article tools come through Core"
 
 
 def test_host_examples_carry_no_plaintext_token_or_bilibili_credentials():
@@ -119,10 +95,6 @@ def test_readme_manual_acceptance_lists_steps_and_release_prerequisite():
 
 
 ASTRBOT = ROOT / "examples" / "astrbot"
-# AstrBot v4.29.4 stdio allowlist (spec, Further Notes); `ASTRBOT_MCP_STDIO_ALLOWED_COMMANDS` overrides it.
-ASTRBOT_STDIO_COMMANDS = {
-    "python", "python3", "py", "node", "npx", "npm", "pnpm", "yarn", "bun", "bunx", "deno", "uv", "uvx",
-}
 SKILL_ORDER = ("ark-protocol", "ask", "summarize")
 
 
@@ -157,21 +129,11 @@ def test_astrbot_persona_generator_reproduces_the_committed_persona():
 
 def test_astrbot_example_connects_core_over_streamable_http_with_a_bearer_placeholder():
     servers = _astrbot_servers()
-    assert list(servers) == ["ark-core", "ark-bili", "ark-article"]
+    assert list(servers) == ["ark-core"]
     core = servers["ark-core"]
     assert core["transport"] == "streamable_http"
     assert core["url"] == CORE_URL
     assert re.fullmatch(r"Bearer <[A-Z_]+>", core["headers"]["Authorization"])
-
-
-def test_astrbot_example_runs_the_extensions_over_stdio_inside_the_default_allowlist():
-    servers = _astrbot_servers()
-    for name in ("ark-bili", "ark-article"):
-        config = servers[name]
-        assert config["command"] in ASTRBOT_STDIO_COMMANDS
-        assert "-c" not in config["args"], "AstrBot rejects `python -c`"
-        assert _extension_command(config["command"], config["args"], name)
-        assert not set(config) & {"env", "headers", "url"}, "credentials come from the vault .env, not from this file"
 
 
 def test_astrbot_example_documents_deployment_premises():
