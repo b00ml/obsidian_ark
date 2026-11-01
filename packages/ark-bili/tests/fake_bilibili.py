@@ -84,21 +84,14 @@ def install(upstream: FakeUpstream) -> None:
         )
 
     def nav(request: Request) -> Response:
-        login = _login(request)
-        if login == "expired":
-            return Response.json({"code": -101, "message": "账号未登录", "data": {"isLogin": False}})
-        return Response.json(
-            {
-                "code": 0,
-                "data": {
-                    "isLogin": login == "valid",
-                    "wbi_img": {
-                        "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
-                        "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
-                    },
-                },
-            }
-        )
+        # Like the real site: wbi_img is always present, a non-logged-in caller gets code -101.
+        wbi_img = {
+            "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+            "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+        }
+        if _login(request) != "valid":
+            return Response.json({"code": -101, "message": "账号未登录", "data": {"isLogin": False, "wbi_img": wbi_img}})
+        return Response.json({"code": 0, "data": {"isLogin": True, "wbi_img": wbi_img}})
 
     def player(request: Request) -> Response:
         if "w_rid" not in request.query or "wts" not in request.query:

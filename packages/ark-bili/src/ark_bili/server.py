@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ark_bili import api
+from ark_bili import api, transcript
 from ark_bili.config import Settings
 from ark_bili.urls import NotBilibiliError, parse_video_ref
 
@@ -46,5 +46,34 @@ def create_server(settings: Settings) -> MCPServer:
         except api.UpstreamError as e:
             raise ToolError(str(e)) from e
         return json.dumps(_meta(data), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    async def bili_transcript(url: str, page: int = 1) -> str:
+        """Subtitle text of a Bilibili video (CC first, then AI), as `[M:SS] text` lines.
+
+        `page` selects a part of a multi-part video. When no usable subtitle exists the
+        result carries the reason and does not start any transcription."""
+        try:
+            ref = parse_video_ref(url)
+        except NotBilibiliError as e:
+            raise ToolError(str(e)) from e
+        try:
+            async with api.make_client(settings) as client:
+                bvid = ref.bvid or await api.resolve_short_link(client, settings, ref.short_url)
+                video = await api.view(client, settings, bvid)
+                if not 1 <= page <= len(video["pages"]):
+                    raise ToolError(f"page {page} does not exist: the video has {len(video['pages'])} page(s)")
+                found = await transcript.fetch(client, settings, video, page)
+        except api.UpstreamError as e:
+            raise ToolError(str(e)) from e
+        out = {"bvid": bvid, "page": page, "source": found.source}
+        if found.transcript is not None:
+            out["transcript"] = found.transcript
+        else:
+            out["failure"] = found.failure
+            out["hint"] = transcript.HINT
+        if found.notes:
+            out["notes"] = found.notes
+        return json.dumps(out, ensure_ascii=False, indent=2)
 
     return mcp
