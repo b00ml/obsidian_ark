@@ -1,6 +1,5 @@
 """Test agent loop with tool calls."""
 
-import json
 from pathlib import Path
 
 import pytest

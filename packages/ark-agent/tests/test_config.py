@@ -1,7 +1,5 @@
 """Config changes: [model] chat and chat_api_base, [budget.agent] session_tokens and daily_tokens."""
 
-import tomllib
-from pathlib import Path
 
 import pytest
 

@@ -1,7 +1,5 @@
 """Tests for the agent loop."""
 
-import json
-from pathlib import Path
 
 import pytest
 

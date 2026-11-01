@@ -121,8 +121,7 @@ def test_chat_completions_streams_events(v1_client, fake_model):
                     break
                 events.append({"type": "data", "data": json.loads(data)})
             elif line.startswith("event: "):
-                event_type = line[7:]
-                # Next line should be data:
+                # Event type line; next line should be data:
                 continue
 
         # Should have ark.tool_call, ark.tool_result, chat.completion.chunk, ark.snapshot events

@@ -3,7 +3,6 @@
 import asyncio
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 from ark_agent.agent import Agent
 from ark_core.config import Config
