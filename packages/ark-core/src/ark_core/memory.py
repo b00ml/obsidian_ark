@@ -57,6 +57,34 @@ def _entry_rel(memory_id: str) -> str:
     return f"ark/memory/{memory_id}.md"
 
 
+def new_id(vault: Path) -> str:
+    """A fresh memory id; Core generates them, callers never choose one."""
+    while True:
+        memory_id = f"m-{datetime.now():%Y%m%d}-{''.join(secrets.choice(ID_SUFFIX) for _ in range(4))}"
+        if not (vault / _entry_rel(memory_id)).exists():
+            return memory_id
+
+
+def save_entry(vault: Path, memory_id: str, fields: dict[str, str], text: str) -> None:
+    path = vault / _entry_rel(memory_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_render(fields, text), encoding="utf-8", newline="\n")
+
+
+def entry_texts(vault: Path) -> list[str]:
+    """The text of every readable current entry, newest update first."""
+    found = []
+    for path in (vault / "ark" / "memory").glob("*.md") if (vault / "ark" / "memory").is_dir() else []:
+        if not ID_RE.fullmatch(path.stem):
+            continue
+        try:
+            fields, text = _parse(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        found.append((fields["updated"], text))
+    return [text for _, text in sorted(found, reverse=True)]
+
+
 def _render(fields: dict[str, str], text: str) -> str:
     lines = [f"{key}: {_yaml_value(fields[key])}\n" for key in FIELD_ORDER if key in fields]
     return "---\n" + "".join(lines) + "---\n" + text.strip() + "\n"
@@ -201,11 +229,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             raise ToolError("kind is empty")
         if supersedes is not None and not (vault / _entry_rel(_check_id(supersedes))).is_file():
             raise ToolError(f"supersedes names a memory that does not exist: {supersedes}")
-        directory = vault / "ark" / "memory"
-        while True:
-            memory_id = f"m-{datetime.now():%Y%m%d}-{''.join(secrets.choice(ID_SUFFIX) for _ in range(4))}"
-            if not (directory / f"{memory_id}.md").exists():
-                break
+        memory_id = new_id(vault)
         now = _now()
         fields = {"id": memory_id, "kind": kind.strip(), "status": "inferred"}
         for key, value in (("quote", quote), ("source", source)):

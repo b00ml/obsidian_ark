@@ -25,7 +25,7 @@ uv run pytest
 
 **状态：已支持（MCP 接入）。** 2026-11-01 在 Claude 桌面端的 Code 标签完成手动验收（Claude Code 2.1.304，模型 Opus 5.5），四步（提问并核对引用、资料不足时回答"没找到"、按要求写一篇笔记、撤销这次写入）全部通过。桌面端的 MCP 只支持 stdio，验收时用 `mcp-remote` 0.15.2 把 Core 的 HTTP 地址桥接成 stdio，`ask` Skill 以用户级 Skill 装在 `~/.claude/skills/ask`。下面的 `--plugin-dir` 插件路径只验证了清单（`claude plugin validate .`）和连接，没有跑完四步，不属于本次"已支持"的范围。
 
-本仓库根目录本身就是一个 Claude Code 插件：`.claude-plugin/plugin.json` 是清单，`.mcp.json` 连接本机 Core，`skills/ask/SKILL.md` 是所有宿主共用的 `ask` Skill。
+本仓库根目录本身就是一个 Claude Code 插件：`.claude-plugin/plugin.json` 是清单，`.mcp.json` 连接本机 Core，`skills/ask/SKILL.md` 和 `skills/ark-protocol/SKILL.md` 是所有宿主共用的 Skill（`ark-protocol` 规定何时恢复线程、保存断点、写入和确认记忆；它的 Claude Code 实机验收清单见 [docs/acceptance-claude-code-m1.md](docs/acceptance-claude-code-m1.md)，**尚未验收**）。
 
 依赖就绪后（已 `uv sync --all-packages`，已装 Claude Code，已有一个知识库目录），五步：
 

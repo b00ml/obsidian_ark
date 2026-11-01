@@ -3,7 +3,10 @@ name = "ark-core"
 version = "0.0.0"
 description = "Ark Core: MCP server over a personal vault"
 requires-python = ">=3.12"
-dependencies = ["mcp>=2,<3"]
+dependencies = [
+    "litellm>=1.106.6",
+    "mcp>=2,<3",
+]
 
 [project.scripts]
 ark = "ark_core.cli:main"

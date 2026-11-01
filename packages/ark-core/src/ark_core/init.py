@@ -29,6 +29,20 @@ def read_token(env_file: Path) -> str | None:
     return None
 
 
+def load_env(env_file: Path) -> None:
+    """Put the `KEY=value` lines of `env_file` into the process environment; variables already set win."""
+    if not env_file.exists():
+        return
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if sep and key:
+            os.environ.setdefault(key, value.strip("\"'"))
+
+
 def _ensure_token(env_file: Path) -> None:
     if read_token(env_file) is not None:
         return
