@@ -242,3 +242,39 @@ def test_undo_blocked_during_operation(vault: Path):
     asyncio.run(run())
 
 
+def test_checkpoint_with_operation_id(start_ark):
+    """Checkpoint writes with operation ID should be deferred and included in turn commit."""
+
+    async def run():
+        ark = start_ark()
+        async with connect_inprocess(ark.vault) as session:
+            # Checkpoint with operation ID (should defer commit)
+            result1 = await session.call_tool(
+                "checkpoint",
+                {"thread": "test-thread", "state_patch": {"当前假设": "initial assumption"}},
+                meta={"ark/operation": "op-checkpoint"}
+            )
+            assert not result1.is_error
+
+            # Should not have committed yet (write deferred)
+            result2 = await session.call_tool("history", {})
+            commits_text = result2.content[0].text.strip()
+            commits = commits_text.split("\n") if commits_text else []
+            initial_count = len(commits)
+
+            # Finish operation (should create turn commit including checkpoint)
+            finish_result = session.finish_operation("op-checkpoint", "Test turn with checkpoint")
+            assert finish_result["commit"] is not None
+            assert finish_result["files"] == 1  # The checkpoint file
+
+            # Now history should show turn commit
+            result3 = await session.call_tool("history", {})
+            commits_after_text = result3.content[0].text.strip()
+            commits_after = commits_after_text.split("\n") if commits_after_text else []
+            assert len(commits_after) == initial_count + 1, f"Expected {initial_count + 1} commits, got {len(commits_after)}"
+            assert "ark(ark-agent)" in commits_after[-1]
+            assert "checkpoint" in commits_after[-1]
+
+    asyncio.run(run())
+
+
