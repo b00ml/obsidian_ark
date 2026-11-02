@@ -11,6 +11,9 @@ from ark_agent.skills import discover_skills, load_skill
 from ark_core.config import Config
 from ark_core.inprocess import connect_inprocess
 
+from .run_log import RunLog
+from .usage import UsageTracker
+
 
 class Agent:
     """Executes agent turns with LLM streaming and MCP tool calls."""
@@ -22,7 +25,11 @@ class Agent:
         vault: Path,
         max_steps: int = 20,
         install_dir: Path | None = None,
+        usage_tracker: UsageTracker | None = None,
+        run_log: RunLog | None = None,
     ):
+        self.usage_tracker = usage_tracker or UsageTracker(vault)
+        self.run_log = run_log or RunLog(vault)
         self.config = config
         self.session_id = session_id
         self.vault = vault
@@ -64,7 +71,33 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
         return conversation
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
-        """Execute one agent turn: stream LLM response with tool calls."""
+        """Execute one agent turn, recording it in the run log."""
+        turn_id = self.run_log.start_turn(self.session_id, messages)
+        totals = {"input": 0, "output": 0, "error": None}
+        try:
+            async for event in self._run_steps(messages, turn_id, totals):
+                if event["type"] == "ark.error":
+                    data = event["data"]
+                    totals["error"] = data.get("message") or data.get("error")
+                yield event
+        finally:
+            self.run_log.end_turn(turn_id, totals["input"], totals["output"], totals["error"])
+
+    def _budget_error(self) -> dict | None:
+        """Return an ark.error event if the next model call is not allowed."""
+        if self.config.agent_session_tokens is None and self.config.agent_daily_tokens is None:
+            return {
+                "type": "ark.error",
+                "data": {"code": "budget", "message": "no [budget.agent] configured: the agent will not call the model"},
+            }
+        allowed, reason = self.usage_tracker.check_budget(
+            self.session_id, self.config.agent_session_tokens, self.config.agent_daily_tokens
+        )
+        if allowed:
+            return None
+        return {"type": "ark.error", "data": {"code": "budget", "message": reason}}
+
+    async def _run_steps(self, messages: list[dict], turn_id: str, totals: dict) -> AsyncIterator[dict]:
         self._step = 0
         conversation = self._prepare_messages(messages)
 
@@ -74,6 +107,11 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
             tools = self._format_tools_for_litellm(tools_result.tools)
 
             while self._step < self.max_steps:
+                budget_error = self._budget_error()
+                if budget_error:
+                    yield budget_error
+                    return
+
                 self._step += 1
 
                 try:
@@ -84,33 +122,36 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                         stream=True,
                         api_base=self.config.chat_api_base,
                         api_key="dummy",
+                        stream_options={"include_usage": True},
                     )
 
                     assistant_message = {"role": "assistant", "content": ""}
                     tool_calls = []
 
+                    step_usage = None
                     async for chunk in response:
+                        if getattr(chunk, "usage", None):
+                            step_usage = chunk.usage
                         if not chunk.choices:
                             continue
 
                         delta = chunk.choices[0].delta
 
-                        yield {
-                            "type": "chat.completion.chunk",
-                            "data": {
-                                "id": chunk.id,
-                                "object": "chat.completion.chunk",
-                                "created": chunk.created,
-                                "model": chunk.model,
-                                "choices": [
-                                    {
-                                        "index": 0,
-                                        "delta": delta.model_dump(exclude_none=True),
-                                        "finish_reason": chunk.choices[0].finish_reason,
-                                    }
-                                ],
-                            },
+                        chunk_data = {
+                            "id": chunk.id,
+                            "object": "chat.completion.chunk",
+                            "created": chunk.created,
+                            "model": chunk.model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": delta.model_dump(exclude_none=True),
+                                    "finish_reason": chunk.choices[0].finish_reason,
+                                }
+                            ],
                         }
+
+                        yield {"type": "chat.completion.chunk", "data": chunk_data}
 
                         if delta.content:
                             assistant_message["content"] += delta.content
@@ -125,6 +166,13 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                                     tool_calls[tc.index]["function"]["name"] = tc.function.name
                                 if tc.function.arguments:
                                     tool_calls[tc.index]["function"]["arguments"] += tc.function.arguments
+
+                    if step_usage:
+                        prompt = step_usage.prompt_tokens or 0
+                        completion = step_usage.completion_tokens or 0
+                        totals["input"] += prompt
+                        totals["output"] += completion
+                        self.usage_tracker.add_tokens(self.session_id, prompt + completion)
 
                     if tool_calls:
                         assistant_message["tool_calls"] = tool_calls
@@ -149,6 +197,7 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
 
                     yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
+                    success = True
                     # Handle local tool: ark_load_skill
                     if tool_name == "ark_load_skill":
                         try:
@@ -157,14 +206,18 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                             result_text = content
                         except Exception as e:
                             result_text = f"Error: {str(e)}"
+                            success = False
                     else:
                         # Strip mcp__ark-core__ prefix before calling MCP
                         mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
                         try:
                             result = await session.call_tool(mcp_tool_name, arguments)
                             result_text = self._format_tool_result(result)
+                            success = not getattr(result, "isError", False)
                         except Exception as e:
                             result_text = f"Error: {str(e)}"
+                            success = False
+                    self.run_log.record_tool_call(turn_id, tool_name, arguments, success)
 
                     yield {"type": "ark.tool_result", "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text}}
 
