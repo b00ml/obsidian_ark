@@ -90,9 +90,23 @@ class ExternalMCPManager:
     async def connect_servers(self):
         """Connect to all external servers defined in mcp.json.
 
-        Ignores ark-core server. Failures don't block other servers.
-        Keeps connections alive until explicitly closed.
+        DEPRECATED: Use connect_servers_in_stack instead for proper lifecycle management.
         """
+        raise NotImplementedError("Use connect_servers_in_stack with AsyncExitStack")
+
+    async def connect_servers_in_stack(self, stack):
+        """Connect to all external servers using the provided AsyncExitStack.
+
+        Args:
+            stack: AsyncExitStack to manage connection lifecycles
+
+        Ignores ark-core server. Failures don't block other servers.
+        """
+        # Clear previous state
+        self.servers = {}
+        self.tools = []
+        self.connection_errors = {}
+
         server_configs = read_mcp_config(self.vault)
 
         for server_name, config in server_configs.items():
@@ -101,19 +115,24 @@ class ExternalMCPManager:
                 continue
 
             try:
-                # Connect to external MCP server via stdio
+                # Connect to external MCP server via stdio with timeout
+                import asyncio
+
                 params = StdioServerParameters(
                     command=config["command"],
                     args=config.get("args", []),
                     env=config.get("env", {})
                 )
 
-                # Create client with stdio_client generator directly
+                # Create client and enter its context via the stack
                 client = Client(stdio_client(params))
-                await client.__aenter__()
 
-                # List tools from the server
-                tools_result = await client.list_tools()
+                # Use timeout to prevent hanging on broken servers
+                async def connect_with_timeout():
+                    await stack.enter_async_context(client)
+                    return await client.list_tools()
+
+                tools_result = await asyncio.wait_for(connect_with_timeout(), timeout=5.0)
 
                 # Store client and tools
                 self.servers[server_name] = {
@@ -125,17 +144,8 @@ class ExternalMCPManager:
                 # Add tools to global list (they'll be prefixed when formatting for LiteLLM)
                 self.tools.extend(tools_result.tools)
 
+            except asyncio.TimeoutError:
+                self.connection_errors[server_name] = f"Connection timeout after 5 seconds"
             except Exception as e:
                 # Record error but continue with other servers
                 self.connection_errors[server_name] = str(e)
-
-    async def close_servers(self):
-        """Close all external MCP server connections."""
-        for server_name, server_data in self.servers.items():
-            try:
-                client = server_data["client"]
-                # Exit client context
-                await client.__aexit__(None, None, None)
-            except Exception:
-                # Ignore cleanup errors
-                pass

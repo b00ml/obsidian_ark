@@ -48,9 +48,8 @@ class Agent:
         # Synchronously read config, actual connection happens in run_turn
         from ark_agent.external_mcp import read_mcp_config
         server_configs = read_mcp_config(vault)
-        # Store external tools list (will be populated after connection)
+        # Store external tools list (will be populated per-turn)
         self.external_tools = []
-        self._external_servers_connected = False
 
 
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
@@ -111,15 +110,20 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
         self._step = 0
         conversation = self._prepare_messages(messages)
 
-        # Connect external MCP servers if not already connected
-        if not self._external_servers_connected:
-            await self.external_mcp.connect_servers()
-            self._external_servers_connected = True
+        # Connect to both inprocess and external MCP servers for this turn
+        from contextlib import AsyncExitStack
 
-        async with connect_inprocess(self.vault) as session:
+        async with AsyncExitStack() as stack:
+            # Connect inprocess ark-core tools
+            session = await stack.enter_async_context(connect_inprocess(self.vault))
             await session.initialize()
-            tools_result = await session.list_tools()
-            tools = self._format_tools_for_litellm(tools_result.tools, self.external_mcp.tools)
+            inprocess_tools = await session.list_tools()
+
+            # Connect external MCP servers
+            await self.external_mcp.connect_servers_in_stack(stack)
+
+            # Format all tools for LiteLLM
+            tools = self._format_tools_for_litellm(inprocess_tools.tools, self.external_mcp.tools)
 
             while self._step < self.max_steps:
                 budget_error = self._budget_error()
