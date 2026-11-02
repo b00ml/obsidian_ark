@@ -124,15 +124,17 @@ class ExternalMCPManager:
                     env=config.get("env", {})
                 )
 
-                # Create client and enter its context via the stack
+                # Create client - this is synchronous and shouldn't block
                 client = Client(stdio_client(params))
 
-                # Use timeout to prevent hanging on broken servers
-                async def connect_with_timeout():
+                # Wrap the entire connection sequence in timeout
+                # The subprocess spawn and initial handshake can hang if command doesn't exist
+                async def connect_and_list():
                     await stack.enter_async_context(client)
                     return await client.list_tools()
 
-                tools_result = await asyncio.wait_for(connect_with_timeout(), timeout=5.0)
+                # Shorter timeout - command not found should fail quickly
+                tools_result = await asyncio.wait_for(connect_and_list(), timeout=3.0)
 
                 # Store client and tools
                 self.servers[server_name] = {
@@ -145,7 +147,10 @@ class ExternalMCPManager:
                 self.tools.extend(tools_result.tools)
 
             except asyncio.TimeoutError:
-                self.connection_errors[server_name] = f"Connection timeout after 5 seconds"
+                self.connection_errors[server_name] = "Connection timeout (command not responding or not found)"
+            except (FileNotFoundError, OSError) as e:
+                # Command doesn't exist or can't be executed
+                self.connection_errors[server_name] = f"Command error: {e}"
             except Exception as e:
                 # Record error but continue with other servers
                 self.connection_errors[server_name] = str(e)
