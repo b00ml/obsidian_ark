@@ -34,21 +34,21 @@ def remember(ark_server, text: str, kind: str, **extra) -> str:
     return found.group()
 
 
-def test_confirm_with_quote_adds_confirmed_via_field(ark_server):
-    """confirm with quote param should add confirmed_via: <host> frontmatter field."""
+def test_confirm_records_host_as_confirmed_via(ark_server):
+    """confirm records the calling host as confirmed_via, with or without a quote."""
     # Create inferred memory
     memory_id = remember(ark_server, "Python 3.12 is required", "requirement")
 
     # Confirm with quote
-    ark_server.call("confirm", id=memory_id, quote="obsidian")
+    ark_server.call("confirm", id=memory_id, host="obsidian")
 
     fm = frontmatter(ark_server.vault, memory_id)
     assert fm["status"] == "confirmed"
     assert fm["confirmed_via"] == "obsidian"
 
 
-def test_confirm_without_quote_has_no_confirmed_via(ark_server):
-    """confirm without quote param should not add confirmed_via field."""
+def test_confirm_without_host_has_no_confirmed_via(ark_server):
+    """confirm without a host leaves confirmed_via unset."""
     memory_id = remember(ark_server, "Redis is needed", "requirement")
 
     ark_server.call("confirm", id=memory_id)
@@ -62,7 +62,7 @@ def test_edit_downgrade_removes_confirmed_via(ark_server):
     """edit with downgrade (confirmed -> inferred) should remove confirmed_via field."""
     # Create and confirm with quote
     memory_id = remember(ark_server, "Use PostgreSQL", "requirement")
-    ark_server.call("confirm", id=memory_id, quote="slack")
+    ark_server.call("confirm", id=memory_id, host="slack")
 
     fm = frontmatter(ark_server.vault, memory_id)
     assert fm["status"] == "confirmed"
@@ -80,10 +80,10 @@ def test_search_memory_via_param_filters_by_confirmed_via(ark_server):
     """search_memory via param should filter by confirmed_via field."""
     # Create entries with different confirmed_via values
     id1 = remember(ark_server, "Entry from Obsidian", "requirement")
-    ark_server.call("confirm", id=id1, quote="obsidian")
+    ark_server.call("confirm", id=id1, host="obsidian")
 
     id2 = remember(ark_server, "Entry from Slack", "requirement")
-    ark_server.call("confirm", id=id2, quote="slack")
+    ark_server.call("confirm", id=id2, host="slack")
 
     id3 = remember(ark_server, "Entry with no via", "requirement")
     ark_server.call("confirm", id=id3)
@@ -135,7 +135,7 @@ def test_memory_hit_includes_confirmed_via_field(ark_server):
     """MemoryHit should include confirmed_via field (None when not set)."""
     # Entry with confirmed_via
     id1 = remember(ark_server, "With via", "fact")
-    ark_server.call("confirm", id=id1, quote="obsidian")
+    ark_server.call("confirm", id=id1, host="obsidian")
 
     # Entry without confirmed_via
     id2 = remember(ark_server, "Without via", "fact")
@@ -151,3 +151,14 @@ def test_memory_hit_includes_confirmed_via_field(ark_server):
 
     assert hit1["confirmed_via"] == "obsidian"
     assert hit2["confirmed_via"] is None
+
+
+def test_confirm_with_quote_keeps_quote_apart_from_confirmed_via(ark_server):
+    """The quote is the user's words; the channel is the host."""
+    memory_id = remember(ark_server, "Tea over coffee", "preference")
+
+    ark_server.call("confirm", id=memory_id, quote="I prefer tea", host="obsidian")
+
+    fm = frontmatter(ark_server.vault, memory_id)
+    assert fm["quote"] == "I prefer tea"
+    assert fm["confirmed_via"] == "obsidian"

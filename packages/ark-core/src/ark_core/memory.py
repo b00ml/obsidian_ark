@@ -298,9 +298,10 @@ def register(mcp: MCPServer, config: Config) -> None:
             if replaced:
                 rels.append(_entry_rel(old))
             updated = fields | {"status": "confirmed", "updated": _now()}
+            if host != "unknown":  # a caller that names no host leaves the channel unrecorded
+                updated["confirmed_via"] = host
             if quote:
                 updated["quote"] = quote
-                updated["confirmed_via"] = quote
 
             def apply() -> None:
                 save_entry(vault, id, updated, text)
