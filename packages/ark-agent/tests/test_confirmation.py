@@ -1,7 +1,9 @@
 """Write confirmation over a real `ark serve` /v1 (FakeModel scripts tool_calls, fake external MCP server)."""
 
 import json
+import subprocess
 import sys
+import time
 
 import httpx2
 
@@ -71,40 +73,35 @@ def events(response):
             event = None
 
 
-def decide(server, action_id, decision):
+def post_decision(server, action_id, decision):
     return httpx2.post(
         f"{server.base}/v1/actions/{action_id}", json={"decision": decision}, headers=server.headers, timeout=30
     )
 
 
-def test_external_write_pauses_then_approve_runs_tool(start_serve, fake_model, tmp_path):
-    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md", content="hi"), {"content": "done"}]
-    server, call_log = setup(start_serve, fake_model, tmp_path)
-
-    client, ctx = chat(server)
-    seen = []
-    with client, ctx as response:
-        for event, data in events(response):
-            seen.append(event)
-            if event == "ark.pending_action":
-                assert data["tool_name"] == "mcp__ext__write_file"
-                assert data["arguments"] == {"path": "a.md", "content": "hi"}
-                assert calls(call_log) == []  # paused: the tool has not run
-                assert decide(server, data["action_id"], "approve").status_code == 200
-    assert "ark.pending_action" in seen
-    assert [c["tool"] for c in calls(call_log)] == ["write_file"]
+def resume(server, action_id, decision):
+    """POST a decision and read the SSE stream that continues the turn."""
+    with httpx2.Client(headers=server.headers, timeout=60) as client:
+        with client.stream(
+            "POST", f"{server.base}/v1/actions/{action_id}", json={"decision": decision}
+        ) as response:
+            assert response.status_code == 200, response.read()
+            return list(events(response))
 
 
-def run_turn(server, on_pending=None, text="go"):
-    """Stream one turn to the end; `on_pending(data)` runs when ark.pending_action arrives."""
+def run_turn(server, decision=None, text="go"):
+    """Stream one turn. Each time it ends at ark.pending_action, answer with `decision` (if given) and
+    keep reading the continuation stream. Returns every (event, data) seen, in order."""
     client, ctx = chat(server, text)
-    seen = []
     with client, ctx as response:
-        for event, data in events(response):
-            seen.append((event, data))
-            if event == "ark.pending_action" and on_pending:
-                on_pending(data)
+        seen = list(events(response))
+    while decision and seen and seen[-1][0] == "ark.pending_action":
+        seen += resume(server, seen[-1][1]["action_id"], decision)
     return seen
+
+
+def pendings(seen):
+    return [d for e, d in seen if e == "ark.pending_action"]
 
 
 def confirmations(server) -> list[dict]:
@@ -113,46 +110,11 @@ def confirmations(server) -> list[dict]:
     return [e for e in entries if e["type"] == "confirmation"]
 
 
-def test_reject_skips_tool_and_is_logged(start_serve, fake_model, tmp_path):
-    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
-    server, call_log = setup(start_serve, fake_model, tmp_path)
-
-    seen = run_turn(server, lambda d: decide(server, d["action_id"], "reject"))
-
-    assert calls(call_log) == []
-    results = [d["result"] for e, d in seen if e == "ark.tool_result"]
-    assert results == ["User rejected this action"]
-    assert [(c["tool_name"], c["result"]) for c in confirmations(server)] == [("mcp__ext__write_file", "reject")]
-
-
-def test_unknown_and_duplicate_decisions_are_409(start_serve, fake_model, tmp_path):
-    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
-    server, call_log = setup(start_serve, fake_model, tmp_path)
-    assert decide(server, "no-such-id", "approve").status_code == 409
-
-    statuses = []
-
-    def on_pending(data):
-        statuses.append(decide(server, data["action_id"], "approve").status_code)
-        statuses.append(decide(server, data["action_id"], "approve").status_code)
-
-    run_turn(server, on_pending)
-
-    assert statuses == [200, 409]
-    assert len(calls(call_log)) == 1
-
-
-def test_expiry_can_be_shortened_by_env_var_and_expired_is_409(start_serve, fake_model, tmp_path):
-    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
-    server, call_log = setup(start_serve, fake_model, tmp_path, env="ARK_AGENT_PENDING_EXPIRY_SECONDS=1\n")
-    pending = []
-
-    seen = run_turn(server, lambda d: pending.append(d["action_id"]))  # nobody decides
-
-    assert calls(call_log) == []
-    assert [d["result"] for e, d in seen if e == "ark.tool_result"] == ["Confirmation expired"]
-    assert decide(server, pending[0], "approve").status_code == 409
-    assert [(c["tool_name"], c["result"]) for c in confirmations(server)] == [("mcp__ext__write_file", "expired")]
+def agent_commits(server) -> list[str]:
+    out = subprocess.run(
+        ["git", "log", "--format=%H%x09%s"], cwd=server.vault, capture_output=True, text=True, check=True
+    ).stdout
+    return [line for line in out.splitlines() if "\tark(ark-agent)" in line]
 
 
 def tool_calls(*specs):
@@ -170,44 +132,154 @@ def tool_calls(*specs):
     }
 
 
+def test_external_write_pauses_stream_then_approve_continues_turn(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md", content="hi"), {"content": "done"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+
+    first = run_turn(server)  # stream ends at the pause; nobody has decided yet
+
+    assert first[-1][0] == "ark.pending_action"
+    data = first[-1][1]
+    assert data["tool"] == "mcp__ext__write_file"
+    assert data["arguments"] == {"path": "a.md", "content": "hi"}
+    assert calls(call_log) == []  # paused: the tool has not run
+
+    rest = resume(server, data["action_id"], "approve")
+
+    assert [c["tool"] for c in calls(call_log)] == ["write_file"]
+    assert [d["tool"] for e, d in rest if e == "ark.tool_result"] == ["mcp__ext__write_file"]
+    text = "".join(d["choices"][0]["delta"].get("content", "") for e, d in rest if e == "chunk")
+    assert "done" in text
+
+
+def test_reject_skips_tool_tells_model_and_is_logged(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+
+    seen = run_turn(server, "reject")
+
+    assert calls(call_log) == []
+    assert [d["result"] for e, d in seen if e == "ark.tool_result"] == ["用户拒绝执行"]
+    tool_messages = [m for m in fake_model.requests[-1]["messages"] if m.get("role") == "tool"]
+    assert [m["content"] for m in tool_messages] == ["用户拒绝执行"]
+    assert [(c["tool_name"], c["result"]) for c in confirmations(server)] == [("mcp__ext__write_file", "reject")]
+
+
+def test_unknown_handled_and_expired_actions_are_409_with_reason(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+
+    unknown = post_decision(server, "no-such-id", "approve")
+    assert unknown.status_code == 409
+    assert unknown.json()["detail"]
+
+    first = run_turn(server)
+    action_id = pendings(first)[0]["action_id"]
+    resume(server, action_id, "approve")
+
+    again = post_decision(server, action_id, "approve")
+    assert again.status_code == 409
+    assert again.json()["detail"] != unknown.json()["detail"]
+    assert [c["tool"] for c in calls(call_log)] == ["write_file"]  # the tool ran exactly once
+
+
+def test_expiry_can_be_shortened_by_env_var_and_expired_is_409(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md")]
+    server, call_log = setup(start_serve, fake_model, tmp_path, env="ARK_AGENT_PENDING_EXPIRY_SECONDS=1\n")
+
+    action_id = pendings(run_turn(server))[0]["action_id"]
+    time.sleep(2.5)
+
+    late = post_decision(server, action_id, "approve")
+    assert late.status_code == 409
+    assert "expired" in late.json()["detail"]
+    assert calls(call_log) == []
+    assert [c["result"] for c in confirmations(server)] == ["expired"]
+
+
+def test_expiry_commits_core_writes_made_before_the_pause(start_serve, fake_model, tmp_path):
+    fake_model.script = [
+        tool_calls(
+            ("mcp__ark-core__write", "c1", {"path": "notes/a.md", "content": "alpha", "mode": "create"}),
+            ("mcp__ext__write_file", "c2", {"path": "x.md"}),
+        )
+    ]
+    server, call_log = setup(start_serve, fake_model, tmp_path, env="ARK_AGENT_PENDING_EXPIRY_SECONDS=1\n")
+
+    first = run_turn(server)
+    assert pendings(first)
+    assert agent_commits(server) == []  # the operation is still open while paused
+    time.sleep(2.5)
+
+    assert len(agent_commits(server)) == 1
+    assert "alpha" in (server.vault / "notes" / "a.md").read_text(encoding="utf-8")
+    assert calls(call_log) == []
+
+
+def test_core_writes_around_an_approved_call_make_one_snapshot(start_serve, fake_model, tmp_path):
+    fake_model.script = [
+        tool_calls(
+            ("mcp__ark-core__write", "c1", {"path": "notes/a.md", "content": "alpha", "mode": "create"}),
+            ("mcp__ext__write_file", "c2", {"path": "x.md"}),
+            ("mcp__ark-core__write", "c3", {"path": "notes/b.md", "content": "beta", "mode": "create"}),
+        ),
+        {"content": "done"},
+    ]
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+
+    seen = run_turn(server, "approve")
+
+    assert [c["tool"] for c in calls(call_log)] == ["write_file"]
+    assert len(agent_commits(server)) == 1
+    snapshots = [d for e, d in seen if e == "ark.snapshot" and "commit" in d]
+    assert len(snapshots) == 1
+    assert snapshots[0]["files"] == 2
+
+
 def test_auto_approve_pattern_skips_confirmation(start_serve, fake_model, tmp_path):
     fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
-    server, call_log = setup(start_serve, fake_model, tmp_path, toml_extra='\n[actions]\nauto_approve = ["mcp__ext__write_*"]\n')
+    server, call_log = setup(start_serve, fake_model, tmp_path, toml_extra='\n[actions]\nauto_approve = ["mcp__ext__*"]\n')
 
-    seen = run_turn(server)  # nobody decides: it must not pause
+    seen = run_turn(server)
 
-    assert [e for e, _ in seen if e == "ark.pending_action"] == []
+    assert pendings(seen) == []
     assert [c["tool"] for c in calls(call_log)] == ["write_file"]
-    assert confirmations(server) == []
 
 
 def test_ark_core_tools_never_ask_for_confirmation(start_serve, fake_model, tmp_path):
-    fake_model.script = [tool_call("mcp__ark-core__read", path="missing.md"), {"content": "ok"}]
+    fake_model.script = [
+        tool_call("mcp__ark-core__write", path="notes/a.md", content="alpha", mode="create"),
+        {"content": "ok"},
+    ]
     server, _ = setup(start_serve, fake_model, tmp_path)
 
     seen = run_turn(server)
 
-    assert [e for e, _ in seen if e == "ark.pending_action"] == []
-    assert [d["tool"] for e, d in seen if e == "ark.tool_result"] == ["mcp__ark-core__read"]
+    assert pendings(seen) == []
+    assert [d["tool"] for e, d in seen if e == "ark.tool_result"] == ["mcp__ark-core__write"]
 
 
 def test_several_tool_calls_run_in_order_and_pause_at_first_needing_confirmation(start_serve, fake_model, tmp_path):
     fake_model.script = [
         tool_calls(
-            ("mcp__ext__read_file", "c1", {"path": "a.md"}),
-            ("mcp__ext__write_file", "c2", {"path": "b.md"}),
-            ("mcp__ext__read_file", "c3", {"path": "c.md"}),
+            ("mcp__ark-core__read", "c1", {"path": "README.md"}),
+            ("mcp__ext__write_file", "c2", {"path": "one.md"}),
+            ("mcp__ext__write_file", "c3", {"path": "two.md"}),
         ),
-        {"content": "ok"},
+        {"content": "done"},
     ]
-    server, call_log = setup(start_serve, fake_model, tmp_path, toml_extra='\n[actions]\nauto_approve = ["mcp__ext__read_*"]\n')
-    at_pause = []
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+    (server.vault / "README.md").write_text("hello", encoding="utf-8")
 
-    def on_pending(data):
-        at_pause.append((data["tool_name"], [c["tool"] for c in calls(call_log)]))
-        decide(server, data["action_id"], "approve")
+    first = run_turn(server)
 
-    run_turn(server, on_pending)
+    assert [d["tool"] for e, d in first if e == "ark.tool_result"] == ["mcp__ark-core__read"]
+    assert pendings(first)[0]["arguments"] == {"path": "one.md"}
+    assert calls(call_log) == []
 
-    assert at_pause == [("mcp__ext__write_file", ["read_file"])]
-    assert [c["tool"] for c in calls(call_log)] == ["read_file", "write_file", "read_file"]
+    second = resume(server, pendings(first)[0]["action_id"], "approve")
+
+    assert [c["arguments"]["path"] for c in calls(call_log)[:1]] == ["one.md"]
+    assert pendings(second)[0]["arguments"] == {"path": "two.md"}  # next call needing confirmation pauses again
+    resume(server, pendings(second)[0]["action_id"], "approve")
+    assert [c["arguments"]["path"] for c in calls(call_log)] == ["one.md", "two.md"]

@@ -185,7 +185,7 @@ async def test_fake_external_server_records_calls(tmp_path):
 
     async with Client(stdio_client(params)) as client:
         # Call tool
-        result = await client.call_tool("test_tool", {"arg1": "value1"})
+        await client.call_tool("test_tool", {"arg1": "value1"})
 
         # Check call was recorded
         assert call_log.exists()

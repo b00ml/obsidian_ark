@@ -1,20 +1,47 @@
 """Agent loop: runs LLM turns with tool calls via in-process MCP."""
 
+import asyncio
 import json
+import uuid
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import AsyncIterator
 
 import litellm
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Tool
 
 from ark_agent.confirmation import needs_confirmation, PendingAction
 from ark_agent.skills import discover_skills, load_skill
+from ark_core import history
 from ark_core.config import Config
 from ark_core.inprocess import connect_inprocess
 
 from .external_mcp import ExternalMCPManager
 from .run_log import RunLog
 from .usage import UsageTracker
+
+
+REJECTED_TEXT = "用户拒绝执行"
+
+
+@dataclass
+class TurnState:
+    """Everything needed to continue a turn that paused for confirmation."""
+
+    turn_id: str
+    op_id: str
+    summary: str
+    conversation: list[dict]
+    totals: dict
+    step: int = 0
+    queue: list[dict] = field(default_factory=list)  # tool calls not yet run, in order
+    results: list[dict] = field(default_factory=list)  # tool messages for the calls already run
+    decided: str | None = None  # user decision for queue[0], set when the pause is resolved
+    paused: bool = False
+    closed: bool = False
 
 
 class Agent:
@@ -37,7 +64,6 @@ class Agent:
         self.session_id = session_id
         self.vault = vault
         self.max_steps = max_steps
-        self._step = 0
 
         # Discover skills from installation, vault, and user home
         if install_dir is None:
@@ -82,17 +108,81 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
         return conversation
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
-        """Execute one agent turn, recording it in the run log."""
+        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""
         turn_id = self.run_log.start_turn(self.session_id, messages)
-        totals = {"input": 0, "output": 0, "error": None}
+        last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+        summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
+        state = TurnState(
+            turn_id=turn_id,
+            op_id=str(uuid.uuid4()),
+            summary=summary,
+            conversation=self._prepare_messages(messages),
+            totals={"input": 0, "output": 0, "error": None},
+        )
+        async for event in self._drive(state):
+            yield event
+
+    async def resume(self, pending: PendingAction) -> AsyncIterator[dict]:
+        """Continue the turn paused at `pending` (already claimed with a decision)."""
+        async for event in self._drive(pending.state):
+            yield event
+
+    def claim_action(self, action_id: str, decision: str) -> tuple[PendingAction | None, str | None]:
+        """Take a user decision for a pending action: (pending, None) or (None, reason for the 409)."""
+        pending = self.pending_actions.get(action_id)
+        if pending is None:
+            return None, "unknown action"
+        reason = pending.claim(decision)
+        if reason:
+            return None, reason
+        pending.state.decided = decision
+        self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, decision)
+        return pending, None
+
+    def watch_expiry(self, pending: PendingAction) -> None:
+        """Expire `pending` when its lifetime runs out."""
+        delay = max(0.0, (pending.expires_at - datetime.now()).total_seconds())
+        pending.timer = asyncio.get_running_loop().call_later(delay, self._expire, pending)
+
+    def _expire(self, pending: PendingAction) -> None:
+        """Nobody decided in time: log it and commit the writes made so far in the turn."""
+        if pending.status != "pending":
+            return
+        pending.status = "expired"
+        self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, "expired")
+        self._close(pending.state)
+
+    def _close(self, state: TurnState) -> dict | None:
+        """End the turn once: commit its operation as one snapshot and log it. Returns the commit, if any."""
+        if state.closed:
+            return None
+        state.closed = True
+        commit = None
         try:
-            async for event in self._run_steps(messages, turn_id, totals):
+            result = history.finish_operation(self.vault, state.op_id, state.summary)
+            if result["commit"]:
+                commit = result
+        except ToolError:
+            pass  # the turn made no writes, so no operation was ever opened
+        self.run_log.end_turn(state.turn_id, state.totals["input"], state.totals["output"], state.totals["error"])
+        return commit
+
+    async def _drive(self, state: TurnState) -> AsyncIterator[dict]:
+        """Run (or resume) a turn until it ends or pauses for confirmation."""
+        state.paused = False
+        try:
+            async for event in self._run_steps(state):
                 if event["type"] == "ark.error":
                     data = event["data"]
-                    totals["error"] = data.get("message") or data.get("error")
+                    state.totals["error"] = data.get("message") or data.get("error")
                 yield event
+            if not state.paused:
+                commit = self._close(state)
+                if commit:
+                    yield {"type": "ark.snapshot", "data": {"commit": commit["commit"], "files": commit["files"]}}
         finally:
-            self.run_log.end_turn(turn_id, totals["input"], totals["output"], totals["error"])
+            if not state.paused:
+                self._close(state)
 
     def _budget_error(self) -> dict | None:
         """Return an ark.error event if the next model call is not allowed."""
@@ -108,13 +198,10 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
             return None
         return {"type": "ark.error", "data": {"code": "budget", "message": reason}}
 
-    async def _run_steps(self, messages: list[dict], turn_id: str, totals: dict) -> AsyncIterator[dict]:
-        self._step = 0
-        conversation = self._prepare_messages(messages)
+    async def _run_steps(self, state: TurnState) -> AsyncIterator[dict]:
+        conversation = state.conversation
 
-        # Connect to both inprocess and external MCP servers for this turn
-        from contextlib import AsyncExitStack
-
+        # Connect to both inprocess and external MCP servers for this stretch of the turn
         async with AsyncExitStack() as stack:
             # Connect inprocess ark-core tools
             session = await stack.enter_async_context(connect_inprocess(self.vault))
@@ -127,13 +214,25 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
             # Format all tools for LiteLLM
             tools = self._format_tools_for_litellm(inprocess_tools.tools, self.external_mcp.tools)
 
-            while self._step < self.max_steps:
+            while True:
+                if state.queue:
+                    async for event in self._run_queue(state, session):
+                        yield event
+                    if state.paused:
+                        return
+                    conversation.extend(state.results)
+                    state.results = []
+                    yield {"type": "ark.snapshot", "data": {"step": state.step, "session_id": self.session_id}}
+
+                if state.step >= self.max_steps:
+                    break
+
                 budget_error = self._budget_error()
                 if budget_error:
                     yield budget_error
                     return
 
-                self._step += 1
+                state.step += 1
 
                 try:
                     response = await litellm.acompletion(
@@ -157,7 +256,6 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                             continue
 
                         delta = chunk.choices[0].delta
-
                         chunk_data = {
                             "id": chunk.id,
                             "object": "chat.completion.chunk",
@@ -191,8 +289,8 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                     if step_usage:
                         prompt = step_usage.prompt_tokens or 0
                         completion = step_usage.completion_tokens or 0
-                        totals["input"] += prompt
-                        totals["output"] += completion
+                        state.totals["input"] += prompt
+                        state.totals["output"] += completion
                         self.usage_tracker.add_tokens(self.session_id, prompt + completion)
 
                     if tool_calls:
@@ -205,105 +303,77 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                     return
 
                 if not tool_calls:
-                    yield {"type": "ark.snapshot", "data": {"step": self._step, "session_id": self.session_id}}
+                    yield {"type": "ark.snapshot", "data": {"step": state.step, "session_id": self.session_id}}
                     return
 
-                tool_results = []
-                for tool_call in tool_calls:
-                    tool_name = tool_call["function"]["name"]
-                    try:
-                        arguments = json.loads(tool_call["function"]["arguments"])
-                    except json.JSONDecodeError:
-                        arguments = {}
-
-                    yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
-
-                    # Check if confirmation is needed
-                    if needs_confirmation(tool_name, list(self.config.auto_approve)):
-                        # Create pending action
-                        pending = PendingAction(tool_name, arguments, tool_call["id"])
-                        self.pending_actions[pending.action_id] = pending
-
-                        # Emit pending action event
-                        yield {
-                            "type": "ark.pending_action",
-                            "data": {
-                                "action_id": pending.action_id,
-                                "tool_name": tool_name,
-                                "arguments": arguments,
-                                "call_id": tool_call["id"],
-                            },
-                        }
-
-                        # Wait for user decision
-                        decision = await pending.wait_for_decision()
-
-                        # Record the decision in run log
-                        self.run_log.record_confirmation(turn_id, tool_name, decision)
-
-                        # Clean up pending action
-                        self.pending_actions.pop(pending.action_id, None)
-
-                        if decision == "reject":
-                            result_text = "User rejected this action"
-                            success = False
-                            self.run_log.record_tool_call(turn_id, tool_name, arguments, success)
-                            yield {
-                                "type": "ark.tool_result",
-                                "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text},
-                            }
-                            tool_results.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result_text})
-                            continue
-
-                        if decision == "expired":
-                            result_text = "Confirmation expired"
-                            success = False
-                            self.run_log.record_tool_call(turn_id, tool_name, arguments, success)
-                            yield {
-                                "type": "ark.tool_result",
-                                "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text},
-                            }
-                            tool_results.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result_text})
-                            continue
-
-                    # Execute the tool
-                    success = True
-                    # Handle local tool: ark_load_skill
-                    if tool_name == "ark_load_skill":
-                        try:
-                            skill_name = arguments.get("name", "")
-                            content = load_skill(skill_name, self.skills)
-                            result_text = content
-                        except Exception as e:
-                            result_text = f"Error: {str(e)}"
-                            success = False
-                    else:
-                        client = None
-                        mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
-                        if not tool_name.startswith("mcp__ark-core__"):
-                            # mcp__<server>__<tool> from an external server connected for this turn
-                            _, _, rest = tool_name.partition("mcp__")
-                            server_name, _, ext_tool = rest.partition("__")
-                            entry = self.external_mcp.servers.get(server_name)
-                            if entry:
-                                client, mcp_tool_name = entry["client"], ext_tool
-                        try:
-                            result = await (client or session).call_tool(mcp_tool_name, arguments)
-                            result_text = self._format_tool_result(result)
-                            success = not getattr(result, "isError", False)
-                        except Exception as e:
-                            result_text = f"Error: {str(e)}"
-                            success = False
-                    self.run_log.record_tool_call(turn_id, tool_name, arguments, success)
-
-                    yield {"type": "ark.tool_result", "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text}}
-
-                    tool_results.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result_text})
-
-                conversation.extend(tool_results)
-                yield {"type": "ark.snapshot", "data": {"step": self._step, "session_id": self.session_id}}
+                state.queue = tool_calls
 
             yield {"type": "ark.error", "data": {"error": f"max_steps ({self.max_steps}) reached", "category": "max_steps"}}
+
+    async def _run_queue(self, state: TurnState, session) -> AsyncIterator[dict]:
+        """Run the queued tool calls in order; stop (paused) at the first one needing confirmation."""
+        while state.queue:
+            tool_call = state.queue[0]
+            tool_name = tool_call["function"]["name"]
+            try:
+                arguments = json.loads(tool_call["function"]["arguments"])
+            except json.JSONDecodeError:
+                arguments = {}
+
+            decision, state.decided = state.decided, None
+            if decision is None:
+                yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
+
+                if needs_confirmation(tool_name, list(self.config.auto_approve)):
+                    pending = PendingAction(tool_name, arguments, tool_call["id"], state)
+                    self.pending_actions[pending.action_id] = pending
+                    self.watch_expiry(pending)
+                    state.paused = True
+                    yield {
+                        "type": "ark.pending_action",
+                        "data": {"action_id": pending.action_id, "tool": tool_name, "arguments": arguments},
+                    }
+                    return
+
+            state.queue.pop(0)
+            if decision == "reject":
+                result_text, success = REJECTED_TEXT, False
+            else:
+                result_text, success = await self._execute_tool(state, session, tool_name, arguments)
+            self.run_log.record_tool_call(state.turn_id, tool_name, arguments, success)
+
+            yield {"type": "ark.tool_result", "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text}}
+
+            state.results.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result_text})
+
+    async def _execute_tool(self, state: TurnState, session, tool_name: str, arguments: dict) -> tuple[str, bool]:
+        """Run one tool call; returns (result text, success)."""
+        # Handle local tool: ark_load_skill
+        if tool_name == "ark_load_skill":
+            try:
+                return load_skill(arguments.get("name", ""), self.skills), True
+            except Exception as e:
+                return f"Error: {str(e)}", False
+
+        client = None
+        mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
+        if not tool_name.startswith("mcp__ark-core__"):
+            # mcp__<server>__<tool> from an external server connected for this turn
+            _, _, rest = tool_name.partition("mcp__")
+            server_name, _, ext_tool = rest.partition("__")
+            entry = self.external_mcp.servers.get(server_name)
+            if entry:
+                client, mcp_tool_name = entry["client"], ext_tool
+        try:
+            if client:
+                result = await client.call_tool(mcp_tool_name, arguments)
+            else:
+                # ark-core writes of one turn share an operation, committed as one snapshot
+                result = await session.call_tool(mcp_tool_name, arguments, meta={"ark/operation": state.op_id})
+            return self._format_tool_result(result), not getattr(result, "isError", False)
+        except Exception as e:
+            return f"Error: {str(e)}", False
+
 
     def _format_tools_for_litellm(self, mcp_tools: list[Tool], external_tools: list[Tool] = None) -> list[dict]:
         """Convert MCP tools to OpenAI function calling format."""

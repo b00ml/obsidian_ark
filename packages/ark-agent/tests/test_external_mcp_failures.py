@@ -2,7 +2,6 @@
 
 import pytest
 import sys
-from pathlib import Path
 
 
 @pytest.mark.anyio

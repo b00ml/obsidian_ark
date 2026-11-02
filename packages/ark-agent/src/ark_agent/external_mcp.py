@@ -129,7 +129,7 @@ class ExternalMCPManager:
 
                 # Wrap the entire connection sequence in timeout
                 # The subprocess spawn and initial handshake can hang if command doesn't exist
-                async def connect_and_list():
+                async def connect_and_list(client=client):
                     await stack.enter_async_context(client)
                     return await client.list_tools()
 

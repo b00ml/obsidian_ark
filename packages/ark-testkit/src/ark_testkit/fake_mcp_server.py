@@ -1,8 +1,6 @@
 """Fake external MCP server for testing."""
 
-import json
 from pathlib import Path
-from typing import Any
 
 
 def create_fake_server(call_log: Path, tools: list[str]) -> str:

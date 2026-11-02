@@ -13,6 +13,23 @@ from ark_agent.usage import UsageTracker
 from ark_core.config import Config
 
 
+async def sse_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
+    """Render agent events as SSE. Budget checks and run logging happen inside the agent."""
+    try:
+        async for event in events:
+            if event["type"] == "chat.completion.chunk":
+                yield f"data: {json.dumps(event['data'])}\n\n"
+            elif event["type"].startswith("ark."):
+                yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
+
+        yield "data: [DONE]\n\n"
+
+    except Exception as e:
+        error_data = {"error": str(e), "category": "server"}
+        yield f"event: ark.error\ndata: {json.dumps(error_data)}\n\n"
+        yield "data: [DONE]\n\n"
+
+
 class Message(BaseModel):
     """Chat message."""
 
@@ -94,30 +111,20 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
 
-        async def event_stream() -> AsyncIterator[str]:
-            """Stream SSE events. Budget checks and run logging happen inside the agent."""
-            try:
-                async for event in agent.run_turn(messages):
-                    if event["type"] == "chat.completion.chunk":
-                        yield f"data: {json.dumps(event['data'])}\n\n"
-                    elif event["type"].startswith("ark."):
-                        yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
-
-                yield "data: [DONE]\n\n"
-
-            except Exception as e:
-                error_data = {"error": str(e), "category": "server"}
-                yield f"event: ark.error\ndata: {json.dumps(error_data)}\n\n"
-                yield "data: [DONE]\n\n"
-
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
+        return StreamingResponse(sse_stream(agent.run_turn(messages)), media_type="text/event-stream")
 
     @router.post("/actions/{action_id}")
     async def decide_action(action_id: str, body: ActionDecision):
-        """Approve or reject a pending write; unknown, already decided and expired ids are 409."""
-        pending = session_manager.find_pending(action_id)
-        if pending is None or not pending.resolve(body.decision):
-            raise HTTPException(status_code=409, detail="No such pending action")
-        return {"action_id": action_id, "decision": body.decision}
+        """Approve or reject a pending write and stream the rest of the turn.
+
+        Unknown, already decided and expired ids are 409 with the reason.
+        """
+        agent = session_manager.find_action_owner(action_id)
+        if agent is None:
+            raise HTTPException(status_code=409, detail="unknown action")
+        pending, reason = agent.claim_action(action_id, body.decision)
+        if pending is None:
+            raise HTTPException(status_code=409, detail=reason)
+        return StreamingResponse(sse_stream(agent.resume(pending)), media_type="text/event-stream")
 
     return router

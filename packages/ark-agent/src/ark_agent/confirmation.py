@@ -2,12 +2,9 @@
 
 import fnmatch
 import os
-from pathlib import Path
-from typing import Any
 import uuid
-import asyncio
 from datetime import datetime, timedelta
-
+from typing import Any
 
 DEFAULT_EXPIRY_SECONDS = 15 * 60
 
@@ -18,46 +15,29 @@ def pending_expiry_seconds() -> float:
 
 
 class PendingAction:
-    """A tool call awaiting user confirmation."""
+    """A tool call paused for user confirmation, with the saved state of the turn it belongs to."""
 
-    def __init__(self, tool_name: str, arguments: dict[str, Any], call_id: str):
+    def __init__(self, tool_name: str, arguments: dict[str, Any], call_id: str, state: Any):
         self.action_id = str(uuid.uuid4())
         self.tool_name = tool_name
         self.arguments = arguments
         self.call_id = call_id
+        self.state = state
         self.created_at = datetime.now()
         self.expires_at = self.created_at + timedelta(seconds=pending_expiry_seconds())
-        self.decision_future: asyncio.Future[str] = asyncio.Future()
+        self.status = "pending"  # pending | approve | reject | expired
+        self.timer = None
 
-    def is_expired(self) -> bool:
-        """Check if this action has expired."""
-        return datetime.now() >= self.expires_at
-
-    async def wait_for_decision(self, timeout: float | None = None) -> str:
-        """Wait for user decision (approve/reject) or timeout.
-
-        Returns:
-            "approve", "reject", or "expired"
-        """
-        if self.is_expired():
-            return "expired"
-
-        try:
-            # Calculate remaining time until expiry
-            remaining = (self.expires_at - datetime.now()).total_seconds()
-            wait_time = timeout if timeout is not None else remaining
-
-            decision = await asyncio.wait_for(self.decision_future, timeout=wait_time)
-            return decision
-        except asyncio.TimeoutError:
-            return "expired"
-
-    def resolve(self, decision: str) -> bool:
-        """Resolve with the user's decision; False if already decided or expired."""
-        if self.decision_future.done() or self.is_expired():
-            return False
-        self.decision_future.set_result(decision)
-        return True
+    def claim(self, decision: str) -> str | None:
+        """Take the decision. Returns None on success, else why the id can no longer be decided (409)."""
+        if self.status == "expired" or datetime.now() >= self.expires_at:
+            return "action expired"
+        if self.status != "pending":
+            return f"action already decided ({self.status})"
+        self.status = decision
+        if self.timer:
+            self.timer.cancel()
+        return None
 
 
 def needs_confirmation(tool_name: str, auto_approve: list[str] | None = None) -> bool:
