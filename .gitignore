@@ -11,3 +11,5 @@ dist/
 .ark/
 .scratch/
 evals/private/
+
+*.egg-info/

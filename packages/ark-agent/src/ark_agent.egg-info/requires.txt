@@ -1,5 +1,0 @@
-ark-core
-litellm>=1.0.0
-fastapi>=0.100.0
-httpx>=0.27.0
-pyyaml>=6.0.0
