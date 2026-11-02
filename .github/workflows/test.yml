@@ -29,3 +29,19 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv run --frozen --group dev ruff check packages
+
+  obsidian:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/ark-obsidian
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+          cache-dependency-path: packages/ark-obsidian/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
