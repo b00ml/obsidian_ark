@@ -1,0 +1,196 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  parseSSE,
+  sendChatRequest,
+  sendActionDecision,
+  endSession,
+  type SSEEvent,
+} from '../chatClient';
+
+describe('parseSSE', () => {
+  async function collect(stream: ReadableStream<Uint8Array>): Promise<SSEEvent[]> {
+    const events: SSEEvent[] = [];
+    for await (const event of parseSSE(stream)) {
+      events.push(event);
+    }
+    return events;
+  }
+
+  function makeStream(text: string): ReadableStream<Uint8Array> {
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    });
+  }
+
+  it('parses standard data lines with text deltas', async () => {
+    const text = `data: {"choices":[{"delta":{"content":"Hello"}}]}\n\ndata: {"choices":[{"delta":{"content":" world"}}]}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual({ delta: 'Hello' });
+    expect(events[1]).toEqual({ delta: ' world' });
+  });
+
+  it('parses ark.session event', async () => {
+    const text = `event: ark.session\ndata: {"session_id":"sess-123","thread":null}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ type: 'ark.session', session_id: 'sess-123', thread: null });
+  });
+
+  it('parses ark.tool_call and ark.tool_result events', async () => {
+    const text = [
+      'event: ark.tool_call',
+      'data: {"call_id":"c1","tool":"search","arguments":"{\\"q\\":\\"test\\"}"}',
+      '',
+      'event: ark.tool_result',
+      'data: {"call_id":"c1","ok":true,"result":"Found 3 results"}',
+      '',
+    ].join('\n');
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual({
+      type: 'ark.tool_call',
+      call_id: 'c1',
+      tool: 'search',
+      arguments: '{"q":"test"}',
+    });
+    expect(events[1]).toEqual({
+      type: 'ark.tool_result',
+      call_id: 'c1',
+      ok: true,
+      result: 'Found 3 results',
+    });
+  });
+
+  it('parses ark.pending_action event', async () => {
+    const text = `event: ark.pending_action\ndata: {"action_id":"a1","tool":"write","arguments":"{\\"path\\":\\"a.md\\"}"}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      type: 'ark.pending_action',
+      action_id: 'a1',
+      tool: 'write',
+      arguments: '{"path":"a.md"}',
+    });
+  });
+
+  it('parses ark.snapshot event', async () => {
+    const text = `event: ark.snapshot\ndata: {"commit":"abc123","files":2}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ type: 'ark.snapshot', commit: 'abc123', files: 2 });
+  });
+
+  it('parses ark.error event', async () => {
+    const text = `event: ark.error\ndata: {"code":"budget","message":"Token budget exceeded"}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      type: 'ark.error',
+      code: 'budget',
+      message: 'Token budget exceeded',
+    });
+  });
+
+  it('handles cross-chunk line splits', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":'));
+        controller.enqueue(new TextEncoder().encode('{"content":"test"}}]}\n\n'));
+        controller.close();
+      },
+    });
+    const events = await collect(stream);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ delta: 'test' });
+  });
+
+  it('ignores [DONE] marker', async () => {
+    const text = `data: {"choices":[{"delta":{"content":"done"}}]}\n\ndata: [DONE]\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ delta: 'done' });
+  });
+});
+
+describe('sendChatRequest', () => {
+  it('sends POST request with correct headers and body', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      body: new ReadableStream(),
+    });
+
+    const request = {
+      messages: [{ role: 'user' as const, content: 'test' }],
+      stream: true as const,
+    };
+
+    await sendChatRequest('http://localhost:8650', 'token123', request);
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/chat/completions',
+      expect.objectContaining({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token123',
+        },
+        body: JSON.stringify(request),
+      })
+    );
+  });
+
+  it('throws on non-ok response', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      text: async () => 'Internal error',
+    });
+
+    await expect(sendChatRequest('http://localhost:8650', 'token', { messages: [], stream: true })).rejects.toThrow('500: Internal error');
+  });
+});
+
+describe('sendActionDecision', () => {
+  it('sends approve decision', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      body: new ReadableStream(),
+    });
+
+    await sendActionDecision('http://localhost:8650', 'token', 'action-1', 'approve');
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/actions/action-1',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ decision: 'approve' }),
+      })
+    );
+  });
+
+  it('throws on 409 expired action', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      text: async () => 'Action expired',
+    });
+
+    await expect(sendActionDecision('http://localhost:8650', 'token', 'a1', 'approve')).rejects.toThrow('409: Action expired');
+  });
+});
+
+describe('endSession', () => {
+  it('returns checkpoint status', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'saved', excerpt: 'Test conversation' }),
+    });
+
+    const result = await endSession('http://localhost:8650', 'token', 'sess-1');
+    expect(result).toEqual({ status: 'saved', excerpt: 'Test conversation' });
+  });
+});

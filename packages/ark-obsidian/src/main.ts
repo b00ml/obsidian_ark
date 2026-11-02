@@ -1,4 +1,5 @@
 import { Notice, Plugin, PluginSettingTab, Setting, type App } from 'obsidian';
+import { CHAT_VIEW_TYPE, ChatView } from './chatView';
 import { HISTORY_VIEW_TYPE, HistoryView } from './historyView';
 import { ArkMcpClient } from './mcpClient';
 import { MEMORY_VIEW_TYPE, MemoryView } from './memoryView';
@@ -10,8 +11,11 @@ export default class ArkPlugin extends Plugin {
 
   async onload(): Promise<void> {
     this.settings = mergeSettings(await this.loadData());
+    this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, () => this.mcp(), () => this.settings));
     this.registerView(HISTORY_VIEW_TYPE, (leaf) => new HistoryView(leaf, () => this.mcp(), () => this.settings));
     this.registerView(MEMORY_VIEW_TYPE, (leaf) => new MemoryView(leaf, () => this.mcp(), () => this.settings));
+    this.addRibbonIcon('message-square', 'Ark chat', () => void this.openChat());
+    this.addCommand({ id: 'open-chat', name: 'Open Ark chat', callback: () => void this.openChat() });
     this.addRibbonIcon('history', 'Ark history', () => void this.openHistory());
     this.addCommand({ id: 'open-history', name: 'Open Ark history', callback: () => void this.openHistory() });
     this.addRibbonIcon('brain', 'Ark memory', () => void this.openMemory());
@@ -33,6 +37,10 @@ export default class ArkPlugin extends Plugin {
     await this.saveData(this.settings);
     await this.client?.close();
     this.client = null;
+  }
+
+  private async openChat(): Promise<void> {
+    await this.openView(CHAT_VIEW_TYPE);
   }
 
   private async openHistory(): Promise<void> {
