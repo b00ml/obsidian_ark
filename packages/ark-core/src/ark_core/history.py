@@ -228,6 +228,19 @@ def commit_paths(
                             subprocess.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
                             raise
 
+            # Check for hash mismatches on files already written in this operation
+            for rel in rels:
+                existing_writes = [w for w in state.writes if w.rel_path == rel]
+                if existing_writes:
+                    # This file was already written in this operation
+                    current_hash = _compute_content_hash(config.vault, rel)
+                    expected_hash = existing_writes[-1].content_hash
+                    if current_hash != expected_hash:
+                        raise ToolError(
+                            f"Hash mismatch for {rel}: file was modified outside this operation. "
+                            f"Expected hash {expected_hash[:8]}..., but found {current_hash[:8]}..."
+                        )
+
             # Now apply the write
             try:
                 apply()

@@ -154,3 +154,35 @@ def test_user_snapshot_on_first_modification(vault: Path):
     asyncio.run(run())
 
 
+def test_hash_mismatch_error(vault: Path):
+    """Writing the same file twice in one operation with different content errors."""
+
+    async def run():
+        async with connect_inprocess(vault) as session:
+            # First write with operation
+            result1 = await session.call_tool(
+                "write",
+                {"path": "hash_test.md", "content": "first", "mode": "create"},
+                meta={"ark/operation": "op-004"}
+            )
+            assert not result1.is_error
+
+            # Modify file outside of operation (simulating external edit)
+            (vault / "hash_test.md").write_text("external", encoding="utf-8")
+
+            # Second write to same file should detect hash mismatch and error
+            result2 = await session.call_tool(
+                "write",
+                {"path": "hash_test.md", "content": "second", "mode": "overwrite"},
+                meta={"ark/operation": "op-004"}
+            )
+            assert result2.is_error
+            error_msg = str(result2.content).lower()
+            assert "hash" in error_msg or "mismatch" in error_msg
+
+    asyncio.run(run())
+
+
+
+
+
