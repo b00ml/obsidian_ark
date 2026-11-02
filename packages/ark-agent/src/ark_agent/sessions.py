@@ -5,16 +5,27 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ark_agent.agent import Agent
+from ark_agent.run_log import RunLog
+from ark_agent.usage import UsageTracker
 from ark_core.config import Config
 
 
 class SessionManager:
     """Manages active agent chat sessions with timeout."""
 
-    def __init__(self, config: Config, vault: Path, timeout_minutes: int = 30):
+    def __init__(
+        self,
+        config: Config,
+        vault: Path,
+        timeout_minutes: int = 30,
+        usage_tracker: UsageTracker | None = None,
+        run_log: RunLog | None = None,
+    ):
         self.config = config
         self.vault = vault
         self.timeout_minutes = timeout_minutes
+        self.usage_tracker = usage_tracker or UsageTracker(vault)
+        self.run_log = run_log or RunLog(vault)
         self._sessions: dict[str, tuple[Agent, datetime]] = {}
         self._lock = asyncio.Lock()
 
@@ -31,7 +42,13 @@ class SessionManager:
                 return agent
 
             # Create new session
-            agent = Agent(config=self.config, session_id=session_id, vault=self.vault)
+            agent = Agent(
+                config=self.config,
+                session_id=session_id,
+                vault=self.vault,
+                usage_tracker=self.usage_tracker,
+                run_log=self.run_log,
+            )
             self._sessions[session_id] = (agent, datetime.now())
             return agent
 

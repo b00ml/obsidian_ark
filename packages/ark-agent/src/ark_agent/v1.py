@@ -73,47 +73,28 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if not request_body.stream:
             raise HTTPException(status_code=400, detail="Only streaming is supported (stream: true)")
 
-        # Check budget
+        # No [budget.agent]: refuse to call the model, same rule as M1 extraction
         if config.agent_session_tokens is None and config.agent_daily_tokens is None:
             raise HTTPException(status_code=403, detail="No agent budget configured")
 
-        # Generate or use provided session ID
         session_id = request_body.ark.session_id or str(uuid.uuid4())
-
-        # Check budget before starting
-        allowed, reason = usage_tracker.check_budget(
-            session_id, config.agent_session_tokens, config.agent_daily_tokens
-        )
-        if not allowed:
-            raise HTTPException(status_code=429, detail=reason)
-
-        # Get or create agent session
         agent = await session_manager.get_or_create(session_id)
-
-        # Convert messages to dict format
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
 
         async def event_stream() -> AsyncIterator[str]:
-            """Stream SSE events."""
+            """Stream SSE events. Budget checks and run logging happen inside the agent."""
             try:
                 async for event in agent.run_turn(messages):
-                    event_type = event["type"]
-
-                    # Pass through chat.completion.chunk events as-is
-                    if event_type == "chat.completion.chunk":
+                    if event["type"] == "chat.completion.chunk":
                         yield f"data: {json.dumps(event['data'])}\n\n"
+                    elif event["type"].startswith("ark."):
+                        yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
 
-                    # Convert ark.* events to SSE format
-                    elif event_type.startswith("ark."):
-                        yield f"event: {event_type}\ndata: {json.dumps(event['data'])}\n\n"
-
-                # Send [DONE] marker
                 yield "data: [DONE]\n\n"
 
             except Exception as e:
-                # Send error event
-                error_event = {"type": "ark.error", "data": {"error": str(e), "category": "server"}}
-                yield f"event: ark.error\ndata: {json.dumps(error_event['data'])}\n\n"
+                error_data = {"error": str(e), "category": "server"}
+                yield f"event: ark.error\ndata: {json.dumps(error_data)}\n\n"
                 yield "data: [DONE]\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
