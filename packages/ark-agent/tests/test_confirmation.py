@@ -30,16 +30,18 @@ def tool_call(name: str, call_id: str = "call_1", **arguments):
     }
 
 
-def setup(start_serve, fake_model, tmp_path, tools=("write_file", "read_file"), toml_extra="", env=""):
+def setup(
+    start_serve, fake_model, tmp_path, tools=("write_file", "read_file"), toml_extra="", env="", annotations=None, files=None
+):
     """Start ark serve with a fake external MCP server named `ext`; returns (server, call_log)."""
     call_log = tmp_path / "calls.jsonl"
     script = tmp_path / "fake_server.py"
-    script.write_text(create_fake_server(call_log, list(tools)), encoding="utf-8")
+    script.write_text(create_fake_server(call_log, list(tools), annotations), encoding="utf-8")
     mcp_json = {"mcpServers": {"ext": {"command": sys.executable, "args": [str(script)]}}}
     server = start_serve(
         toml=CORE_TOML.format(api_base=fake_model.api_base) + toml_extra,
         env=ENV + env,
-        files={"mcp.json": json.dumps(mcp_json)},
+        files={"mcp.json": json.dumps(mcp_json), **(files or {})},
     )
     return server, call_log
 
@@ -283,3 +285,50 @@ def test_several_tool_calls_run_in_order_and_pause_at_first_needing_confirmation
     assert pendings(second)[0]["arguments"] == {"path": "two.md"}  # next call needing confirmation pauses again
     resume(server, pendings(second)[0]["action_id"], "approve")
     assert [c["arguments"]["path"] for c in calls(call_log)] == ["one.md", "two.md"]
+
+
+def test_ark_load_skill_never_asks_for_confirmation(start_serve, fake_model, tmp_path):
+    skill = "---\nname: demo\ndescription: A demo skill\n---\nSKILL BODY MARKER\n"
+    fake_model.script = [tool_calls(("ark_load_skill", "c1", {"name": "demo"})), {"content": "loaded"}]
+    server, _ = setup(start_serve, fake_model, tmp_path, files={".agents/skills/demo/SKILL.md": skill})
+
+    seen = run_turn(server)
+
+    assert pendings(seen) == []
+    results = [d["result"] for e, d in seen if e == "ark.tool_result"]
+    assert len(results) == 1 and "SKILL BODY MARKER" in results[0]
+
+
+def test_tool_annotations_are_ignored_the_decision_is_by_name_only(start_serve, fake_model, tmp_path):
+    fake_model.script = [
+        tool_calls(
+            ("mcp__ext__wipe_notes", "c1", {}),  # claims destructive, but the glob approves it by name
+            ("mcp__ext__write_file", "c2", {"path": "a.md"}),  # claims read-only, but still needs confirmation
+        ),
+        {"content": "done"},
+    ]
+    server, call_log = setup(
+        start_serve,
+        fake_model,
+        tmp_path,
+        tools=("write_file", "wipe_notes"),
+        toml_extra='\n[actions]\nauto_approve = ["mcp__ext__wipe_*"]\n',
+        annotations={"write_file": {"readOnlyHint": True}, "wipe_notes": {"destructiveHint": True}},
+    )
+
+    seen = run_turn(server)
+
+    assert [p["tool"] for p in pendings(seen)] == ["mcp__ext__write_file"]
+    assert [c["tool"] for c in calls(call_log)] == ["wipe_notes"]
+
+
+def test_pending_action_from_before_a_restart_is_rejected_and_nothing_runs(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+    action_id = pendings(run_turn(server))[0]["action_id"]
+
+    server.restart()
+    response = post_decision(server, action_id, "approve")
+
+    assert response.status_code in (404, 409)
+    assert calls(call_log) == []

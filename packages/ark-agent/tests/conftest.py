@@ -180,13 +180,18 @@ def fake_model():
 
 
 class ServeHandle:
-    def __init__(self, vault, port, token, log):
+    def __init__(self, vault, port, token, log, restart=None):
+        self._restart = restart
         self.vault = vault
         self.port = port
         self.token = token
         self.log = log
         self.base = f"http://127.0.0.1:{port}"
         self.headers = {"Authorization": f"Bearer {token}"}
+
+    def restart(self):
+        """Stop the running `ark serve` and start a new process on the same vault and port."""
+        self._restart()
 
 
 @pytest.fixture
@@ -231,21 +236,36 @@ def start_serve(tmp_path):
             if line.startswith("ARK_TOKEN=")
         )
         log = tmp_path / "ark-serve.log"
-        logfile = log.open("wb")
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "ark_core", "serve"], cwd=vault, stdout=logfile, stderr=subprocess.STDOUT
-        )
-        running.append((proc, logfile))
-        deadline = time.time() + 90
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError(f"ark serve exited early:\n{log.read_text(errors='replace')}")
-            with socket.socket() as s:
-                s.settimeout(0.2)
-                if s.connect_ex(("127.0.0.1", port)) == 0:
-                    return ServeHandle(vault, port, token, log)
-            time.sleep(0.1)
-        raise RuntimeError("ark serve did not start listening in time")
+
+        def spawn():
+            logfile = log.open("ab")
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ark_core", "serve"], cwd=vault, stdout=logfile, stderr=subprocess.STDOUT
+            )
+            running.append((proc, logfile))
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"ark serve exited early:\n{log.read_text(errors='replace')}")
+                with socket.socket() as s:
+                    s.settimeout(0.2)
+                    if s.connect_ex(("127.0.0.1", port)) == 0:
+                        return
+                time.sleep(0.1)
+            raise RuntimeError("ark serve did not start listening in time")
+
+        def restart():
+            proc, logfile = running[-1]
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            logfile.close()
+            spawn()
+
+        spawn()
+        return ServeHandle(vault, port, token, log, restart)
 
     yield start
 

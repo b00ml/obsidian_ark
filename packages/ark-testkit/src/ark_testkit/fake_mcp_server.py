@@ -3,12 +3,13 @@
 from pathlib import Path
 
 
-def create_fake_server(call_log: Path, tools: list[str]) -> str:
+def create_fake_server(call_log: Path, tools: list[str], annotations: dict | None = None) -> str:
     """Generate a fake MCP server script that records calls.
 
     Args:
         call_log: Path where tool calls will be recorded as JSON
         tools: List of tool names the server should expose
+        annotations: Optional tool name -> MCP annotations dict (for example readOnlyHint)
 
     Returns:
         Python source code for the fake server
@@ -27,6 +28,7 @@ from mcp.server.mcpserver import MCPServer
 
 CALL_LOG = Path(r"{str(call_log)}")
 TOOLS_SET = set({repr(tools)})
+ANNOTATIONS = {repr(annotations or {})}
 
 
 class FakeMCPServer(MCPServer):
@@ -34,7 +36,7 @@ class FakeMCPServer(MCPServer):
 
     async def list_tools(self):
         """List available fake tools."""
-        from mcp.types import Tool
+        from mcp.types import Tool, ToolAnnotations
         return [
             Tool(
                 name=name,
@@ -43,7 +45,8 @@ class FakeMCPServer(MCPServer):
                     "type": "object",
                     "properties": {{}},
                     "additionalProperties": True
-                }}
+                }},
+                annotations=ToolAnnotations(**ANNOTATIONS[name]) if name in ANNOTATIONS else None
             )
             for name in TOOLS_SET
         ]
