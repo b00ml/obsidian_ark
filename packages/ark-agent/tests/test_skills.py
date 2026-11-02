@@ -35,3 +35,44 @@ This is test content.
     assert len(skills) == 1
     assert skills[0]["name"] == "test-skill"
     assert skills[0]["description"] == "A test skill"
+
+
+def test_discovers_skills_from_all_three_locations(tmp_path):
+    """Skills are discovered from installation, vault, and user home directories."""
+    # Arrange: create skills in all three locations
+    install_dir = tmp_path / "install"
+    (install_dir / "skills" / "skill-a" ).mkdir(parents=True)
+    (install_dir / "skills" / "skill-a" / "SKILL.md").write_text("""---
+name: skill-a
+description: From installation
+---
+Content A
+""")
+
+    vault = tmp_path / "vault"
+    (vault / ".agents" / "skills" / "skill-b").mkdir(parents=True)
+    (vault / ".agents" / "skills" / "skill-b" / "SKILL.md").write_text("""---
+name: skill-b
+description: From vault
+---
+Content B
+""")
+
+    user_home = tmp_path / "home"
+    (user_home / ".agents" / "skills" / "skill-c").mkdir(parents=True)
+    (user_home / ".agents" / "skills" / "skill-c" / "SKILL.md").write_text("""---
+name: skill-c
+description: From user home
+---
+Content C
+""")
+
+    # Act
+    from ark_agent.skills import discover_skills
+    skills = discover_skills(install_dir, vault, user_home)
+
+    # Assert: found all three skills
+    assert len(skills) == 3
+    skill_names = {s["name"] for s in skills}
+    assert skill_names == {"skill-a", "skill-b", "skill-c"}
+
