@@ -105,7 +105,7 @@ Python 部分用一个 uv workspace 管理，不改 `sys.path`。插件用 npm �
 | ark serve | `/mcp`：MCP Streamable HTTP，Core 工具和 Ark 插件工具都在这里；`/v1/chat/completions`：OpenAI 兼容 SSE（M2）；`/v1/plugins/<name>/...`：插件界面接口（M2） | `127.0.0.1:8650` |
 | 扩展 | MCP stdio，只被 Core 连接 | 由 `ark serve` 按 `[core] extensions` 作为子进程拉起，宿主不直接连 |
 
-M0、M1 的 `ark serve` 只有 `/mcp`；M2 起 agent 和插件宿主加进同一个进程。`ark.toml` 里不启用 agent 时，进程只提供 Core 工具。
+M0、M1 的 `ark serve` 只有 `/mcp`；M2a 起 agent 加进同一个进程（`/v1/models`、`/v1/chat/completions`、`/v1/actions/<id>`，仅在 `ark.toml` 配了 `[model] chat` 时加载，否则 `/v1/*` 返回 404“未配置对话模型”），插件宿主随 M2b 加入。`ark.toml` 里不启用 agent 时，进程只提供 Core 工具。M2a 已实现，人工验收见 `docs/acceptance-obsidian-m2a.md`，尚未验收。
 
 HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Bearer token：`ark init` 生成 token 写入 `.env`，宿主配置引用它。本机其他进程和浏览器页面也能访问 `127.0.0.1`，所以本机不免 token。
 
@@ -186,7 +186,7 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `history` | `path?, source?, limit=20, diff=false` | 列出 ark 产生的快照；`source` 按来源筛选（宿主名或 `plugin:<name>`）；`diff=true` 时附带改动，供历史面板查看。M1 的实现只有 `path, limit, diff`，`source` 筛选随 M2a 加入 |
+| `history` | `path?, source?, limit=20, diff=false` | 列出 ark 产生的快照；`source` 按来源筛选（宿主名或 `plugin:<name>`）；`diff=true` 时附带改动，供历史面板查看。M1 的实现只有 `path, limit, diff`，`source` 筛选随 M2a 加入。agent 一轮对话的多次写入合并为一个快照（`source` 为 `ark-agent`）；历史面板撤销需二次确认。
 | `undo` | `commit` 或 `from, to` | 撤销一个快照或一段连续快照，不改写历史（git 实现为 `git revert`） |
 
 规则：
@@ -396,9 +396,9 @@ Skill 都放在 `skills/<name>/SKILL.md`，所有宿主共用。Obsidian、Claud
 |---|---|---|---|
 | `ark-protocol` | 教宿主什么时候调 `resume`、`checkpoint`、`remember`，以及推断和确认的规则。外部宿主必装 | context、memory | M1 |
 | `ask` | 默认只读：多轮检索后回答，带出处；资料不足时明确说明 | `search` `read` `links`；M1 再接入 `recall` | M0 |
-| `summarize` | M1 先在宿主里总结视频、文章并写成笔记；M2 加上总结当前笔记 | 采集扩展、`write`；M2 加 `read` | M1 |
-| `organize` | 整理：补链接、打标签、移动归档，直接执行，可撤销 | `links` `set_props` `move` | M2 |
-| `review-memory` | 和用户一起过一遍最近的推断，逐条确认或驳回 | memory | M2 |
+| `summarize` | M1 先在宿主里总结视频、文章并写成笔记；M2a 加上总结当前笔记 | 采集扩展、`write`；M2a 加 `read` | M1 |
+| `organize` | 整理：补链接、打标签、移动归档，直接执行，可撤销 | `links` `set_props` `move` | M2a |
+| `review-memory` | 和用户一起过一遍最近的推断，逐条确认或驳回 | memory | M2a |
 | `report` | 把一组笔记汇编成报告或综述 | `search` `read` `write` | MVP 之后 |
 | `draft` | 基于笔记起草文章或回复 | `recall` `write` | MVP 之后 |
 | `quiz` | 从笔记出题自测 | `search` `read` | MVP 之后 |
@@ -582,7 +582,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 |---|---|---|
 | M0 | ark-core 的 vault 和 history，单个常驻 MCP HTTP 服务（含实例锁和 token），`ask` Skill；资料限 Markdown 正文及基础元数据 | 先在 Claude Code 接上真实 vault，普通问答只读且带出处、资料不足时说明；用户要求后能写笔记并撤销写入；完成真实问题验收，随后在 Codex、dsh 验证同一服务与 Skill |
 | M1 | context 和 memory，`ark-protocol` Skill；采集扩展 ark-bili、ark-article，`summarize` Skill，AstrBot 接入 | 在 QQ 里发一个 B 站链接或文章链接，生成笔记，然后在 Claude Code 里能检索到并接着讨论；A 设备保存话题断点后 B 设备能恢复；抽取失败不影响已保存断点；抽取全部为 `inferred`；模型修订不覆盖已确认记忆；过期并发更新待合并；普通检索不混入状态和日志 |
-| M2a | ark-agent 进入 `ark serve` 进程（loop、`/v1`、外部写动作确认流程），ark-obsidian 基础面板（聊天、命令、记忆面板、历史面板），`organize` `review-memory`，`summarize` 加总结当前笔记 | 在 Obsidian 里完成"总结当前笔记 → 不满意就撤销"，一轮对话的多次写入只产生一个快照；在记忆面板里确认或驳回推断；调用一个不在免确认名单里的工具时出现确认卡片，拒绝后不执行 |
+| M2a | ark-agent 进入 `ark serve` 进程（loop、`/v1`、外部写动作确认流程），ark-obsidian 基础面板（聊天、命令、记忆面板、历史面板），`organize` `review-memory`，`summarize` 加总结当前笔记 | 在 Obsidian 里完成"总结当前笔记 → 不满意就撤销"，一轮对话的多次写入只产生一个快照；在记忆面板里确认或驳回推断；调用一个不在免确认名单里的工具时出现确认卡片，拒绝后不执行（已实现，待人工验收，清单见 `docs/acceptance-obsidian-m2a.md`） |
 | M2b | 调度器（含补跑）、插件宿主和 `ctx` 接口草案、插件发现和启用、ark-obsidian 插件视图加载；用第一个插件任务管理检验接口 | 在任务视图里加一个任务，到点收到提醒，关掉 `ark serve` 错过的提醒在启动后补发一次；在 Claude Code 里问"今天有什么任务"能查到；停用任务插件后 Ark 其余功能不受影响 |
 | M3 | 邮件 MCP；产出工坊插件（每日摘要作为第一个模板）；采集插件（信息源管理和定时轮询） | 在 Obsidian 里让 agent 把一篇笔记的摘要发到自己邮箱，确认后才发出；在工坊里启用每日摘要后按时收到邮件；添加一个 B 站 UP 主作为信息源，新视频自动进收件箱 |
 

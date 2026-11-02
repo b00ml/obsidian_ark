@@ -108,6 +108,39 @@ uv run pytest
 
 示例在 [examples/astrbot/](examples/astrbot/)：`mcp_server.json` 是 MCP 配置（只有 `ark-core` 一个 server，用 `streamable_http` 加 `Authorization: Bearer`；采集工具由 Core 拉起扩展后一并发布），`persona.md` 是人格提示词。AstrBot 默认没有开 Computer Use，模型读不到 `SKILL.md`，所以人格提示词由 `ark-protocol`、`ask`、`summarize` 三个 Skill 的正文按固定顺序拼成；改了 Skill 后运行 `python examples/astrbot/build_persona.py` 重新生成，`test_host_examples.py` 在两边不一致时失败。部署前提（AstrBot 与 `ark serve` 同机、源码部署、不开 Computer Use）和配置步骤见 [examples/astrbot/README.md](examples/astrbot/README.md)。
 
+## 接入 Obsidian（M2a）
+
+**状态：待验收。** 自带 agent 与 Obsidian 插件已实现，手动验收清单见 [docs/acceptance-obsidian-m2a.md](docs/acceptance-obsidian-m2a.md)，通过前不标"支持"。
+
+安装插件：
+
+```
+cd packages/ark-obsidian
+npm ci
+npm run build
+```
+
+把 `main.js`、`manifest.json`（有 `styles.css` 时一并）复制到 `<vault>/.obsidian/plugins/ark/`，在 Obsidian 里启用，设置 Core 地址（默认 `http://127.0.0.1:8650`）和 token（vault `.env` 里的 `ARK_TOKEN`）。
+
+聊天面板需要在 `ark.toml` 配 `[model] chat`（可选 `chat_api_base`），API key 放 `.env`；不配时记忆面板和历史面板仍可用，聊天面板提示未配置对话模型。不在 `[actions] auto_approve` 名单内的外部工具会弹出确认卡片。外部 MCP 服务写在 `ark.toml` 旁的 `mcp.json`。
+
+
+## 接入 Obsidian（M2a）
+
+**状态：待验收。** 自带 agent 与 Obsidian 插件已实现，手动验收清单见 [docs/acceptance-obsidian-m2a.md](docs/acceptance-obsidian-m2a.md)，通过前不标"支持"。
+
+安装插件：
+
+```
+cd packages/ark-obsidian
+npm ci
+npm run build
+```
+
+把 `main.js`、`manifest.json`（有 `styles.css` 时一并）复制到 `<vault>/.obsidian/plugins/ark/`，在 Obsidian 里启用，设置 Core 地址（默认 `http://127.0.0.1:8650`）和 token（vault `.env` 里的 `ARK_TOKEN`）。
+
+聊天面板需要在 `ark.toml` 配 `[model] chat`（可选 `chat_api_base`），API key 放 `.env`；不配时记忆面板和历史面板仍可用，聊天面板提示未配置对话模型。不在 `[actions] auto_approve` 名单内的外部工具会弹出确认卡片。外部 MCP 服务写在 `ark.toml` 旁的 `mcp.json`。
+
 ## Codex 与 dsh 的手动验收
 
 Claude Code、dsh 两个宿主通过 M0 验收并记录版本，是首次公开发布的前提，两者已于 2026-11-01 通过（见各自章节）；Codex 已跳过，不在前提内，通过验收前不标"已支持"。验收手动做，不进 CI。
