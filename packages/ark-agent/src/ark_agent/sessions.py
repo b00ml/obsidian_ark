@@ -1,6 +1,7 @@
 """Session management for agent chat sessions."""
 
 import asyncio
+import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -17,12 +18,14 @@ class SessionManager:
         self,
         config: Config,
         vault: Path,
-        timeout_minutes: int = 30,
+        timeout_minutes: float | None = None,
         usage_tracker: UsageTracker | None = None,
         run_log: RunLog | None = None,
     ):
         self.config = config
         self.vault = vault
+        if timeout_minutes is None:
+            timeout_minutes = float(os.getenv("ARK_SESSION_TIMEOUT_MINUTES", "30"))
         self.timeout_minutes = timeout_minutes
         self.usage_tracker = usage_tracker or UsageTracker(vault)
         self.run_log = run_log or RunLog(vault)
@@ -53,11 +56,22 @@ class SessionManager:
             return agent
 
     async def _cleanup_expired(self) -> None:
-        """Remove sessions that have timed out."""
+        """Remove sessions that have timed out, saving checkpoints first."""
         cutoff = datetime.now() - timedelta(minutes=self.timeout_minutes)
         expired = [sid for sid, (_, last_access) in self._sessions.items() if last_access < cutoff]
         for sid in expired:
+            agent, _ = self._sessions[sid]
+            # Save checkpoint before removing (best-effort, ignore errors)
+            try:
+                await agent.checkpoint()
+            except Exception:
+                pass  # Timeout cleanup is best-effort
             del self._sessions[sid]
+
+    def remove(self, session_id: str) -> None:
+        """Remove a session from memory (used after explicit end)."""
+        if session_id in self._sessions:
+            del self._sessions[session_id]
 
     async def get(self, session_id: str) -> Agent | None:
         """Get existing session without creating."""

@@ -84,6 +84,9 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         async def event_stream() -> AsyncIterator[str]:
             """Stream SSE events. Budget checks and run logging happen inside the agent."""
             try:
+                # Emit session event first
+                yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
+
                 async for event in agent.run_turn(messages):
                     if event["type"] == "chat.completion.chunk":
                         yield f"data: {json.dumps(event['data'])}\n\n"
@@ -98,5 +101,28 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
                 yield "data: [DONE]\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @router.post("/sessions/{session_id}/end")
+    async def end_session(session_id: str) -> dict:
+        """End a session and save checkpoint.
+
+        Returns:
+            dict with keys:
+                - session_id
+                - status: "saved" | "pending" | "skipped"
+                - reason: Optional explanation for skipped/pending
+                - extract_result: Extraction result from Core (if status != "skipped")
+        """
+        agent = await session_manager.get(session_id)
+        if agent is None:
+            raise HTTPException(status_code=404, detail="session not found")
+
+        # Save checkpoint
+        result = await agent.checkpoint()
+
+        # Remove session from memory
+        session_manager.remove(session_id)
+
+        return {"session_id": session_id, **result}
 
     return router
