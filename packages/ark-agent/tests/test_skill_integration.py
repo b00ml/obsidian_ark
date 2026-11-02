@@ -1,12 +1,8 @@
 """Integration tests for skill discovery and loading via /v1."""
-import json
 from pathlib import Path
 
 import pytest
 
-from ark_agent.sessions import SessionManager
-from ark_agent.usage import UsageTracker
-from ark_agent.v1 import create_router
 from ark_core.config import load_config
 
 
