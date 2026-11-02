@@ -1,12 +1,16 @@
 """External MCP server connection management."""
 
 import json
+import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
+
+logger = logging.getLogger(__name__)
 
 
 def read_mcp_config(vault: Path) -> dict[str, Any]:
@@ -24,53 +28,41 @@ def read_mcp_config(vault: Path) -> dict[str, Any]:
     if not mcp_json_path.exists():
         return {}
 
-    content = mcp_json_path.read_text(encoding="utf-8")
-
-    # Expand ${VAR} references
-    expanded = expand_variables(content)
-
-    # Return empty dict if expansion failed (undefined vars)
-    if expanded is None:
-        return {}
-
     try:
-        config = json.loads(expanded)
-        return config.get("mcpServers", {})
+        config = json.loads(mcp_json_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
+        logger.warning("mcp.json is not valid JSON; no external MCP servers loaded")
         return {}
 
+    servers = {}
+    for name, server in config.get("mcpServers", {}).items():
+        missing: list[str] = []
+        expanded = _expand_value(server, missing)
+        if missing:
+            logger.warning(
+                "skipping MCP server %r: undefined variable(s) %s", name, ", ".join(sorted(set(missing)))
+            )
+            continue
+        servers[name] = expanded
+    return servers
 
-def expand_variables(text: str) -> str | None:
-    """Expand ${VAR} references in text with environment variables.
 
-    Args:
-        text: Text containing ${VAR} references
+def _expand_value(value: Any, missing: list[str]) -> Any:
+    """Expand ${VAR} in every string inside value; names of undefined variables are added to missing."""
+    if isinstance(value, str):
+        def replace(match):
+            var_name = match.group(1)
+            if var_name not in os.environ:
+                missing.append(var_name)
+                return match.group(0)
+            return os.environ[var_name]
 
-    Returns:
-        Expanded text, or None if any variable is undefined
-    """
-    import re
-
-    def replace_var(match):
-        var_name = match.group(1)
-        value = os.environ.get(var_name)
-        if value is None:
-            # Return None marker to signal undefined variable
-            return None
-        return value
-
-    # Find all ${VAR} patterns
-    pattern = r'\$\{([^}]+)\}'
-
-    # Check if any variables are undefined
-    for match in re.finditer(pattern, text):
-        var_name = match.group(1)
-        if var_name not in os.environ:
-            return None
-
-    # Expand all variables
-    result = re.sub(pattern, replace_var, text)
-    return result
+        return re.sub(r"\$\{([^}]+)\}", replace, value)
+    if isinstance(value, list):
+        return [_expand_value(v, missing) for v in value]
+    if isinstance(value, dict):
+        return {k: _expand_value(v, missing) for k, v in value.items()}
+    return value
 
 
 class ExternalMCPManager:
