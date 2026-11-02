@@ -232,9 +232,10 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "litellm" },
+    { name = "pyyaml" },
 ]
 
-[package.optional-dependencies]
+[package.dev-dependencies]
 dev = [
     { name = "ark-testkit" },
     { name = "pytest" },
@@ -243,13 +244,17 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "ark-core", editable = "packages/ark-core" },
-    { name = "ark-testkit", marker = "extra == 'dev'", editable = "packages/ark-testkit" },
     { name = "fastapi", specifier = ">=0.100.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "litellm", specifier = ">=1.0.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "pyyaml", specifier = ">=6.0.0" },
 ]
-provides-extras = ["dev"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "ark-testkit", editable = "packages/ark-testkit" },
+    { name = "pytest" },
+]
 
 [[package]]
 name = "ark-article"
