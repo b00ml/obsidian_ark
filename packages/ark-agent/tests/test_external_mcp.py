@@ -3,6 +3,7 @@
 import json
 import os
 import pytest
+import sys
 
 
 @pytest.mark.anyio
@@ -102,3 +103,36 @@ async def test_mcp_json_skip_server_with_undefined_var(tmp_path):
 
     # Should skip the entire config
     assert servers == {}
+
+
+@pytest.mark.anyio
+async def test_fake_external_server_records_calls(tmp_path):
+    """Fake external MCP server records tool calls to a file."""
+    from ark_testkit.fake_mcp_server import create_fake_server
+    from mcp import Client
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    call_log = tmp_path / "calls.json"
+    server_script = create_fake_server(call_log, tools=["test_tool"])
+
+    # Write server script
+    server_path = tmp_path / "fake_server.py"
+    server_path.write_text(server_script, encoding="utf-8")
+
+    # Run server and call tool using Client correctly
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[str(server_path)],
+        env={}
+    )
+
+    async with Client(stdio_client(params)) as client:
+        # Call tool
+        result = await client.call_tool("test_tool", {"arg1": "value1"})
+
+        # Check call was recorded
+        assert call_log.exists()
+        calls = json.loads(call_log.read_text(encoding="utf-8"))
+        assert len(calls) == 1
+        assert calls[0]["tool"] == "test_tool"
+        assert calls[0]["arguments"] == {"arg1": "value1"}
