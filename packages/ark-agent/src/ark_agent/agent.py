@@ -7,6 +7,7 @@ from typing import AsyncIterator
 import litellm
 from mcp.types import Tool
 
+from ark_agent.skills import discover_skills, load_skill
 from ark_core.config import Config
 from ark_core.inprocess import connect_inprocess
 
@@ -14,12 +15,25 @@ from ark_core.inprocess import connect_inprocess
 class Agent:
     """Executes agent turns with LLM streaming and MCP tool calls."""
 
-    def __init__(self, config: Config, session_id: str, vault: Path, max_steps: int = 20):
+    def __init__(
+        self,
+        config: Config,
+        session_id: str,
+        vault: Path,
+        max_steps: int = 20,
+        install_dir: Path | None = None,
+    ):
         self.config = config
         self.session_id = session_id
         self.vault = vault
         self.max_steps = max_steps
         self._step = 0
+
+        # Discover skills from installation, vault, and user home
+        if install_dir is None:
+            # Default to package parent directory (assumes ark-v2/packages/ark-agent)
+            install_dir = Path(__file__).parent.parent.parent.parent
+        self.skills = discover_skills(install_dir, vault, Path.home())
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
         """Execute one agent turn: stream LLM response with tool calls."""
@@ -107,13 +121,22 @@ class Agent:
 
                     yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
-                    # Strip mcp__ark-core__ prefix before calling MCP
-                    mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
-                    try:
-                        result = await session.call_tool(mcp_tool_name, arguments)
-                        result_text = self._format_tool_result(result)
-                    except Exception as e:
-                        result_text = f"Error: {str(e)}"
+                    # Handle local tool: ark_load_skill
+                    if tool_name == "ark_load_skill":
+                        try:
+                            skill_name = arguments.get("name", "")
+                            content = load_skill(skill_name, self.skills)
+                            result_text = content
+                        except Exception as e:
+                            result_text = f"Error: {str(e)}"
+                    else:
+                        # Strip mcp__ark-core__ prefix before calling MCP
+                        mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
+                        try:
+                            result = await session.call_tool(mcp_tool_name, arguments)
+                            result_text = self._format_tool_result(result)
+                        except Exception as e:
+                            result_text = f"Error: {str(e)}"
 
                     yield {"type": "ark.tool_result", "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text}}
 
@@ -127,6 +150,29 @@ class Agent:
     def _format_tools_for_litellm(self, mcp_tools: list[Tool]) -> list[dict]:
         """Convert MCP tools to OpenAI function calling format."""
         tools = []
+
+        # Add ark_load_skill as a local tool
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "ark_load_skill",
+                    "description": "Load the full content of a Skill by name",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": "Name of the skill to load",
+                            },
+                        },
+                        "required": ["name"],
+                    },
+                },
+            }
+        )
+
+        # Add MCP tools with prefix
         for tool in mcp_tools:
             tools.append(
                 {
@@ -155,3 +201,23 @@ class Agent:
             text = text[:10000] + "\n... (truncated)"
 
         return text
+
+
+    def _call_local_tool(self, tool_name: str, arguments: dict) -> str:
+        """Call a local tool (not MCP).
+
+        Args:
+            tool_name: Name of the local tool
+            arguments: Tool arguments
+
+        Returns:
+            Tool result as string
+        """
+        if tool_name == "ark_load_skill":
+            try:
+                skill_name = arguments.get("name", "")
+                return load_skill(skill_name, self.skills)
+            except Exception as e:
+                return f"Error: {str(e)}"
+        else:
+            return f"Error: Unknown local tool: {tool_name}"
