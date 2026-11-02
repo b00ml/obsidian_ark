@@ -1,0 +1,9 @@
+{
+  "id": "ark",
+  "name": "Ark",
+  "version": "0.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Ark knowledge base interface",
+  "author": "Ark contributors",
+  "isDesktopOnly": true
+}
