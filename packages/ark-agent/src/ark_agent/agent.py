@@ -11,6 +11,7 @@ from ark_agent.skills import discover_skills, load_skill
 from ark_core.config import Config
 from ark_core.inprocess import connect_inprocess
 
+from .external_mcp import ExternalMCPManager
 from .run_log import RunLog
 from .usage import UsageTracker
 
@@ -41,6 +42,15 @@ class Agent:
             # Default to package parent directory (assumes ark-v2/packages/ark-agent)
             install_dir = Path(__file__).parent.parent.parent.parent
         self.skills = discover_skills(install_dir, vault, Path.home())
+
+        # Initialize external MCP manager
+        self.external_mcp = ExternalMCPManager(vault)
+        # Synchronously read config, actual connection happens in run_turn
+        from ark_agent.external_mcp import read_mcp_config
+        server_configs = read_mcp_config(vault)
+        # Store external tools list (will be populated after connection)
+        self.external_tools = []
+        self._external_servers_connected = False
 
 
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
