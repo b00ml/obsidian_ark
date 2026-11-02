@@ -113,8 +113,11 @@ def serve(config: Config) -> None:
 
             usage_tracker = UsageTracker(config.vault)
             session_manager = SessionManager(config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker)
-            v1_router = create_router(config, session_manager, usage_tracker)
-            app.mount("/v1", v1_router)
+            from fastapi import FastAPI
+
+            v1_app = FastAPI()
+            v1_app.include_router(create_router(config, session_manager, usage_tracker))
+            app.mount("/", v1_app)  # the router already carries the /v1 prefix
         except ImportError:
             # ark-agent not installed, /v1/* will 404
             pass

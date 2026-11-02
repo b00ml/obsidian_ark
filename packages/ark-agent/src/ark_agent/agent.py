@@ -7,6 +7,7 @@ from typing import AsyncIterator
 import litellm
 from mcp.types import Tool
 
+from ark_agent.confirmation import needs_confirmation, PendingAction
 from ark_agent.skills import discover_skills, load_skill
 from ark_core.config import Config
 from ark_core.inprocess import connect_inprocess
@@ -46,6 +47,9 @@ class Agent:
 
         # Use shared external MCP manager if provided, otherwise create one
         self.external_mcp = external_mcp or ExternalMCPManager(vault)
+
+        # Track pending actions awaiting confirmation
+        self.pending_actions: dict[str, PendingAction] = {}
         # Store external tools list (will be populated per-turn)
         self.external_tools = []
 
@@ -214,6 +218,55 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
 
                     yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
+                    # Check if confirmation is needed
+                    if needs_confirmation(tool_name):
+                        # Create pending action
+                        pending = PendingAction(tool_name, arguments, tool_call["id"])
+                        self.pending_actions[pending.action_id] = pending
+
+                        # Emit pending action event
+                        yield {
+                            "type": "ark.pending_action",
+                            "data": {
+                                "action_id": pending.action_id,
+                                "tool_name": tool_name,
+                                "arguments": arguments,
+                                "call_id": tool_call["id"],
+                            },
+                        }
+
+                        # Wait for user decision
+                        decision = await pending.wait_for_decision()
+
+                        # Record the decision in run log
+                        self.run_log.record_confirmation(turn_id, tool_name, decision == "approve")
+
+                        # Clean up pending action
+                        self.pending_actions.pop(pending.action_id, None)
+
+                        if decision == "reject":
+                            result_text = "User rejected this action"
+                            success = False
+                            self.run_log.record_tool_call(turn_id, tool_name, arguments, success)
+                            yield {
+                                "type": "ark.tool_result",
+                                "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text},
+                            }
+                            tool_results.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result_text})
+                            continue
+
+                        if decision == "expired":
+                            result_text = "Confirmation expired"
+                            success = False
+                            self.run_log.record_tool_call(turn_id, tool_name, arguments, success)
+                            yield {
+                                "type": "ark.tool_result",
+                                "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text},
+                            }
+                            tool_results.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result_text})
+                            continue
+
+                    # Execute the tool
                     success = True
                     # Handle local tool: ark_load_skill
                     if tool_name == "ark_load_skill":
@@ -225,10 +278,17 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                             result_text = f"Error: {str(e)}"
                             success = False
                     else:
-                        # Strip mcp__ark-core__ prefix before calling MCP
+                        client = None
                         mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
+                        if not tool_name.startswith("mcp__ark-core__"):
+                            # mcp__<server>__<tool> from an external server connected for this turn
+                            _, _, rest = tool_name.partition("mcp__")
+                            server_name, _, ext_tool = rest.partition("__")
+                            entry = self.external_mcp.servers.get(server_name)
+                            if entry:
+                                client, mcp_tool_name = entry["client"], ext_tool
                         try:
-                            result = await session.call_tool(mcp_tool_name, arguments)
+                            result = await (client or session).call_tool(mcp_tool_name, arguments)
                             result_text = self._format_tool_result(result)
                             success = not getattr(result, "isError", False)
                         except Exception as e:

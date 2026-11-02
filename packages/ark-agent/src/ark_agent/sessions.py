@@ -88,6 +88,13 @@ class SessionManager:
                 return agent
             return None
 
+    def find_pending(self, action_id: str):
+        """The pending action with this id in any live session, or None."""
+        for agent, _ in self._sessions.values():
+            if action_id in agent.pending_actions:
+                return agent.pending_actions[action_id]
+        return None
+
     def count(self) -> int:
         """Return number of active sessions."""
         return len(self._sessions)

@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from typing import AsyncIterator
+from typing import AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -34,6 +34,12 @@ class ChatCompletionRequest(BaseModel):
     messages: list[Message]
     stream: bool = False
     ark: ArkExtensions = Field(default_factory=ArkExtensions)
+
+
+class ActionDecision(BaseModel):
+    """Body of POST /v1/actions/<id>."""
+
+    decision: Literal["approve", "reject"]
 
 
 class Model(BaseModel):
@@ -105,5 +111,13 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
                 yield "data: [DONE]\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @router.post("/actions/{action_id}")
+    async def decide_action(action_id: str, body: ActionDecision):
+        """Approve or reject a pending write; unknown, already decided and expired ids are 409."""
+        pending = session_manager.find_pending(action_id)
+        if pending is None or not pending.resolve(body.decision):
+            raise HTTPException(status_code=409, detail="No such pending action")
+        return {"action_id": action_id, "decision": body.decision}
 
     return router

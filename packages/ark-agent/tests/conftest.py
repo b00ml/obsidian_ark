@@ -177,3 +177,82 @@ def fake_model():
     model = FakeModel()
     yield model
     model.close()
+
+
+class ServeHandle:
+    def __init__(self, vault, port, token, log):
+        self.vault = vault
+        self.port = port
+        self.token = token
+        self.log = log
+        self.base = f"http://127.0.0.1:{port}"
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def start_serve(tmp_path):
+    """Factory: run a real `ark serve` (with /v1) on a fresh git vault.
+
+    `toml` is appended after `[core]`; `env` is appended to `.env`; `files` maps vault-relative
+    paths to text written before the server starts (for example `mcp.json`).
+    """
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    running = []
+
+    def start(toml: str = "", env: str = "", files: dict | None = None) -> ServeHandle:
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+        (vault / "note.md").write_text("# note\n", encoding="utf-8")
+        subprocess.run([*git, "init", "-q"], cwd=vault, check=True, capture_output=True)
+        subprocess.run([*git, "add", "-A"], cwd=vault, check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "-m", "initial"], cwd=vault, check=True, capture_output=True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        (vault / "ark.toml").write_text(
+            f'vault = "{vault.as_posix()}"\n\n[core]\nlisten = "127.0.0.1:{port}"\n{toml}',
+            encoding="utf-8",
+        )
+        subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=vault, check=True, capture_output=True)
+        with (vault / ".env").open("a", encoding="utf-8", newline="\n") as f:
+            f.write(env)
+        for rel, text in (files or {}).items():
+            path = vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+        token = next(
+            line.partition("=")[2]
+            for line in (vault / ".env").read_text(encoding="utf-8").splitlines()
+            if line.startswith("ARK_TOKEN=")
+        )
+        log = tmp_path / "ark-serve.log"
+        logfile = log.open("wb")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ark_core", "serve"], cwd=vault, stdout=logfile, stderr=subprocess.STDOUT
+        )
+        running.append((proc, logfile))
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"ark serve exited early:\n{log.read_text(errors='replace')}")
+            with socket.socket() as s:
+                s.settimeout(0.2)
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    return ServeHandle(vault, port, token, log)
+            time.sleep(0.1)
+        raise RuntimeError("ark serve did not start listening in time")
+
+    yield start
+
+    for proc, logfile in running:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        logfile.close()
