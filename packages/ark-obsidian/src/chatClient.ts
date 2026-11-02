@@ -1,0 +1,233 @@
+/**
+ * SSE client for `/v1/chat/completions` endpoint.
+ * Parses standard `data: {...}` lines and `event: ark.*` lines.
+ */
+
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+}
+
+export interface ChatRequest {
+  messages: ChatMessage[];
+  stream: true;
+  ark?: {
+    session_id?: string;
+    thread?: string;
+  };
+}
+
+export interface ArkSessionEvent {
+  type: 'ark.session';
+  session_id: string;
+  thread: string | null;
+}
+
+export interface ArkToolCallEvent {
+  type: 'ark.tool_call';
+  call_id: string;
+  tool: string;
+  arguments: string;
+}
+
+export interface ArkToolResultEvent {
+  type: 'ark.tool_result';
+  call_id: string;
+  ok: boolean;
+  result: string;
+}
+
+export interface ArkPendingActionEvent {
+  type: 'ark.pending_action';
+  action_id: string;
+  tool: string;
+  arguments: string;
+}
+
+export interface ArkSnapshotEvent {
+  type: 'ark.snapshot';
+  commit: string;
+  files: number;
+}
+
+export interface ArkErrorEvent {
+  type: 'ark.error';
+  code: string;
+  message: string;
+}
+
+export interface StreamChunk {
+  delta: string;
+}
+
+export type SSEEvent =
+  | ArkSessionEvent
+  | ArkToolCallEvent
+  | ArkToolResultEvent
+  | ArkPendingActionEvent
+  | ArkSnapshotEvent
+  | ArkErrorEvent
+  | StreamChunk;
+
+interface ParsedLine {
+  eventType: string | null;
+  data: string | null;
+}
+
+/**
+ * Parse an SSE text stream and yield events.
+ * Handles cross-chunk line splits.
+ */
+export async function* parseSSE(stream: ReadableStream<Uint8Array>): AsyncIterable<SSEEvent> {
+  const decoder = new TextDecoder();
+  const reader = stream.getReader();
+  let buffer = '';
+  let currentEvent: string | null = null;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const parsed = parseLine(line, currentEvent);
+        if (parsed.eventType !== null) {
+          currentEvent = parsed.eventType;
+        }
+        if (parsed.data !== null) {
+          const event = buildEvent(currentEvent || '', parsed.data);
+          if (event) yield event;
+          currentEvent = null;
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function parseLine(line: string, currentEvent: string | null): ParsedLine {
+  if (line.startsWith('event: ')) {
+    return { eventType: line.slice(7).trim(), data: null };
+  }
+  if (line.startsWith('data: ')) {
+    return { eventType: null, data: line.slice(6) };
+  }
+  return { eventType: null, data: null };
+}
+
+function buildEvent(eventType: string, data: string): SSEEvent | null {
+  if (data === '[DONE]') return null;
+
+  if (eventType.startsWith('ark.')) {
+    try {
+      const parsed = JSON.parse(data);
+      return { type: eventType, ...parsed } as SSEEvent;
+    } catch {
+      return null;
+    }
+  }
+
+  // Standard OpenAI chunk: data: {"choices":[{"delta":{"content":"text"}}]}
+  try {
+    const chunk = JSON.parse(data);
+    const delta = chunk.choices?.[0]?.delta?.content;
+    if (typeof delta === 'string') {
+      return { delta };
+    }
+  } catch {}
+
+  return null;
+}
+
+/**
+ * Send a chat request and return the SSE stream.
+ */
+export async function sendChatRequest(
+  baseUrl: string,
+  token: string,
+  request: ChatRequest,
+  signal?: AbortSignal
+): Promise<ReadableStream<Uint8Array>> {
+  const url = `${baseUrl}/v1/chat/completions`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(request),
+    signal,
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status}: ${text}`);
+  }
+
+  if (!res.body) {
+    throw new Error('No response body');
+  }
+
+  return res.body;
+}
+
+/**
+ * Send an action decision (approve/reject).
+ */
+export async function sendActionDecision(
+  baseUrl: string,
+  token: string,
+  actionId: string,
+  decision: 'approve' | 'reject'
+): Promise<ReadableStream<Uint8Array>> {
+  const url = `${baseUrl}/v1/actions/${actionId}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ decision }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status}: ${text}`);
+  }
+
+  if (!res.body) {
+    throw new Error('No response body');
+  }
+
+  return res.body;
+}
+
+/**
+ * End a session and save checkpoint.
+ */
+export async function endSession(
+  baseUrl: string,
+  token: string,
+  sessionId: string
+): Promise<{ status: string; excerpt?: string }> {
+  const url = `${baseUrl}/v1/sessions/${sessionId}/end`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status}: ${text}`);
+  }
+
+  return res.json();
+}
