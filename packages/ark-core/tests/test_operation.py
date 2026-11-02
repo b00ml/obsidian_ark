@@ -381,3 +381,36 @@ def test_startup_recovery(start_ark):
 
 
 
+
+
+def test_pause_resume_interface(start_ark):
+    """Pause/resume interface is available for ticket 05 confirmation logic."""
+
+    async def run():
+        from ark_core.history import pause_operation, resume_operation
+
+        ark = start_ark()
+        vault = ark.vault
+
+        async with connect_inprocess(vault) as session:
+            # Write with operation ID
+            result = await session.call_tool(
+                "write",
+                {"path": "pause_test.md", "mode": "create", "content": "test"},
+                meta={"ark/operation": "op-pause-test"}
+            )
+            assert not result.is_error
+
+            # Pause should return True for existing operation
+            can_pause = pause_operation("op-pause-test")
+            assert can_pause is True
+
+            # Resume should return True for existing operation
+            can_resume = resume_operation("op-pause-test")
+            assert can_resume is True
+
+            # Both should return False for unknown operation ID
+            assert pause_operation("unknown-op") is False
+            assert resume_operation("unknown-op") is False
+
+    asyncio.run(run())

@@ -127,6 +127,37 @@ def get_operation_id() -> str | None:
         return _current_operation_id
 
 
+def pause_operation(operation_id: str) -> bool:
+    """Check if an operation can be paused.
+
+    Args:
+        operation_id: The operation ID to pause.
+
+    Returns:
+        True if the operation exists and can be paused.
+
+    This interface is reserved for ticket 05 confirmation pause logic.
+    The operation state is preserved when paused.
+    """
+    with _operation_lock:
+        return operation_id in _operations
+
+
+def resume_operation(operation_id: str) -> bool:
+    """Check if a paused operation can be resumed.
+
+    Args:
+        operation_id: The operation ID that was paused.
+
+    Returns:
+        True if the operation exists and can be resumed.
+
+    This interface is reserved for ticket 05 confirmation pause logic.
+    """
+    with _operation_lock:
+        return operation_id in _operations
+
+
 def _compute_content_hash(vault: Path, rel_path: str) -> str:
     """Compute SHA256 hash of file content."""
     content = (vault / rel_path).read_bytes()
