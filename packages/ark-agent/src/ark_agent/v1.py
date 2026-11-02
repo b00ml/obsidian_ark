@@ -4,7 +4,7 @@ import json
 import uuid
 from typing import AsyncIterator
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -51,12 +51,6 @@ class ModelsResponse(BaseModel):
 
     object: str = "list"
     data: list[Model]
-
-
-class RunsResponse(BaseModel):
-    """Runs list response."""
-
-    runs: list[dict]
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -160,11 +154,5 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
                 )
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
-
-    @router.get("/runs", response_model=RunsResponse)
-    async def get_runs(session_id: str = Query(...)):
-        """Get run log entries for a session."""
-        entries = run_log.get_entries(session_id)
-        return RunsResponse(runs=entries)
 
     return router
