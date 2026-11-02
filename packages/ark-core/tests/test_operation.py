@@ -208,7 +208,37 @@ def test_external_write_conflict(vault: Path):
     asyncio.run(run())
 
 
+def test_undo_blocked_during_operation(vault: Path):
+    """Calling undo while an operation has uncommitted writes should error."""
 
+    async def run():
+        async with connect_inprocess(vault) as session:
+            # Do a normal write first to create a commit
+            result0 = await session.call_tool(
+                "write",
+                {"path": "first.md", "content": "initial", "mode": "create"}
+            )
+            assert not result0.is_error
 
+            # Get the commit SHA
+            result1 = await session.call_tool("history", {})
+            commits = result1.content[0].text.strip().split("\n")
+            first_commit = commits[0].split()[0]
+
+            # Write with operation (creates uncommitted write)
+            result2 = await session.call_tool(
+                "write",
+                {"path": "undo_test.md", "content": "content", "mode": "create"},
+                meta={"ark/operation": "op-006"}
+            )
+            assert not result2.is_error
+
+            # Try to undo while operation is active (should block)
+            result3 = await session.call_tool("undo", {"commit": first_commit})
+            assert result3.is_error
+            error_msg = str(result3.content).lower()
+            assert "operation" in error_msg or "uncommitted" in error_msg
+
+    asyncio.run(run())
 
 
