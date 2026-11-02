@@ -8,7 +8,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from ark_agent.run_log import RunLog
 from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
 from ark_core.config import Config
@@ -56,7 +55,6 @@ class ModelsResponse(BaseModel):
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
     """Create FastAPI router for /v1 endpoints."""
     router = APIRouter(prefix="/v1")
-    run_log = RunLog(config.vault)
 
     @router.get("/models", response_model=ModelsResponse)
     async def list_models():
@@ -75,83 +73,29 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if not request_body.stream:
             raise HTTPException(status_code=400, detail="Only streaming is supported (stream: true)")
 
-        # Check budget
+        # No [budget.agent]: refuse to call the model, same rule as M1 extraction
         if config.agent_session_tokens is None and config.agent_daily_tokens is None:
             raise HTTPException(status_code=403, detail="No agent budget configured")
 
-        # Generate or use provided session ID
         session_id = request_body.ark.session_id or str(uuid.uuid4())
-
-        # Check budget before starting
-        allowed, reason = usage_tracker.check_budget(
-            session_id, config.agent_session_tokens, config.agent_daily_tokens
-        )
-        if not allowed:
-            # Write run log entry for budget exceeded
-            run_log.write_entry(
-                session_id=session_id,
-                input_tokens=0,
-                output_tokens=0,
-                budget_ok=False,
-                error=reason,
-            )
-            raise HTTPException(status_code=429, detail=reason)
-
-        # Get or create agent session
         agent = await session_manager.get_or_create(session_id)
-
-        # Convert messages to dict format
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
 
         async def event_stream() -> AsyncIterator[str]:
-            """Stream SSE events."""
-            input_tokens = 0
-            output_tokens = 0
-            had_error = False
-            error_message = None
-
+            """Stream SSE events. Budget checks and run logging happen inside the agent."""
             try:
                 async for event in agent.run_turn(messages):
-                    event_type = event["type"]
+                    if event["type"] == "chat.completion.chunk":
+                        yield f"data: {json.dumps(event['data'])}\n\n"
+                    elif event["type"].startswith("ark."):
+                        yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
 
-                    # Track usage from chunks
-                    if event_type == "chat.completion.chunk":
-                        chunk_data = event["data"]
-                        if "usage" in chunk_data:
-                            usage = chunk_data["usage"]
-                            if "prompt_tokens" in usage:
-                                input_tokens = usage["prompt_tokens"]
-                            if "completion_tokens" in usage:
-                                output_tokens = usage["completion_tokens"]
-
-                        yield f"data: {json.dumps(chunk_data)}\n\n"
-
-                    # Convert ark.* events to SSE format
-                    elif event_type.startswith("ark."):
-                        if event_type == "ark.error":
-                            had_error = True
-                            error_message = event["data"].get("error", "Unknown error")
-                        yield f"event: {event_type}\ndata: {json.dumps(event['data'])}\n\n"
-
-                # Send [DONE] marker
                 yield "data: [DONE]\n\n"
 
             except Exception as e:
-                had_error = True
-                error_message = str(e)
-                # Send error event
-                error_event = {"type": "ark.error", "data": {"error": str(e), "category": "server"}}
-                yield f"event: ark.error\ndata: {json.dumps(error_event['data'])}\n\n"
+                error_data = {"error": str(e), "category": "server"}
+                yield f"event: ark.error\ndata: {json.dumps(error_data)}\n\n"
                 yield "data: [DONE]\n\n"
-            finally:
-                # Write run log entry
-                run_log.write_entry(
-                    session_id=session_id,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    budget_ok=not had_error,
-                    error=error_message,
-                )
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
 

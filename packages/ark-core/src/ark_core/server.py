@@ -107,8 +107,8 @@ def serve(config: Config) -> None:
             from ark_agent.usage import UsageTracker
             from ark_agent.v1 import create_router
 
-            session_manager = SessionManager(config, config.vault, timeout_minutes=30)
             usage_tracker = UsageTracker(config.vault)
+            session_manager = SessionManager(config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker)
             v1_router = create_router(config, session_manager, usage_tracker)
             app.mount("/v1", v1_router)
         except ImportError:

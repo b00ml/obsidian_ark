@@ -20,7 +20,6 @@ class RunLog:
         self.log_file = vault / ".ark" / "agent-runs.jsonl"
         self._lock = threading.Lock()
         self._ensure_log_file()
-        self._env_credentials = self._collect_env_credentials()
 
     def _ensure_log_file(self) -> None:
         """Ensure .ark directory exists."""
@@ -32,7 +31,7 @@ class RunLog:
 
         Returns dict mapping value -> env var name for redaction.
         """
-        credentials = {}
+        credentials = {}  # read per call: the vault .env is loaded after RunLog is built
         sensitive_patterns = ["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL", "API"]
 
         for key, value in os.environ.items():
@@ -49,7 +48,7 @@ class RunLog:
             result = {}
             for k, v in value.items():
                 # Skip Authorization headers entirely
-                if k == "Authorization":
+                if k.lower() in ("authorization", "cookie", "set-cookie", "x-api-key"):
                     continue
                 result[k] = self._redact_value(v)
             return result
@@ -58,7 +57,7 @@ class RunLog:
         elif isinstance(value, str):
             # Replace credential values with env var placeholders
             redacted = value
-            for cred_value, env_name in self._env_credentials.items():
+            for cred_value, env_name in self._collect_env_credentials().items():
                 if cred_value in redacted:
                     redacted = redacted.replace(cred_value, f"${env_name}")
             return redacted
@@ -141,3 +140,15 @@ class RunLog:
         if error is not None:
             entry["error"] = error
         self._write_entry(entry)
+
+    def record_confirmation(self, turn_id: str, tool_name: str, approved: bool) -> None:
+        """Record the outcome of a write confirmation."""
+        self._write_entry(
+            {
+                "type": "confirmation",
+                "turn_id": turn_id,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "tool_name": tool_name,
+                "approved": approved,
+            }
+        )
