@@ -1,0 +1,229 @@
+import { ItemView, Modal, Notice, type WorkspaceLeaf } from 'obsidian';
+import type { ArkMcpClient, ToolText } from './mcpClient';
+import {
+  type DowngradeResult,
+  type MemoryEntry,
+  UNKNOWN_VIA,
+  channelOptions,
+  downgradeSummary,
+  filterByChannel,
+  groupByStatus,
+  pairReplacements,
+  parseMemoryHits,
+} from './memoryModel';
+import { connectionProblem } from './settings';
+import type { ArkSettings } from './settings';
+
+export const MEMORY_VIEW_TYPE = 'ark-memory';
+
+class ConfirmModal extends Modal {
+  constructor(
+    app: ItemView['app'],
+    private readonly message: string,
+    private readonly action: string,
+    private readonly onConfirm: () => void,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.contentEl.createEl('p', { text: this.message });
+    const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' });
+    buttons.createEl('button', { text: this.action, cls: 'mod-warning' }).onclick = () => {
+      this.close();
+      this.onConfirm();
+    };
+    buttons.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+  }
+}
+
+class EditModal extends Modal {
+  constructor(
+    app: ItemView['app'],
+    private readonly initial: string,
+    private readonly onSave: (text: string) => void,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const area = this.contentEl.createEl('textarea');
+    area.value = this.initial;
+    area.rows = 6;
+    area.style.width = '100%';
+    const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' });
+    buttons.createEl('button', { text: 'Save', cls: 'mod-cta' }).onclick = () => {
+      this.close();
+      this.onSave(area.value);
+    };
+    buttons.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+  }
+}
+
+export class MemoryView extends ItemView {
+  private entries: MemoryEntry[] = [];
+  private keyword = '';
+  private channel = '';
+  private problem = '';
+  private busy = false;
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly getClient: () => ArkMcpClient,
+    private readonly getSettings: () => ArkSettings,
+  ) {
+    super(leaf);
+  }
+
+  getViewType(): string {
+    return MEMORY_VIEW_TYPE;
+  }
+
+  getDisplayText(): string {
+    return 'Ark memory';
+  }
+
+  getIcon(): string {
+    return 'brain';
+  }
+
+  async onOpen(): Promise<void> {
+    await this.refresh();
+  }
+
+  async refresh(): Promise<void> {
+    this.problem = '';
+    try {
+      const result = await this.getClient().searchMemory(this.keyword.trim());
+      if (result.isError) this.problem = result.text;
+      else this.entries = parseMemoryHits(result.text);
+    } catch (error) {
+      this.problem = connectionProblem(error, this.getSettings());
+    }
+    // A channel that no longer matches any entry would hide everything.
+    if (this.channel && !channelOptions(this.entries).includes(this.channel)) this.channel = '';
+    this.render();
+  }
+
+  /** Run one write tool, report a failure, and reload the list. */
+  private async act(call: () => Promise<ToolText>, done: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const result = await call();
+      new Notice(result.isError ? `Failed: ${result.text}` : done);
+    } catch (error) {
+      new Notice(connectionProblem(error, this.getSettings()));
+    } finally {
+      this.busy = false;
+    }
+    await this.refresh();
+  }
+
+  private askForget(entry: MemoryEntry): void {
+    new ConfirmModal(
+      this.app,
+      `Delete this memory? It is no longer used, but copies stay in git history and feedback.jsonl.\n\n${entry.text}`,
+      'Delete',
+      () => void this.act(() => this.getClient().forget(entry.id), 'Memory deleted.'),
+    ).open();
+  }
+
+  private askDowngrade(targets: MemoryEntry[]): void {
+    const via = this.channel === UNKNOWN_VIA ? 'an unknown channel' : this.channel;
+    new ConfirmModal(
+      this.app,
+      `Downgrade ${targets.length} memor${targets.length === 1 ? 'y' : 'ies'} confirmed via ${via} back to inferred? Each one is its own snapshot and can be undone.`,
+      'Downgrade',
+      () => void this.downgradeAll(targets),
+    ).open();
+  }
+
+  private async downgradeAll(targets: MemoryEntry[]): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    const results: DowngradeResult[] = [];
+    for (const entry of targets) {
+      try {
+        const result = await this.getClient().edit({ id: entry.id, status: 'inferred' });
+        results.push({ id: entry.id, ok: !result.isError, message: result.text });
+      } catch (error) {
+        results.push({ id: entry.id, ok: false, message: connectionProblem(error, this.getSettings()) });
+      }
+    }
+    this.busy = false;
+    new Notice(downgradeSummary(results), 10000);
+    await this.refresh();
+  }
+
+  private render(): void {
+    const root = this.contentEl;
+    root.empty();
+    root.addClass('ark-memory');
+
+    const bar = root.createDiv({ cls: 'ark-memory-bar' });
+    const search = bar.createEl('input', { type: 'text', placeholder: 'Search memories' });
+    search.value = this.keyword;
+    search.onchange = () => {
+      this.keyword = search.value;
+      void this.refresh();
+    };
+    const via = bar.createEl('select');
+    via.createEl('option', { text: 'All channels', value: '' });
+    for (const name of channelOptions(this.entries)) via.createEl('option', { text: name, value: name });
+    via.value = this.channel;
+    via.onchange = () => {
+      this.channel = via.value;
+      this.render();
+    };
+    bar.createEl('button', { text: 'Refresh' }).onclick = () => void this.refresh();
+
+    const shown = filterByChannel(this.entries, this.channel);
+    if (this.channel) {
+      const down = bar.createEl('button', { text: `Downgrade all (${shown.length})`, cls: 'mod-warning' });
+      down.disabled = shown.length === 0 || this.busy;
+      down.onclick = () => this.askDowngrade(shown);
+    }
+
+    if (this.problem) root.createEl('p', { text: this.problem, cls: 'mod-warning' });
+    if (!this.problem && shown.length === 0) root.createEl('p', { text: 'No memories match.' });
+
+    const pairs = pairReplacements(this.entries);
+    const groups = groupByStatus(shown);
+    this.renderGroup(root, 'Inferred', groups.inferred, pairs);
+    this.renderGroup(root, 'Confirmed', groups.confirmed, pairs);
+  }
+
+  private renderGroup(root: HTMLElement, title: string, entries: MemoryEntry[], pairs: Map<string, MemoryEntry>): void {
+    if (entries.length === 0) return;
+    root.createEl('h4', { text: `${title} (${entries.length})` });
+    for (const entry of entries) {
+      const card = root.createDiv({ cls: 'ark-memory-row' });
+      const head = `${entry.kind} · ${entry.id}`;
+      card.createEl('div', { text: head }).style.opacity = '0.7';
+      card.createEl('div', { text: entry.text });
+      if (entry.quote) card.createEl('div', { text: `Quote: ${entry.quote}` });
+      card.createEl('div', { text: `Source: ${entry.source || 'none'}` });
+      if (entry.status === 'confirmed') card.createEl('div', { text: `Confirmed via: ${entry.confirmedVia ?? UNKNOWN_VIA}` });
+      if (entry.supersedes) {
+        const old = pairs.get(entry.id);
+        const note = card.createDiv({ cls: 'ark-memory-replaces' });
+        note.createEl('div', { text: `Replaces ${entry.supersedes}; confirming deletes it.` });
+        if (old) note.createEl('blockquote', { text: old.text });
+        else note.createEl('div', { text: '(the old entry is not in this list)' });
+      }
+
+      const buttons = card.createDiv({ cls: 'ark-memory-buttons' });
+      if (entry.status === 'inferred') {
+        buttons.createEl('button', { text: 'Confirm', cls: 'mod-cta' }).onclick = () =>
+          void this.act(() => this.getClient().confirm(entry.id), 'Memory confirmed.');
+      }
+      buttons.createEl('button', { text: 'Edit' }).onclick = () =>
+        new EditModal(this.app, entry.text, (text) => {
+          if (text.trim() === entry.text) return;
+          void this.act(() => this.getClient().edit({ id: entry.id, text }), 'Memory edited.');
+        }).open();
+      buttons.createEl('button', { text: 'Delete', cls: 'mod-warning' }).onclick = () => this.askForget(entry);
+    }
+  }
+}

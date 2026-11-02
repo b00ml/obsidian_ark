@@ -49,6 +49,23 @@ export class ArkMcpClient {
     return this.callTool('undo', { host: 'obsidian', ...args });
   }
 
+  /** All memories, newest first. `query` is blank for a plain listing; the limit is well above any vault's memory count. */
+  searchMemory(query: string): Promise<ToolText> {
+    return this.callTool('search_memory', { query, limit: 5000 });
+  }
+
+  confirm(id: string): Promise<ToolText> {
+    return this.callTool('confirm', { id, host: 'obsidian' });
+  }
+
+  edit(args: { id: string; text?: string; status?: 'inferred' }): Promise<ToolText> {
+    return this.callTool('edit', { host: 'obsidian', ...args });
+  }
+
+  forget(id: string): Promise<ToolText> {
+    return this.callTool('forget', { id, host: 'obsidian' });
+  }
+
   async close(): Promise<void> {
     const client = this.client;
     this.client = null;
