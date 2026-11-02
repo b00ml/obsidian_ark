@@ -106,3 +106,28 @@ def test_ark_load_skill_unknown_name_returns_error(config_with_skills, tmp_path,
     result = agent._call_local_tool("ark_load_skill", {"name": "unknown"})
 
     assert "error" in result.lower() or "unknown" in result.lower()
+
+
+def test_agent_adds_skill_system_prompt(config_with_skills, tmp_path, monkeypatch):
+    """Agent should add system prompt with skill index to conversation."""
+    config, install_dir, vault = config_with_skills
+
+    # Mock Path.home() to return tmp_path
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    from ark_agent.agent import Agent
+
+    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir)
+
+    # Test _prepare_messages which should inject system prompt
+    messages = [{"role": "user", "content": "Hello"}]
+    prepared = agent._prepare_messages(messages)
+
+    # Should have system message first
+    assert len(prepared) >= 2
+    assert prepared[0]["role"] == "system"
+    assert "skill" in prepared[0]["content"].lower()
+    assert "test-skill" in prepared[0]["content"]
+    assert "A test skill for integration testing" in prepared[0]["content"]

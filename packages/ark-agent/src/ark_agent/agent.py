@@ -35,10 +35,38 @@ class Agent:
             install_dir = Path(__file__).parent.parent.parent.parent
         self.skills = discover_skills(install_dir, vault, Path.home())
 
+
+    def _prepare_messages(self, messages: list[dict]) -> list[dict]:
+        """Prepare messages by injecting system prompt with skill index.
+
+        Args:
+            messages: User-provided messages
+
+        Returns:
+            Messages with system prompt prepended
+        """
+        conversation = []
+
+        # Add system prompt with skill index if skills exist
+        if self.skills:
+            skill_list = "\n".join([f"- {skill['name']}: {skill['description']}" for skill in self.skills])
+            system_prompt = f"""Available Skills:
+
+{skill_list}
+
+To load the full content of a Skill, use the ark_load_skill tool with the skill name."""
+
+            conversation.append({"role": "system", "content": system_prompt})
+
+        # Add user messages
+        conversation.extend(messages)
+
+        return conversation
+
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
         """Execute one agent turn: stream LLM response with tool calls."""
         self._step = 0
-        conversation = messages.copy()
+        conversation = self._prepare_messages(messages)
 
         async with connect_inprocess(self.vault) as session:
             await session.initialize()
