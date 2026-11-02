@@ -32,6 +32,8 @@ class OperationState:
     """Tracked state for an in-progress operation."""
     operation_id: str
     writes: list[OperationWrite] = field(default_factory=list)
+    user_snapshots_saved: set[str] = field(default_factory=set)  # Paths that had user snapshots created
+
     user_snapshots: set[str] = field(default_factory=set)  # Paths that got user snapshots
 
 
@@ -212,12 +214,27 @@ def commit_paths(
 
         if op_id:
             # Operation-tracked write: execute but don't commit yet
+            # First, check for user modifications and save snapshot if needed
+            state = _operations[op_id]
+            for rel in rels:
+                if rel not in state.user_snapshots_saved:
+                    dirty = _dirty(config.vault, [rel])
+                    if dirty:
+                        try:
+                            _commit(config.vault, f"ark({host}): snapshot {rel}", dirty)
+                            state.user_snapshots_saved.add(rel)
+                        except BaseException:
+                            # Only unstage: the user's edits stay in the working tree.
+                            subprocess.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
+                            raise
+
+            # Now apply the write
             try:
                 apply()
                 # Record the write with content hash
                 for rel in rels:
                     content_hash = _compute_content_hash(config.vault, rel)
-                    _operations[op_id].writes.append(
+                    state.writes.append(
                         OperationWrite(
                             rel_path=rel,
                             tool=tool,

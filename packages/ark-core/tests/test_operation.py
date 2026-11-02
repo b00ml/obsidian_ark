@@ -112,3 +112,45 @@ def test_finish_operation_creates_turn_commit(vault: Path):
 
     asyncio.run(run())
 
+
+def test_user_snapshot_on_first_modification(vault: Path):
+    """First operation write to user-modified file creates separate user snapshot."""
+
+    async def run():
+        async with connect_inprocess(vault) as session:
+            # Simulate user modification (edit test.md outside of operation)
+            (vault / "test.md").write_text("# Test\n\nUser's changes.\n", encoding="utf-8")
+
+            # Write with operation ID - should create user snapshot first
+            result = await session.call_tool(
+                "write",
+                {"path": "test.md", "content": "# Test\n\nAgent overwrites.\n", "mode": "overwrite"},
+                meta={"ark/operation": "op-003"}
+            )
+            assert not result.is_error
+
+            # Should have created user snapshot
+            import subprocess
+            log = subprocess.run(
+                ["git", "log", "--oneline", "--all"],
+                cwd=vault, capture_output=True, text=True, check=True
+            )
+            commits = [line for line in log.stdout.strip().split('\n') if line]
+            assert len(commits) == 2  # initial + user snapshot
+            assert "snapshot test.md" in commits[0]
+
+            # Now finish the operation
+            turn_result = session.finish_operation("op-003", "agent turn")
+            assert turn_result["files"] == 1
+
+            # Should now have 3 commits: initial, user snapshot, turn commit
+            log = subprocess.run(
+                ["git", "log", "--oneline", "--all"],
+                cwd=vault, capture_output=True, text=True, check=True
+            )
+            commits = [line for line in log.stdout.strip().split('\n') if line]
+            assert len(commits) == 3
+
+    asyncio.run(run())
+
+
