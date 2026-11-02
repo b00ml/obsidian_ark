@@ -1,0 +1,69 @@
+"""Skill discovery and loading."""
+from pathlib import Path
+import yaml
+
+
+def discover_skills(install_dir: Path, vault: Path, user_home: Path) -> list[dict]:
+    """Discover skills from installation, vault, and user home directories.
+
+    Skills are discovered in this order with first-found-wins for duplicate names:
+    1. Installation skills/ directory
+    2. Vault .agents/skills/ directory
+    3. User home ~/.agents/skills/ directory
+
+    Skills missing 'name' or 'description' in frontmatter are skipped.
+    """
+    skills = []
+    seen_names = set()
+
+    # Search order: installation, vault, user home
+    search_dirs = [
+        install_dir / "skills",
+        vault / ".agents" / "skills",
+        user_home / ".agents" / "skills",
+    ]
+
+    for search_dir in search_dirs:
+        if not search_dir.exists():
+            continue
+
+        # Each skill is a directory with SKILL.md
+        for skill_dir in search_dir.iterdir():
+            if not skill_dir.is_dir():
+                continue
+
+            skill_file = skill_dir / "SKILL.md"
+            if not skill_file.exists():
+                continue
+
+            try:
+                content = skill_file.read_text(encoding="utf-8")
+                # Parse frontmatter
+                if not content.startswith("---\n"):
+                    continue
+
+                end_idx = content.index("\n---\n", 4)
+                frontmatter_text = content[4:end_idx]
+                frontmatter = yaml.safe_load(frontmatter_text)
+
+                # Validate required fields
+                if not frontmatter or "name" not in frontmatter or "description" not in frontmatter:
+                    continue
+
+                skill_name = frontmatter["name"]
+
+                # Skip if already seen
+                if skill_name in seen_names:
+                    continue
+
+                seen_names.add(skill_name)
+                skills.append({
+                    "name": skill_name,
+                    "description": frontmatter["description"],
+                    "path": skill_file,
+                })
+
+            except (ValueError, yaml.YAMLError):
+                continue
+
+    return skills
