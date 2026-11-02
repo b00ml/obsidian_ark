@@ -111,7 +111,13 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
 
-        return StreamingResponse(sse_stream(agent.run_turn(messages)), media_type="text/event-stream")
+        async def event_stream_with_session() -> AsyncIterator[str]:
+            """Emit session event first, then stream the turn."""
+            yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
+            async for line in sse_stream(agent.run_turn(messages)):
+                yield line
+
+        return StreamingResponse(event_stream_with_session(), media_type="text/event-stream")
 
     @router.post("/actions/{action_id}")
     async def decide_action(action_id: str, body: ActionDecision):
@@ -126,5 +132,28 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if pending is None:
             raise HTTPException(status_code=409, detail=reason)
         return StreamingResponse(sse_stream(agent.resume(pending)), media_type="text/event-stream")
+
+    @router.post("/sessions/{session_id}/end")
+    async def end_session(session_id: str) -> dict:
+        """End a session and save checkpoint.
+
+        Returns:
+            dict with keys:
+                - session_id
+                - status: "saved" | "pending" | "skipped"
+                - reason: Optional explanation for skipped/pending
+                - extract_result: Extraction result from Core (if status != "skipped")
+        """
+        agent = await session_manager.get(session_id)
+        if agent is None:
+            raise HTTPException(status_code=404, detail="session not found")
+
+        # Save checkpoint
+        result = await agent.checkpoint()
+
+        # Remove session from memory
+        session_manager.remove(session_id)
+
+        return {"session_id": session_id, **result}
 
     return router
