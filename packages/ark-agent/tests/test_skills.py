@@ -117,3 +117,56 @@ User home content
     assert skills[0]["description"] == "From installation (should win)"
 
 
+def test_skips_skills_with_bad_frontmatter(tmp_path):
+    """Skills missing name or description in frontmatter are skipped."""
+    install_dir = tmp_path / "install"
+    skills_dir = install_dir / "skills"
+    skills_dir.mkdir(parents=True)
+
+    # Missing name
+    (skills_dir / "no-name").mkdir()
+    (skills_dir / "no-name" / "SKILL.md").write_text("""---
+description: Has description but no name
+---
+Content
+""")
+
+    # Missing description
+    (skills_dir / "no-desc").mkdir()
+    (skills_dir / "no-desc" / "SKILL.md").write_text("""---
+name: no-desc
+---
+Content
+""")
+
+    # No frontmatter at all
+    (skills_dir / "no-frontmatter").mkdir()
+    (skills_dir / "no-frontmatter" / "SKILL.md").write_text("""# No Frontmatter
+
+Just content.
+""")
+
+    # Valid skill for comparison
+    (skills_dir / "valid").mkdir()
+    (skills_dir / "valid" / "SKILL.md").write_text("""---
+name: valid
+description: A valid skill
+---
+Content
+""")
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    user_home = tmp_path / "home"
+    user_home.mkdir()
+
+    # Act
+    from ark_agent.skills import discover_skills
+    skills = discover_skills(install_dir, vault, user_home)
+
+    # Assert: only the valid skill was discovered
+    assert len(skills) == 1
+    assert skills[0]["name"] == "valid"
+
+
+
