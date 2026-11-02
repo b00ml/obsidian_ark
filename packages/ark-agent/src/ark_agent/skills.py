@@ -67,3 +67,24 @@ def discover_skills(install_dir: Path, vault: Path, user_home: Path) -> list[dic
                 continue
 
     return skills
+
+
+def load_skill(name: str, skills: list[dict]) -> str:
+    """Load the full content of a skill by name.
+
+    Args:
+        name: Skill name to load
+        skills: List of discovered skills from discover_skills()
+
+    Returns:
+        Full skill content including frontmatter
+
+    Raises:
+        ValueError: If skill name is not found
+    """
+    for skill in skills:
+        if skill["name"] == name:
+            return skill["path"].read_text(encoding="utf-8")
+
+    raise ValueError(f"Unknown skill: {name}")
+

@@ -169,4 +169,55 @@ Content
     assert skills[0]["name"] == "valid"
 
 
+def test_load_skill_returns_full_content(tmp_path):
+    """ark_load_skill returns the full skill content for a known skill."""
+    # Arrange: create a skill and discover it
+    install_dir = tmp_path / "install"
+    (install_dir / "skills" / "test-skill").mkdir(parents=True)
+    skill_content = """---
+name: test-skill
+description: A test skill
+---
+
+# Test Skill
+
+This is the full content of the skill.
+It should be returned by ark_load_skill.
+"""
+    (install_dir / "skills" / "test-skill" / "SKILL.md").write_text(skill_content)
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    user_home = tmp_path / "home"
+    user_home.mkdir()
+
+    from ark_agent.skills import discover_skills, load_skill
+
+    skills = discover_skills(install_dir, vault, user_home)
+
+    # Act: load the skill
+    content = load_skill("test-skill", skills)
+
+    # Assert: returns full content
+    assert content == skill_content
+
+
+def test_load_skill_unknown_name_returns_error(tmp_path):
+    """ark_load_skill returns an error for unknown skill names."""
+    install_dir = tmp_path / "install"
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    user_home = tmp_path / "home"
+    user_home.mkdir()
+
+    from ark_agent.skills import discover_skills, load_skill
+
+    skills = discover_skills(install_dir, vault, user_home)
+
+    # Act & Assert: loading unknown skill raises error
+    with pytest.raises(ValueError, match="Unknown skill"):
+        load_skill("unknown-skill", skills)
+
+
+
 
