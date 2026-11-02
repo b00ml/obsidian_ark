@@ -1,6 +1,7 @@
 """Tests for external MCP server connection and confirmation flow."""
 
 import json
+import os
 import pytest
 
 
@@ -41,3 +42,63 @@ async def test_mcp_json_read_at_agent_init(tmp_path):
     assert hasattr(agent, 'external_tools')
     assert hasattr(agent, 'external_mcp')
     assert agent.external_mcp.vault == vault
+
+
+@pytest.mark.anyio
+async def test_mcp_json_variable_expansion(tmp_path):
+    """mcp.json ${VAR} expansion works with environment variables."""
+    from ark_agent.external_mcp import read_mcp_config
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+
+    # Set environment variable
+    os.environ["TEST_SERVER_PATH"] = "/usr/bin/test-server"
+
+    try:
+        # Create mcp.json with variable reference
+        mcp_config = {
+            "mcpServers": {
+                "test-server": {
+                    "command": "${TEST_SERVER_PATH}",
+                    "args": ["--port", "8080"]
+                }
+            }
+        }
+        (vault / "mcp.json").write_text(json.dumps(mcp_config), encoding="utf-8")
+
+        # Read config
+        servers = read_mcp_config(vault)
+
+        # Variable should be expanded
+        assert "test-server" in servers
+        assert servers["test-server"]["command"] == "/usr/bin/test-server"
+        assert servers["test-server"]["args"] == ["--port", "8080"]
+    finally:
+        del os.environ["TEST_SERVER_PATH"]
+
+
+@pytest.mark.anyio
+async def test_mcp_json_skip_server_with_undefined_var(tmp_path):
+    """Servers with undefined ${VAR} are skipped."""
+    from ark_agent.external_mcp import read_mcp_config
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+
+    # Create mcp.json with undefined variable
+    mcp_config = {
+        "mcpServers": {
+            "bad-server": {
+                "command": "${UNDEFINED_VAR}",
+                "args": []
+            }
+        }
+    }
+    (vault / "mcp.json").write_text(json.dumps(mcp_config), encoding="utf-8")
+
+    # Read config - should return empty dict due to undefined var
+    servers = read_mcp_config(vault)
+
+    # Should skip the entire config
+    assert servers == {}
