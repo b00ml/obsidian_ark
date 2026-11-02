@@ -68,22 +68,29 @@ class Agent:
 
                         delta = chunk.choices[0].delta
 
-                        yield {
-                            "type": "chat.completion.chunk",
-                            "data": {
-                                "id": chunk.id,
-                                "object": "chat.completion.chunk",
-                                "created": chunk.created,
-                                "model": chunk.model,
-                                "choices": [
-                                    {
-                                        "index": 0,
-                                        "delta": delta.model_dump(exclude_none=True),
-                                        "finish_reason": chunk.choices[0].finish_reason,
-                                    }
-                                ],
-                            },
+                        chunk_data = {
+                            "id": chunk.id,
+                            "object": "chat.completion.chunk",
+                            "created": chunk.created,
+                            "model": chunk.model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": delta.model_dump(exclude_none=True),
+                                    "finish_reason": chunk.choices[0].finish_reason,
+                                }
+                            ],
                         }
+
+                        # Include usage if present in chunk
+                        if hasattr(chunk, "usage") and chunk.usage:
+                            chunk_data["usage"] = {
+                                "prompt_tokens": chunk.usage.prompt_tokens or 0,
+                                "completion_tokens": chunk.usage.completion_tokens or 0,
+                                "total_tokens": chunk.usage.total_tokens or 0,
+                            }
+
+                        yield {"type": "chat.completion.chunk", "data": chunk_data}
 
                         if delta.content:
                             assistant_message["content"] += delta.content

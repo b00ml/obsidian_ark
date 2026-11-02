@@ -122,6 +122,9 @@ class FakeModel:
                             "model": model_name,
                             "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                         }
+                        # Include usage if provided in response
+                        if "usage" in response:
+                            chunk["usage"] = response["usage"]
                         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                         self.wfile.write(b"data: [DONE]\n\n")
                     else:

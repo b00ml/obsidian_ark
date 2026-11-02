@@ -93,6 +93,14 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
             session_id, config.agent_session_tokens, config.agent_daily_tokens
         )
         if not allowed:
+            # Write run log entry for budget exceeded
+            run_log.write_entry(
+                session_id=session_id,
+                input_tokens=0,
+                output_tokens=0,
+                budget_ok=False,
+                error=reason,
+            )
             raise HTTPException(status_code=429, detail=reason)
 
         # Get or create agent session
@@ -103,26 +111,53 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
 
         async def event_stream() -> AsyncIterator[str]:
             """Stream SSE events."""
+            input_tokens = 0
+            output_tokens = 0
+            had_error = False
+            error_message = None
+
             try:
                 async for event in agent.run_turn(messages):
                     event_type = event["type"]
 
-                    # Pass through chat.completion.chunk events as-is
+                    # Track usage from chunks
                     if event_type == "chat.completion.chunk":
-                        yield f"data: {json.dumps(event['data'])}\n\n"
+                        chunk_data = event["data"]
+                        if "usage" in chunk_data:
+                            usage = chunk_data["usage"]
+                            if "prompt_tokens" in usage:
+                                input_tokens = usage["prompt_tokens"]
+                            if "completion_tokens" in usage:
+                                output_tokens = usage["completion_tokens"]
+
+                        yield f"data: {json.dumps(chunk_data)}\n\n"
 
                     # Convert ark.* events to SSE format
                     elif event_type.startswith("ark."):
+                        if event_type == "ark.error":
+                            had_error = True
+                            error_message = event["data"].get("error", "Unknown error")
                         yield f"event: {event_type}\ndata: {json.dumps(event['data'])}\n\n"
 
                 # Send [DONE] marker
                 yield "data: [DONE]\n\n"
 
             except Exception as e:
+                had_error = True
+                error_message = str(e)
                 # Send error event
                 error_event = {"type": "ark.error", "data": {"error": str(e), "category": "server"}}
                 yield f"event: ark.error\ndata: {json.dumps(error_event['data'])}\n\n"
                 yield "data: [DONE]\n\n"
+            finally:
+                # Write run log entry
+                run_log.write_entry(
+                    session_id=session_id,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    budget_ok=not had_error,
+                    error=error_message,
+                )
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
 
