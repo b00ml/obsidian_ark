@@ -239,7 +239,7 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                         decision = await pending.wait_for_decision()
 
                         # Record the decision in run log
-                        self.run_log.record_confirmation(turn_id, tool_name, decision == "approve")
+                        self.run_log.record_confirmation(turn_id, tool_name, decision)
 
                         # Clean up pending action
                         self.pending_actions.pop(pending.action_id, None)

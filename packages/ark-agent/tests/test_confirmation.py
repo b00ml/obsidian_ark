@@ -93,3 +93,63 @@ def test_external_write_pauses_then_approve_runs_tool(start_serve, fake_model, t
                 assert decide(server, data["action_id"], "approve").status_code == 200
     assert "ark.pending_action" in seen
     assert [c["tool"] for c in calls(call_log)] == ["write_file"]
+
+
+def run_turn(server, on_pending=None, text="go"):
+    """Stream one turn to the end; `on_pending(data)` runs when ark.pending_action arrives."""
+    client, ctx = chat(server, text)
+    seen = []
+    with client, ctx as response:
+        for event, data in events(response):
+            seen.append((event, data))
+            if event == "ark.pending_action" and on_pending:
+                on_pending(data)
+    return seen
+
+
+def confirmations(server) -> list[dict]:
+    log = server.vault / ".ark" / "agent-runs.jsonl"
+    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [e for e in entries if e["type"] == "confirmation"]
+
+
+def test_reject_skips_tool_and_is_logged(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+
+    seen = run_turn(server, lambda d: decide(server, d["action_id"], "reject"))
+
+    assert calls(call_log) == []
+    results = [d["result"] for e, d in seen if e == "ark.tool_result"]
+    assert results == ["User rejected this action"]
+    assert [(c["tool_name"], c["result"]) for c in confirmations(server)] == [("mcp__ext__write_file", "reject")]
+
+
+def test_unknown_and_duplicate_decisions_are_409(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path)
+    assert decide(server, "no-such-id", "approve").status_code == 409
+
+    statuses = []
+
+    def on_pending(data):
+        statuses.append(decide(server, data["action_id"], "approve").status_code)
+        statuses.append(decide(server, data["action_id"], "approve").status_code)
+
+    run_turn(server, on_pending)
+
+    assert statuses == [200, 409]
+    assert len(calls(call_log)) == 1
+
+
+def test_expiry_can_be_shortened_by_env_var_and_expired_is_409(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path, env="ARK_AGENT_PENDING_EXPIRY_SECONDS=1\n")
+    pending = []
+
+    seen = run_turn(server, lambda d: pending.append(d["action_id"]))  # nobody decides
+
+    assert calls(call_log) == []
+    assert [d["result"] for e, d in seen if e == "ark.tool_result"] == ["Confirmation expired"]
+    assert decide(server, pending[0], "approve").status_code == 409
+    assert [(c["tool_name"], c["result"]) for c in confirmations(server)] == [("mcp__ext__write_file", "expired")]
