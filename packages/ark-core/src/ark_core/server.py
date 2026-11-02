@@ -79,6 +79,10 @@ class CORSMiddleware(BaseHTTPMiddleware):
 
 
 def create_server(config: Config) -> ArkServer:
+    # Recover incomplete operations from previous sessions
+    from ark_core.history import recover_incomplete_operations
+    recover_incomplete_operations(config.vault)
+
     mcp = ArkServer("ark")
     mcp.extensions = Extensions()
     vault.register(mcp, config)
