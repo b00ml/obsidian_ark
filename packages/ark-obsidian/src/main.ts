@@ -4,6 +4,7 @@ import { HISTORY_VIEW_TYPE, HistoryView } from './historyView';
 import { ArkMcpClient } from './mcpClient';
 import { MEMORY_VIEW_TYPE, MemoryView } from './memoryView';
 import { type ArkSettings, TOKEN_SYNC_NOTICE, connectionProblem, mergeSettings } from './settings';
+import { generatePrompt } from './currentNoteCommands';
 
 export default class ArkPlugin extends Plugin {
   declare settings: ArkSettings;
@@ -16,6 +17,9 @@ export default class ArkPlugin extends Plugin {
     this.registerView(MEMORY_VIEW_TYPE, (leaf) => new MemoryView(leaf, () => this.mcp(), () => this.settings));
     this.addRibbonIcon('message-square', 'Ark chat', () => void this.openChat());
     this.addCommand({ id: 'open-chat', name: 'Open Ark chat', callback: () => void this.openChat() });
+    this.addCommand({ id: 'summarize-current-note', name: 'Summarize this note', callback: () => void this.summarizeCurrentNote() });
+    this.addCommand({ id: 'organize-current-note', name: 'Organize this note', callback: () => void this.organizeCurrentNote() });
+    this.addCommand({ id: 'ask-about-current-note', name: 'Ask about this note', callback: () => void this.askAboutCurrentNote() });
     this.addRibbonIcon('history', 'Ark history', () => void this.openHistory());
     this.addCommand({ id: 'open-history', name: 'Open Ark history', callback: () => void this.openHistory() });
     this.addRibbonIcon('brain', 'Ark memory', () => void this.openMemory());
@@ -41,6 +45,52 @@ export default class ArkPlugin extends Plugin {
 
   private async openChat(): Promise<void> {
     await this.openView(CHAT_VIEW_TYPE);
+  }
+
+  private async summarizeCurrentNote(): Promise<void> {
+    await this.executeCurrentNoteCommand('summarize');
+  }
+
+  private async organizeCurrentNote(): Promise<void> {
+    await this.executeCurrentNoteCommand('organize');
+  }
+
+  private async askAboutCurrentNote(): Promise<void> {
+    const file = this.app.workspace.getActiveFile();
+    if (!file) {
+      new Notice('No active note');
+      return;
+    }
+
+    const chatView = await this.getChatView();
+    if (chatView) {
+      // For ask command, we need to get the chat view to pre-fill the input
+      chatView.prefillAskPrompt(file.path);
+    }
+  }
+
+  private async executeCurrentNoteCommand(command: 'summarize' | 'organize'): Promise<void> {
+    const file = this.app.workspace.getActiveFile();
+    if (!file) {
+      new Notice('No active note');
+      return;
+    }
+
+    const prompt = generatePrompt(command, file.path);
+    if (!prompt) {
+      return;
+    }
+
+    const chatView = await this.getChatView();
+    if (chatView) {
+      chatView.sendUserMessage(prompt);
+    }
+  }
+
+  private async getChatView(): Promise<ChatView | null> {
+    await this.openChat();
+    const leaf = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0];
+    return leaf?.view instanceof ChatView ? leaf.view : null;
   }
 
   private async openHistory(): Promise<void> {

@@ -25,6 +25,7 @@ import {
 import { recognizeNotePaths, type TextSegment } from './notePath';
 import type { ArkSettings } from './settings';
 import { connectionProblem } from './settings';
+import { generatePrompt, type CurrentNoteCommand } from './currentNoteCommands';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -35,11 +36,19 @@ export class ChatView extends ItemView {
 
   constructor(
     leaf: WorkspaceLeaf,
-    private readonly mcpClient: ArkMcpClient,
-    private readonly settings: ArkSettings,
+    private readonly getClient: () => ArkMcpClient,
+    private readonly getSettings: () => ArkSettings,
   ) {
     super(leaf);
     this.state = initialChatState();
+  }
+
+  private get mcpClient(): ArkMcpClient {
+    return this.getClient();
+  }
+
+  private get settings(): ArkSettings {
+    return this.getSettings();
   }
 
   getViewType(): string {
@@ -58,6 +67,27 @@ export class ChatView extends ItemView {
     this.render();
   }
 
+  /**
+   * Send a user message programmatically (called from commands).
+   */
+  sendUserMessage(content: string): void {
+    if (content && !this.state.streaming) {
+      void this.sendMessage(content);
+    }
+  }
+
+  /**
+   * Pre-fill the input with an ask prompt template (called from commands).
+   */
+  prefillAskPrompt(notePath: string): void {
+    const textarea = this.containerEl.querySelector<HTMLTextAreaElement>('.ark-chat-input');
+    if (textarea) {
+      textarea.value = ` (regarding ${notePath})`;
+      textarea.focus();
+      textarea.setSelectionRange(0, 0);
+    }
+  }
+
   private render(): void {
     const { containerEl } = this;
     containerEl.empty();
@@ -65,7 +95,9 @@ export class ChatView extends ItemView {
 
     // Toolbar
     const toolbar = containerEl.createDiv({ cls: 'ark-chat-toolbar' });
-    toolbar.createEl('button', { text: 'Current note' }).onclick = () => this.insertCurrentNotePath();
+    toolbar.createEl('button', { text: 'Summarize this note' }).onclick = () => this.executeCurrentNoteCommand('summarize');
+    toolbar.createEl('button', { text: 'Organize this note' }).onclick = () => this.executeCurrentNoteCommand('organize');
+    toolbar.createEl('button', { text: 'Ask about this note' }).onclick = () => this.promptAskAboutNote();
     toolbar.createEl('button', { text: 'Stop' }).onclick = () => this.stop();
     if (this.state.lastSnapshot) {
       toolbar.createEl('button', { text: '撤销本轮' }).onclick = () => this.undo();
@@ -330,7 +362,20 @@ export class ChatView extends ItemView {
     this.render();
   }
 
-  private insertCurrentNotePath(): void {
+  private executeCurrentNoteCommand(command: CurrentNoteCommand): void {
+    const file = this.app.workspace.getActiveFile();
+    if (!file) {
+      new Notice('No active note');
+      return;
+    }
+
+    const prompt = generatePrompt(command, file.path);
+    if (prompt && !this.state.streaming) {
+      void this.sendMessage(prompt);
+    }
+  }
+
+  private promptAskAboutNote(): void {
     const file = this.app.workspace.getActiveFile();
     if (!file) {
       new Notice('No active note');
@@ -339,9 +384,10 @@ export class ChatView extends ItemView {
 
     const textarea = this.containerEl.querySelector<HTMLTextAreaElement>('.ark-chat-input');
     if (textarea) {
-      const prompt = `Use the appropriate Skill to process ${file.path}`;
-      textarea.value = prompt;
+      // Pre-fill with template, user types their question at the start
+      textarea.value = ` (regarding ${file.path})`;
       textarea.focus();
+      textarea.setSelectionRange(0, 0);
     }
   }
 
