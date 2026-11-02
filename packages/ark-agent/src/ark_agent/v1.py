@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from typing import AsyncIterator
+from typing import AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -11,6 +11,23 @@ from pydantic import BaseModel, Field
 from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
 from ark_core.config import Config
+
+
+async def sse_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
+    """Render agent events as SSE. Budget checks and run logging happen inside the agent."""
+    try:
+        async for event in events:
+            if event["type"] == "chat.completion.chunk":
+                yield f"data: {json.dumps(event['data'])}\n\n"
+            elif event["type"].startswith("ark."):
+                yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
+
+        yield "data: [DONE]\n\n"
+
+    except Exception as e:
+        error_data = {"error": str(e), "category": "server"}
+        yield f"event: ark.error\ndata: {json.dumps(error_data)}\n\n"
+        yield "data: [DONE]\n\n"
 
 
 class Message(BaseModel):
@@ -36,6 +53,12 @@ class ChatCompletionRequest(BaseModel):
     ark: ArkExtensions = Field(default_factory=ArkExtensions)
 
 
+class ActionDecision(BaseModel):
+    """Body of POST /v1/actions/<id>."""
+
+    decision: Literal["approve", "reject"]
+
+
 class Model(BaseModel):
     """Model list entry."""
 
@@ -50,6 +73,7 @@ class ModelsResponse(BaseModel):
 
     object: str = "list"
     data: list[Model]
+    external_mcp_errors: dict[str, list[str]] = Field(default_factory=dict)
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -62,7 +86,13 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if not config.chat_model:
             raise HTTPException(status_code=404, detail="No chat model configured")
 
-        return ModelsResponse(data=[Model(id=config.chat_model)])
+        # Probe external MCP connections to populate errors
+        await session_manager._probe_mcp_connections_once()
+
+        return ModelsResponse(
+            data=[Model(id=config.chat_model)],
+            external_mcp_errors=session_manager.external_mcp.connection_errors
+        )
 
     @router.post("/chat/completions")
     async def chat_completions(request_body: ChatCompletionRequest, raw_request: Request):
@@ -81,26 +111,27 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
 
-        async def event_stream() -> AsyncIterator[str]:
-            """Stream SSE events. Budget checks and run logging happen inside the agent."""
-            try:
-                # Emit session event first
-                yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
+        async def event_stream_with_session() -> AsyncIterator[str]:
+            """Emit session event first, then stream the turn."""
+            yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
+            async for line in sse_stream(agent.run_turn(messages)):
+                yield line
 
-                async for event in agent.run_turn(messages):
-                    if event["type"] == "chat.completion.chunk":
-                        yield f"data: {json.dumps(event['data'])}\n\n"
-                    elif event["type"].startswith("ark."):
-                        yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
+        return StreamingResponse(event_stream_with_session(), media_type="text/event-stream")
 
-                yield "data: [DONE]\n\n"
+    @router.post("/actions/{action_id}")
+    async def decide_action(action_id: str, body: ActionDecision):
+        """Approve or reject a pending write and stream the rest of the turn.
 
-            except Exception as e:
-                error_data = {"error": str(e), "category": "server"}
-                yield f"event: ark.error\ndata: {json.dumps(error_data)}\n\n"
-                yield "data: [DONE]\n\n"
-
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
+        Unknown, already decided and expired ids are 409 with the reason.
+        """
+        agent = session_manager.find_action_owner(action_id)
+        if agent is None:
+            raise HTTPException(status_code=409, detail="unknown action")
+        pending, reason = agent.claim_action(action_id, body.decision)
+        if pending is None:
+            raise HTTPException(status_code=409, detail=reason)
+        return StreamingResponse(sse_stream(agent.resume(pending)), media_type="text/event-stream")
 
     @router.post("/sessions/{session_id}/end")
     async def end_session(session_id: str) -> dict:

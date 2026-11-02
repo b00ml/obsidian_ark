@@ -61,7 +61,7 @@ async def connect_inprocess(vault: Path):
     config = load_config(config_path)
 
     # Create the ArkServer instance (MCPServer)
-    ark_server = create_server(config)
+    ark_server = create_server(config, recover=False)
 
     # MCPServer wraps a lower-level Server instance at _lowlevel_server
     # Use that for the in-process connection
