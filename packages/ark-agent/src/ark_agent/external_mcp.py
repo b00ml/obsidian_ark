@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+from mcp import Client
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
 
 def read_mcp_config(vault: Path) -> dict[str, Any]:
     """Read mcp.json from vault root with ${VAR} expansion.
@@ -88,6 +91,7 @@ class ExternalMCPManager:
         """Connect to all external servers defined in mcp.json.
 
         Ignores ark-core server. Failures don't block other servers.
+        Keeps connections alive until explicitly closed.
         """
         server_configs = read_mcp_config(self.vault)
 
@@ -97,9 +101,41 @@ class ExternalMCPManager:
                 continue
 
             try:
-                # TODO: Implement actual server connection
-                # For now, just store the config
-                self.servers[server_name] = config
+                # Connect to external MCP server via stdio
+                params = StdioServerParameters(
+                    command=config["command"],
+                    args=config.get("args", []),
+                    env=config.get("env", {})
+                )
+
+                # Create client with stdio_client generator directly
+                client = Client(stdio_client(params))
+                await client.__aenter__()
+
+                # List tools from the server
+                tools_result = await client.list_tools()
+
+                # Store client and tools
+                self.servers[server_name] = {
+                    "client": client,
+                    "config": config,
+                    "tools": tools_result.tools
+                }
+
+                # Add tools to global list (they'll be prefixed when formatting for LiteLLM)
+                self.tools.extend(tools_result.tools)
+
             except Exception as e:
                 # Record error but continue with other servers
                 self.connection_errors[server_name] = str(e)
+
+    async def close_servers(self):
+        """Close all external MCP server connections."""
+        for server_name, server_data in self.servers.items():
+            try:
+                client = server_data["client"]
+                # Exit client context
+                await client.__aexit__(None, None, None)
+            except Exception:
+                # Ignore cleanup errors
+                pass

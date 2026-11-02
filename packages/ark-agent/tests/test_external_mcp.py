@@ -106,6 +106,60 @@ async def test_mcp_json_skip_server_with_undefined_var(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_external_server_connection_at_startup(tmp_path):
+    """External MCP server connects at Agent startup."""
+    from ark_testkit.fake_mcp_server import create_fake_server
+    from ark_agent.agent import Agent
+    from ark_core.config import load_config
+
+    # Create vault
+    vault = tmp_path / "vault"
+    vault.mkdir()
+
+    # Create ark.toml
+    ark_toml = vault / "ark.toml"
+    ark_toml.write_text(
+        'vault = "."\n\n[model]\nchat = "openai/gpt-4"\nchat_api_base = "http://fake-api.local/v1"\n\n[budget.agent]\nsession_tokens = 10000\ndaily_tokens = 50000\n',
+        encoding="utf-8",
+    )
+
+    # Create fake server script
+    call_log = tmp_path / "calls.json"
+    server_script = create_fake_server(call_log, tools=["external_tool"])
+    server_path = tmp_path / "fake_server.py"
+    server_path.write_text(server_script, encoding="utf-8")
+
+    # Create mcp.json
+    mcp_json = vault / "mcp.json"
+    mcp_json.write_text(
+        json.dumps({
+            "mcpServers": {
+                "test-server": {
+                    "command": sys.executable,
+                    "args": [str(server_path)]
+                }
+            }
+        }),
+        encoding="utf-8"
+    )
+
+    # Load config and create agent
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="test", vault=vault)
+
+    # Wait for connection
+    await agent.external_mcp.connect_servers()
+
+    # Check connection succeeded
+    assert len(agent.external_mcp.connection_errors) == 0
+    assert "test-server" in agent.external_mcp.servers
+    assert len(agent.external_tools) > 0
+    # External tool should be prefixed with mcp__test-server__
+    tool_names = [t["function"]["name"] for t in agent.external_tools]
+    assert "mcp__test-server__external_tool" in tool_names
+
+
+@pytest.mark.anyio
 async def test_fake_external_server_records_calls(tmp_path):
     """Fake external MCP server records tool calls to a file."""
     from ark_testkit.fake_mcp_server import create_fake_server

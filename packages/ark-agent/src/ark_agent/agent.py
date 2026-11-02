@@ -111,10 +111,15 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
         self._step = 0
         conversation = self._prepare_messages(messages)
 
+        # Connect external MCP servers if not already connected
+        if not self._external_servers_connected:
+            await self.external_mcp.connect_servers()
+            self._external_servers_connected = True
+
         async with connect_inprocess(self.vault) as session:
             await session.initialize()
             tools_result = await session.list_tools()
-            tools = self._format_tools_for_litellm(tools_result.tools)
+            tools = self._format_tools_for_litellm(tools_result.tools, self.external_mcp.tools)
 
             while self._step < self.max_steps:
                 budget_error = self._budget_error()
@@ -238,7 +243,7 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
 
             yield {"type": "ark.error", "data": {"error": f"max_steps ({self.max_steps}) reached", "category": "max_steps"}}
 
-    def _format_tools_for_litellm(self, mcp_tools: list[Tool]) -> list[dict]:
+    def _format_tools_for_litellm(self, mcp_tools: list[Tool], external_tools: list[Tool] = None) -> list[dict]:
         """Convert MCP tools to OpenAI function calling format."""
         tools = []
 
@@ -263,7 +268,7 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
             }
         )
 
-        # Add MCP tools with prefix
+        # Add inprocess MCP tools with ark-core prefix
         for tool in mcp_tools:
             tools.append(
                 {
@@ -275,6 +280,35 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                     },
                 }
             )
+
+        # Add external MCP tools with their server name prefix
+        if external_tools:
+            # Tools are already stored in ExternalMCPManager - need to get them with server names
+            for server_name, server_data in self.external_mcp.servers.items():
+                for tool in server_data["tools"]:
+                    tools.append(
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": f"mcp__{server_name}__{tool.name}",
+                                "description": tool.description or "",
+                                "parameters": tool.input_schema,
+                            },
+                        }
+                    )
+                    # Also add to self.external_tools for test visibility
+                    if {"type": "function", "function": {"name": f"mcp__{server_name}__{tool.name}", "description": tool.description or "", "parameters": tool.input_schema}} not in self.external_tools:
+                        self.external_tools.append(
+                            {
+                                "type": "function",
+                                "function": {
+                                    "name": f"mcp__{server_name}__{tool.name}",
+                                    "description": tool.description or "",
+                                    "parameters": tool.input_schema,
+                                },
+                            }
+                        )
+
         return tools
 
     def _format_tool_result(self, result) -> str:
