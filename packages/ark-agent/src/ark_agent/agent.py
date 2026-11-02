@@ -7,6 +7,7 @@ from typing import AsyncIterator
 import litellm
 from mcp.types import Tool
 
+from ark_agent.skills import discover_skills, load_skill
 from ark_core.config import Config
 from ark_core.inprocess import connect_inprocess
 
@@ -23,6 +24,7 @@ class Agent:
         session_id: str,
         vault: Path,
         max_steps: int = 20,
+        install_dir: Path | None = None,
         usage_tracker: UsageTracker | None = None,
         run_log: RunLog | None = None,
     ):
@@ -33,6 +35,40 @@ class Agent:
         self.vault = vault
         self.max_steps = max_steps
         self._step = 0
+
+        # Discover skills from installation, vault, and user home
+        if install_dir is None:
+            # Default to package parent directory (assumes ark-v2/packages/ark-agent)
+            install_dir = Path(__file__).parent.parent.parent.parent
+        self.skills = discover_skills(install_dir, vault, Path.home())
+
+
+    def _prepare_messages(self, messages: list[dict]) -> list[dict]:
+        """Prepare messages by injecting system prompt with skill index.
+
+        Args:
+            messages: User-provided messages
+
+        Returns:
+            Messages with system prompt prepended
+        """
+        conversation = []
+
+        # Add system prompt with skill index if skills exist
+        if self.skills:
+            skill_list = "\n".join([f"- {skill['name']}: {skill['description']}" for skill in self.skills])
+            system_prompt = f"""Available Skills:
+
+{skill_list}
+
+To load the full content of a Skill, use the ark_load_skill tool with the skill name."""
+
+            conversation.append({"role": "system", "content": system_prompt})
+
+        # Add user messages
+        conversation.extend(messages)
+
+        return conversation
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
         """Execute one agent turn, recording it in the run log."""
@@ -63,7 +99,7 @@ class Agent:
 
     async def _run_steps(self, messages: list[dict], turn_id: str, totals: dict) -> AsyncIterator[dict]:
         self._step = 0
-        conversation = messages.copy()
+        conversation = self._prepare_messages(messages)
 
         async with connect_inprocess(self.vault) as session:
             await session.initialize()
@@ -161,16 +197,26 @@ class Agent:
 
                     yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
-                    # Strip mcp__ark-core__ prefix before calling MCP
-                    mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
                     success = True
-                    try:
-                        result = await session.call_tool(mcp_tool_name, arguments)
-                        result_text = self._format_tool_result(result)
-                        success = not getattr(result, "isError", False)
-                    except Exception as e:
-                        result_text = f"Error: {str(e)}"
-                        success = False
+                    # Handle local tool: ark_load_skill
+                    if tool_name == "ark_load_skill":
+                        try:
+                            skill_name = arguments.get("name", "")
+                            content = load_skill(skill_name, self.skills)
+                            result_text = content
+                        except Exception as e:
+                            result_text = f"Error: {str(e)}"
+                            success = False
+                    else:
+                        # Strip mcp__ark-core__ prefix before calling MCP
+                        mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
+                        try:
+                            result = await session.call_tool(mcp_tool_name, arguments)
+                            result_text = self._format_tool_result(result)
+                            success = not getattr(result, "isError", False)
+                        except Exception as e:
+                            result_text = f"Error: {str(e)}"
+                            success = False
                     self.run_log.record_tool_call(turn_id, tool_name, arguments, success)
 
                     yield {"type": "ark.tool_result", "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text}}
@@ -185,6 +231,29 @@ class Agent:
     def _format_tools_for_litellm(self, mcp_tools: list[Tool]) -> list[dict]:
         """Convert MCP tools to OpenAI function calling format."""
         tools = []
+
+        # Add ark_load_skill as a local tool
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "ark_load_skill",
+                    "description": "Load the full content of a Skill by name",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": "Name of the skill to load",
+                            },
+                        },
+                        "required": ["name"],
+                    },
+                },
+            }
+        )
+
+        # Add MCP tools with prefix
         for tool in mcp_tools:
             tools.append(
                 {
@@ -213,3 +282,23 @@ class Agent:
             text = text[:10000] + "\n... (truncated)"
 
         return text
+
+
+    def _call_local_tool(self, tool_name: str, arguments: dict) -> str:
+        """Call a local tool (not MCP).
+
+        Args:
+            tool_name: Name of the local tool
+            arguments: Tool arguments
+
+        Returns:
+            Tool result as string
+        """
+        if tool_name == "ark_load_skill":
+            try:
+                skill_name = arguments.get("name", "")
+                return load_skill(skill_name, self.skills)
+            except Exception as e:
+                return f"Error: {str(e)}"
+        else:
+            return f"Error: Unknown local tool: {tool_name}"
