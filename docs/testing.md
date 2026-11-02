@@ -16,7 +16,7 @@ python -m uv run --all-packages --group dev python -m pytest packages -q --no-he
 ## 静态检查
 
 ```bash
-python -m uv run --all-packages --group dev ruff check packages
+python -m uv run --all-packages --group dev ruff check packages evals
 ```
 
 规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑同一条命令。提交前先跑它，比等全量测试快得多。
@@ -51,6 +51,20 @@ ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-te
 - ark-bili 的上游根地址用 `ARK_BILI_UPSTREAM` 覆盖，仅用于测试，默认是真实地址。ark-article 同理用 `ARK_ARTICLE_UPSTREAM`：设置后所有文章都从这个根地址取，路径沿用传入链接的路径（`tests/fake_article.py`）。
 - ark-bili 用 bilibili-api-python 17.4.2 的 WBI 签名工具（私有函数 `_enc_wbi` 和表 `OE`，已固定版本），因为该库写死了 `api.bilibili.com`，所有请求改由 httpx 发往可覆盖的根地址。升级该库时先跑 `packages/ark-bili`。
 - ark-bili 的本地转写（`bili_transcribe_start/status`）自动测试从不下载模型、不跑 yt-dlp：`start_bili(transcriber=True)` 用环境变量 `ARK_BILI_TRANSCRIBER=fake_transcriber:transcribe`（仅用于测试）把真实流水线换成 `tests/fake_transcriber.py`，它等 `gate` 夹具的 `gate.open()` 才返回，所以测试能在任务运行中查进度。可选依赖（`transcribe` 组）不在 `--all-packages` 里，缺依赖时的“不可用”测试用 `skipif` 在装了依赖的环境里跳过。真实转写只做一次手工验证。
+
+## Skill 行为评测（evals）
+
+`evals/` 在仓库根目录，不属于 pytest 收集范围，也不进 CI。`evals/run.py` 为每个用例建一个小 vault，起真实的 `ark serve`，用真实模型多轮对话，然后断言 SSE 工具调用、vault 文件、git 历史、记忆条目、`feedback.jsonl` 和用量文件，不断言回答措辞。
+
+```bash
+python evals/run.py --list
+python evals/run.py            # 全部用例
+python evals/run.py ask summarize
+```
+
+用例：`ask`（引用来源、不写入）、`ark-protocol`（用户明确表态后才确认，摘录是用户原话）、`summarize`（总结段只加一次，再跑是替换）、`organize`（加链接、不擅自移动、内容保留）、`review-memory`（按用户反馈确认或删除，并记入 `feedback.jsonl`）、`extraction`（真实模型抽取：推断记忆带来源，用量被记录）。
+
+需要的环境变量：`ARK_CHAT_MODEL`、对应服务商的 key，可选 `ARK_EXTRACT_MODEL`、`ARK_CHAT_API_BASE`、`ARK_EXTRACT_API_BASE`。缺少模型或 key 时全部用例跳过并以 0 退出，所以没有 key 的环境里跑它也安全。带真实 key 的运行结果记入 ticket 14 的验收。
 
 ## 在 Windows 上被跳过的测试
 
