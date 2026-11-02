@@ -1,10 +1,12 @@
 """Session management for agent chat sessions."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from ark_agent.agent import Agent
+from ark_agent.external_mcp import ExternalMCPManager
 from ark_agent.run_log import RunLog
 from ark_agent.usage import UsageTracker
 from ark_core.config import Config
@@ -29,9 +31,25 @@ class SessionManager:
         self._sessions: dict[str, tuple[Agent, datetime]] = {}
         self._lock = asyncio.Lock()
 
+        # Shared external MCP manager - probed once at init
+        self.external_mcp = ExternalMCPManager(vault)
+        self._mcp_probed = False
+
+    async def _probe_mcp_connections_once(self):
+        """Probe external MCP connections once at first use."""
+        if self._mcp_probed:
+            return
+
+        async with AsyncExitStack() as stack:
+            await self.external_mcp.connect_servers_in_stack(stack)
+        self._mcp_probed = True
+
     async def get_or_create(self, session_id: str) -> Agent:
         """Get existing session or create new one."""
         async with self._lock:
+            # Probe MCP connections once
+            await self._probe_mcp_connections_once()
+
             # Clean up expired sessions first
             await self._cleanup_expired()
 
@@ -41,13 +59,14 @@ class SessionManager:
                 self._sessions[session_id] = (agent, datetime.now())
                 return agent
 
-            # Create new session
+            # Create new session with shared external_mcp
             agent = Agent(
                 config=self.config,
                 session_id=session_id,
                 vault=self.vault,
                 usage_tracker=self.usage_tracker,
                 run_log=self.run_log,
+                external_mcp=self.external_mcp,
             )
             self._sessions[session_id] = (agent, datetime.now())
             return agent

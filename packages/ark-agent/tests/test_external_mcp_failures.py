@@ -63,3 +63,58 @@ async def test_connection_failure_does_not_block_other_servers(tmp_path):
         assert len(agent.external_mcp.tools) > 0
         tool_names = [t.name for t in agent.external_mcp.tools]
         assert "good_tool" in tool_names
+
+
+@pytest.mark.anyio
+async def test_get_models_reports_connection_errors(tmp_path):
+    """GET /v1/models includes external MCP connection errors."""
+    from ark_agent.sessions import SessionManager
+    from ark_agent.usage import UsageTracker
+    from ark_agent.v1 import create_router
+    from ark_core.config import load_config
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import json
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+
+    # Create ark.toml
+    (vault / "ark.toml").write_text(
+        'vault = "."\n\n[model]\nchat = "openai/gpt-4"\nchat_api_base = "http://fake-api.local/v1"\n\n[budget.agent]\nsession_tokens = 10000\ndaily_tokens = 50000\n',
+        encoding="utf-8"
+    )
+
+    # Create mcp.json with a broken server
+    (vault / "mcp.json").write_text(
+        json.dumps({
+            "mcpServers": {
+                "broken-server": {
+                    "command": "/nonexistent/command",
+                    "args": []
+                }
+            }
+        }),
+        encoding="utf-8"
+    )
+
+    # Set up FastAPI app
+    config = load_config(vault / "ark.toml")
+    session_manager = SessionManager(config, vault, timeout_minutes=30)
+    usage_tracker = UsageTracker(vault)
+    router = create_router(config, session_manager, usage_tracker)
+
+    app = FastAPI()
+    app.include_router(router)
+
+    # Make request to /v1/models
+    client = TestClient(app)
+    response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    data = response.json()
+
+    # Check external_mcp_errors field exists
+    assert "external_mcp_errors" in data
+    assert "broken-server" in data["external_mcp_errors"]
+    assert len(data["external_mcp_errors"]["broken-server"]) > 0

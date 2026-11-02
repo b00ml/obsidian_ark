@@ -147,10 +147,10 @@ class ExternalMCPManager:
                 self.tools.extend(tools_result.tools)
 
             except asyncio.TimeoutError:
-                self.connection_errors[server_name] = "Connection timeout (command not responding or not found)"
+                self.connection_errors[server_name] = ["Connection timeout (command not responding or not found)"]
             except (FileNotFoundError, OSError) as e:
                 # Command doesn't exist or can't be executed
-                self.connection_errors[server_name] = f"Command error: {e}"
+                self.connection_errors[server_name] = [f"Command error: {e}"]
             except Exception as e:
                 # Record error but continue with other servers
-                self.connection_errors[server_name] = str(e)
+                self.connection_errors[server_name] = [str(e)]

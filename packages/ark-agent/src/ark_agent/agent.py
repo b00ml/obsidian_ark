@@ -28,6 +28,7 @@ class Agent:
         install_dir: Path | None = None,
         usage_tracker: UsageTracker | None = None,
         run_log: RunLog | None = None,
+        external_mcp: ExternalMCPManager | None = None,
     ):
         self.usage_tracker = usage_tracker or UsageTracker(vault)
         self.run_log = run_log or RunLog(vault)
@@ -43,11 +44,8 @@ class Agent:
             install_dir = Path(__file__).parent.parent.parent.parent
         self.skills = discover_skills(install_dir, vault, Path.home())
 
-        # Initialize external MCP manager
-        self.external_mcp = ExternalMCPManager(vault)
-        # Synchronously read config, actual connection happens in run_turn
-        from ark_agent.external_mcp import read_mcp_config
-        server_configs = read_mcp_config(vault)
+        # Use shared external MCP manager if provided, otherwise create one
+        self.external_mcp = external_mcp or ExternalMCPManager(vault)
         # Store external tools list (will be populated per-turn)
         self.external_tools = []
 

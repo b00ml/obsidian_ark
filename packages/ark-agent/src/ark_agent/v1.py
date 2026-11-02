@@ -50,6 +50,7 @@ class ModelsResponse(BaseModel):
 
     object: str = "list"
     data: list[Model]
+    external_mcp_errors: dict[str, list[str]] = Field(default_factory=dict)
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -62,7 +63,13 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if not config.chat_model:
             raise HTTPException(status_code=404, detail="No chat model configured")
 
-        return ModelsResponse(data=[Model(id=config.chat_model)])
+        # Probe external MCP connections to populate errors
+        await session_manager._probe_mcp_connections_once()
+
+        return ModelsResponse(
+            data=[Model(id=config.chat_model)],
+            external_mcp_errors=session_manager.external_mcp.connection_errors
+        )
 
     @router.post("/chat/completions")
     async def chat_completions(request_body: ChatCompletionRequest, raw_request: Request):
