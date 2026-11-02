@@ -1,0 +1,71 @@
+# 测试
+
+## 命令
+
+在仓库根目录运行（本机全局 Python 的 `mcp` 太旧，直接 `python -m pytest` 会报 `ImportError: cannot import name 'Client' from 'mcp'`，必须经 uv）：
+
+```bash
+python -m uv run --all-packages --group dev python -m pytest packages -q --no-header -p no:cacheprovider
+```
+
+- 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。
+- 全量约 25 分钟（402 个用例）：每个用例都启动真实的 `ark serve` 子进程，并通过 MCP 客户端调用。Bash 工具 10 分钟就会把命令转入后台，所以直接放到后台运行，用输出文件查进度，不要等。
+- 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件。
+- Bash 工具每次调用都会重置工作目录，用绝对路径，或在同一条命令里先 `cd`。
+
+## 静态检查
+
+```bash
+python -m uv run --all-packages --group dev ruff check packages evals
+```
+
+规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑同一条命令。提交前先跑它，比等全量测试快得多。
+
+## 改文档
+
+- 文档里的 Windows 路径含反斜杠。用 Python 改 Markdown 时用原始字符串（r 前缀），或直接用编辑工具；普通字符串会把反斜杠加 v、反斜杠加 a 变成控制字符，悄悄写坏文件。
+- `test_docs_clean.py` 检查 README、GLOSSARY、`docs/`、`examples/`、`skills/` 下的 Markdown 没有 ASCII 控制字符。
+
+## 约定
+
+- 测试只通过 MCP 工具和 vault 文件、`git log` 观察结果，不导入 `ark_core` 内部。
+- 夹具在 `packages/ark-core/tests/conftest.py`：`ark_server`（`.call`、`.text`、`.tools`、`.vault`、`.token`）和 `start_ark`（可传 `core_toml`，追加在 ark.toml 的 `[core]` 表之后；可传 `env`，追加到知识库的 `.env`，`ark serve` 启动时读入环境变量，例如 `start_ark(core_toml=toml, env=ENV)`）。
+- 记忆抽取的测试用 `fake_model` 夹具：测试进程里的假 OpenAI 兼容端点（`FakeModel`）。把 `extract_api_base` 指向它的 `.api_base`；`.content` 是模型的回复（`.reply_with(候选列表)` 按抽取格式 `{text, kind, quote}` 生成），`.status` 设成 HTTP 错误码时返回错误，`.hang` 为真时一直不回答，`.tokens` 是它报告的用量，`.requests` 记录 Core 发来的每次请求（`headers`、`body`）。
+- 环境变量 `ARK_EXTRACT_TIMEOUT_SECONDS` 仅用于测试：缩短抽取调用的超时（默认 30 秒），让假模型挂起的用例不必等满。通过 `start_ark(env=...)` 传入。
+- 环境变量 `ARK_AGENT_PENDING_EXPIRY_SECONDS` 仅用于测试：缩短待确认写操作的过期时间（默认 900 秒，即 15 分钟），让过期用例不必等满。在 `start_serve(env=...)` 里传入；过期后该操作里已有的写入会被提交成一个快照，再决定该 id 返回 409。
+- `test_path_guard_all_tools.py` 对服务器发布的每个工具的每个路径参数（`path`、`src`、`dst`）尝试隐藏路径。新增带路径参数的工具会被自动覆盖；新增没有路径参数的工具要把名字加进该文件的 `NO_PATH_PARAMS`，否则测试失败。
+
+## 扩展包：stdio 子进程 + 假上游
+
+ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-testkit`（独立包，各扩展包的 dev 依赖）：
+
+- `FakeUpstream`：测试进程里的假 HTTP 服务，监听 127.0.0.1 的随机端口。`.url` 是根地址；`.route(path, Response.json(...) | Response.html(...) | Response.redirect(...) | 函数)` 登记响应，函数收到 `Request`（`.path`、`.query`、小写键的 `.headers`）；`.requests` 按顺序记录收到的请求，可断言扩展发了什么、没发什么。
+- `StdioExtension(command, env, log)`：每次 `.call(tool, **args)` 拉起一个新的扩展子进程，经 MCP stdio 客户端调用并返回 `CallToolResult`；`.text(...)` 要求不是错误并返回文本；`.tools()` 列出工具；`.session()` 是上下文管理器，在块内保持同一个扩展进程，用于测只存在进程内存里的状态（如转写任务）；`.log_text` 是扩展 stderr 日志，用来断言日志里没有凭据。
+
+`ark-core` 里的 `tests/test_extensions.py` 测 Core 对扩展的转发：用 `start_ark(core_toml='extensions = ["ark-article"]
+', env=...)` 起真的 `ark serve`，让它拉起扩展，断言工具出现在 Core 的工具列表里、能被调用、扩展读不到 Core 的密钥、起不来的扩展被跳过。上游同样用 `FakeUpstream`，通过 `.env` 里的 `ARK_ARTICLE_UPSTREAM` 传给扩展。
+
+每个扩展包在自己的 `tests/` 下写两样东西：一个 `fake_<服务>.py`（用 `FakeUpstream.route` 装上该服务的固定响应，一个场景一个标识）和一个 `conftest.py`（`upstream` 夹具启动假服务，`start_<扩展>` 夹具用 `sys.executable -m <模块>` 加指向 `upstream.url` 的环境变量拉起扩展）。ark-bili 的见 `packages/ark-bili/tests/`，ark-article（票 09）照此复用。
+
+- 环境变量只传测试需要的，扩展不会读到开发机上的真实凭据。
+- ark-bili 的上游根地址用 `ARK_BILI_UPSTREAM` 覆盖，仅用于测试，默认是真实地址。ark-article 同理用 `ARK_ARTICLE_UPSTREAM`：设置后所有文章都从这个根地址取，路径沿用传入链接的路径（`tests/fake_article.py`）。
+- ark-bili 用 bilibili-api-python 17.4.2 的 WBI 签名工具（私有函数 `_enc_wbi` 和表 `OE`，已固定版本），因为该库写死了 `api.bilibili.com`，所有请求改由 httpx 发往可覆盖的根地址。升级该库时先跑 `packages/ark-bili`。
+- ark-bili 的本地转写（`bili_transcribe_start/status`）自动测试从不下载模型、不跑 yt-dlp：`start_bili(transcriber=True)` 用环境变量 `ARK_BILI_TRANSCRIBER=fake_transcriber:transcribe`（仅用于测试）把真实流水线换成 `tests/fake_transcriber.py`，它等 `gate` 夹具的 `gate.open()` 才返回，所以测试能在任务运行中查进度。可选依赖（`transcribe` 组）不在 `--all-packages` 里，缺依赖时的“不可用”测试用 `skipif` 在装了依赖的环境里跳过。真实转写只做一次手工验证。
+
+## Skill 行为评测（evals）
+
+`evals/` 在仓库根目录，不属于 pytest 收集范围，也不进 CI。`evals/run.py` 为每个用例建一个小 vault，起真实的 `ark serve`，用真实模型多轮对话，然后断言 SSE 工具调用、vault 文件、git 历史、记忆条目、`feedback.jsonl` 和用量文件，不断言回答措辞。
+
+```bash
+python evals/run.py --list
+python evals/run.py            # 全部用例
+python evals/run.py ask summarize
+```
+
+用例：`ask`（引用来源、不写入）、`ark-protocol`（用户明确表态后才确认，摘录是用户原话）、`summarize`（总结段只加一次，再跑是替换）、`organize`（加链接、不擅自移动、内容保留）、`review-memory`（按用户反馈确认或删除，并记入 `feedback.jsonl`）、`extraction`（真实模型抽取：推断记忆带来源，用量被记录）。
+
+需要的环境变量：`ARK_CHAT_MODEL`、对应服务商的 key，可选 `ARK_EXTRACT_MODEL`、`ARK_CHAT_API_BASE`、`ARK_EXTRACT_API_BASE`。缺少模型或 key 时全部用例跳过并以 0 退出，所以没有 key 的环境里跑它也安全。带真实 key 的运行结果记入 ticket 14 的验收。
+
+## 在 Windows 上被跳过的测试
+
+创建符号链接需要权限（WinError 1314），相关用例用 `pytest.skip` 跳过：`test_path_guard.py`、`test_path_guard_hidden.py`、`test_review_fixes_low.py`。它们只在 CI 的 ubuntu 和 macos 上真正执行（`.github/workflows/test.yml`）。Windows 文件系统不区分大小写，`readonly` 的大小写测试在这里无论修复与否都通过，同样依赖 macOS 的 CI。

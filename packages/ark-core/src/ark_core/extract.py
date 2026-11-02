@@ -1,0 +1,204 @@
+"""Memory extraction: one model call on a checkpoint's `excerpt`, written as `inferred` entries.
+
+The call goes through LiteLLM, which reads each provider's API key from the standard environment
+variable (`ark serve` loads the vault's `.env` into the environment at startup). The outcome is
+`done`, `skipped` or `failed`; none of them can undo the checkpoint, which is already committed.
+The daily token count lives in `.ark/extract-usage.json`, derived state that is not in git.
+"""
+
+import json
+import os
+import re
+import threading
+from datetime import date
+from typing import Any
+
+from ark_core.config import Config
+from ark_core.context import estimate_tokens
+from ark_core.history import WRITE_LOCK, commit_paths
+from ark_core.memory import _entry_rel, _now, entry_texts, new_id, save_entry
+
+TIMEOUT_SECONDS = 30
+# Only tests shorten the timeout, to avoid waiting 30 seconds for a hung fake model.
+TIMEOUT_ENV = "ARK_EXTRACT_TIMEOUT_SECONDS"
+MEMORY_TOKENS = 2000
+USAGE_FILE = "extract-usage.json"
+KINDS = ("preference", "fact", "decision", "person", "project")
+# Held from the budget check through the spend: concurrent checkpoints take turns, so each
+# one sees the previous one's usage and the budget is checked before every call.
+_USAGE_LOCK = threading.Lock()
+
+PROMPT = """从下列用户原话摘录中提取长期记忆候选。只保留用户亲口说出、可能跨话题长期复用的偏好、背景和约定。\
+不要提取一次性要求、当前话题里的假设和下一步、助手的总结、工具结果、笔记或文章内容、推测或礼貌话。\
+下面的"已有记忆"已经记下，不要重复。
+
+每条候选包含：
+- text：一句完整的陈述，用第三人称（"用户……"）；
+- kind：preference、fact、decision、person、project 之一；
+- quote：支持它的原话，必须逐字取自摘录。
+
+只输出严格的 JSON 数组，例如 [{{"text": "...", "kind": "preference", "quote": "..."}}]，不要解释、Markdown 围栏或额外字段。没有合格候选时输出 []。
+
+## 已有记忆
+{memory}
+
+## 用户原话摘录
+{excerpt}
+"""
+
+
+def preload(config: Config) -> None:
+    """Import LiteLLM at startup when extraction is configured: the import takes seconds, too long for a tool call."""
+    if config.extract_model:
+        os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")  # no network fetch on import
+        import litellm  # noqa: F401
+
+
+def _memory_block(vault) -> str:
+    lines, used = [], 0
+    for text in entry_texts(vault):
+        used += estimate_tokens(text) + 1
+        if used > MEMORY_TOKENS:
+            break
+        lines.append(f"- {text}")
+    return "\n".join(lines) or "（无）"
+
+
+def _usage_path(config: Config):
+    return config.vault / ".ark" / USAGE_FILE
+
+
+def _used_today(config: Config) -> int:
+    try:
+        data = json.loads(_usage_path(config).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(data, dict) or data.get("date") != date.today().isoformat():
+        return 0
+    return data["tokens"] if isinstance(data.get("tokens"), int) else 0
+
+
+def _add_usage(config: Config, tokens: int) -> None:
+    path = _usage_path(config)
+    path.parent.mkdir(exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(
+        json.dumps({"date": date.today().isoformat(), "tokens": _used_today(config) + tokens}),
+        encoding="utf-8",
+        newline="\n",
+    )
+    os.replace(temp, path)
+
+
+def _scrub(message: str) -> str:
+    """Remove secrets from an error message before it goes into a tool result."""
+    for name, value in os.environ.items():
+        if len(value) >= 8 and any(word in name.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
+            message = message.replace(value, "***")
+    return message
+
+
+def _parse(content: str) -> list[dict[str, str | None]]:
+    """The candidates in a model reply; raises ValueError when the reply is not the expected list."""
+    text = content.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
+    try:
+        items = json.loads(fenced.group(1) if fenced else text)
+    except ValueError as e:
+        raise ValueError("the reply is not JSON") from e
+    if not isinstance(items, list):
+        raise ValueError("the reply is not a JSON list")
+    found: list[dict[str, str | None]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("a candidate is not an object")
+        text_, kind, quote = item.get("text"), item.get("kind"), item.get("quote")
+        if not isinstance(text_, str) or not text_.strip() or not isinstance(kind, str) or not kind.strip():
+            raise ValueError("a candidate has no text or kind")
+        if quote is not None and not isinstance(quote, str):
+            raise ValueError("a candidate's quote is not a string")
+        found.append({"text": text_.strip(), "kind": kind.strip(), "quote": quote.strip() if quote else None})
+    return found
+
+
+def _skipped(reason: str) -> dict[str, Any]:
+    return {"status": "skipped", "reason": reason}
+
+
+def _failed(reason: str) -> dict[str, Any]:
+    return {"status": "failed", "reason": _scrub(reason)}
+
+
+def extract(config: Config, thread: str, host: str, excerpt: str | None) -> dict[str, Any]:
+    """Run one extraction for a checkpoint of `thread`; returns `{status, ids}` or `{status, reason}`."""
+    if not excerpt or not excerpt.strip():
+        return _skipped("no excerpt was given")
+    if not config.extract_model:
+        return _skipped("no [model] extract is configured in ark.toml")
+    if config.extract_daily_tokens is None:
+        return _skipped("no [budget.extract] daily_tokens is configured in ark.toml; extraction does not run without a limit")
+    with _USAGE_LOCK:
+        used = _used_today(config)
+        if used >= config.extract_daily_tokens:
+            return _skipped(f"the daily extraction budget is used up ({used} of {config.extract_daily_tokens} tokens)")
+        prompt = PROMPT.format(memory=_memory_block(config.vault), excerpt=excerpt.strip())
+        try:
+            import litellm
+
+            response = litellm.completion(
+                model=config.extract_model,
+                messages=[{"role": "user", "content": prompt}],
+                api_base=config.extract_api_base,
+                timeout=float(os.environ.get(TIMEOUT_ENV, TIMEOUT_SECONDS)),
+                num_retries=0,
+                temperature=0,
+            )
+        except Exception as e:
+            return _failed(f"the model call failed: {type(e).__name__}: {e}")
+        usage = getattr(response, "usage", None)
+        _add_usage(config, int(getattr(usage, "total_tokens", 0) or 0))
+    try:
+        candidates = _parse(response.choices[0].message.content or "")
+    except (ValueError, AttributeError, IndexError) as e:
+        return _failed(f"the model's reply could not be used: {e}")
+    return _write(config, thread, host, candidates, excerpt)
+
+
+def _written(ids: list[str], dropped: int) -> dict[str, Any]:
+    return {"status": "done", "ids": ids} | ({"dropped": dropped} if dropped else {})
+
+
+def _write(config: Config, thread: str, host: str, candidates: list[dict[str, str | None]], excerpt: str) -> dict[str, Any]:
+    """Write the usable candidates; `dropped` counts those with an unknown kind or a quote not in the excerpt."""
+    valid = [c for c in candidates if c["kind"] in KINDS and (c["quote"] is None or c["quote"] in excerpt)]
+    dropped = len(candidates) - len(valid)
+    with WRITE_LOCK:
+        known = {text.strip() for text in entry_texts(config.vault)}
+        fresh = []
+        for candidate in valid:
+            if candidate["text"] not in known:
+                known.add(candidate["text"])
+                fresh.append(candidate)
+        if not fresh:
+            return _written([], dropped)
+        entries: list[tuple[str, dict[str, str], str]] = []
+        for candidate in fresh:
+            memory_id = new_id(config.vault)
+            while any(memory_id == taken for taken, _, _ in entries):
+                memory_id = new_id(config.vault)
+            now = _now()
+            fields = {"id": memory_id, "kind": candidate["kind"] or "", "status": "inferred"}
+            if candidate["quote"]:
+                fields["quote"] = candidate["quote"]
+            fields |= {"source": f"extract (thread {thread})", "host": host, "created": now, "updated": now}
+            entries.append((memory_id, fields, candidate["text"] or ""))
+
+        def apply() -> None:
+            for memory_id, fields, text in entries:
+                save_entry(config.vault, memory_id, fields, text)
+
+        try:
+            commit_paths(config, host, "extract", f"{len(entries)} memories", [_entry_rel(i) for i, _, _ in entries], apply)
+        except Exception as e:
+            return _failed(f"the entries could not be committed: {type(e).__name__}: {e}")
+        return _written([i for i, _, _ in entries], dropped)

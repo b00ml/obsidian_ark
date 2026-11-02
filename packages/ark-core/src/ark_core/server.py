@@ -1,0 +1,143 @@
+"""The MCP server app. Tools are registered by `create_server`."""
+
+import asyncio
+import sys
+from contextlib import AsyncExitStack
+from typing import Any
+
+import uvicorn
+from mcp.server.mcpserver import MCPServer
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
+
+from ark_core import context, editing, extract, index, links, memory, rollback, threads, vault, writing
+from ark_core.config import Config
+from ark_core.extensions import Extensions
+from ark_core.init import load_env
+from ark_core.lock import instance_lock
+from ark_core.security import BearerAuthMiddleware, transport_security
+
+
+class ArkServer(MCPServer):
+    """Core's tools plus the tools of the extensions it started (see `ark_core.extensions`)."""
+
+    extensions: Extensions
+
+    async def list_tools(self):
+        return [*await super().list_tools(), *self.extensions.tools()]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        if self.extensions.owns(name):
+            return await self.extensions.call(name, arguments)
+        return await super().call_tool(name, arguments, context)
+
+
+class CORSMiddleware(BaseHTTPMiddleware):
+    """Handle CORS preflight for allowed origins before Bearer auth."""
+
+    def __init__(self, app, allowed_origins: list[str]):
+        super().__init__(app)
+        self.allowed_origins = allowed_origins
+
+    def _origin_allowed(self, origin: str) -> bool:
+        """Check if origin matches any allowed pattern (supports :* wildcards)."""
+        for pattern in self.allowed_origins:
+            if pattern == origin:
+                return True
+            # Handle :* wildcard for ports
+            if pattern.endswith(":*"):
+                prefix = pattern[:-2]  # Remove :*
+                if origin.startswith(prefix) and (origin == prefix or origin[len(prefix)] == ":"):
+                    return True
+        return False
+
+    async def dispatch(self, request, call_next):
+        origin = request.headers.get("origin", "")
+
+        # Handle OPTIONS preflight
+        if request.method == "OPTIONS" and self._origin_allowed(origin):
+            return Response(
+                status_code=200,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Allow-Headers": "authorization, content-type, mcp-session-id",
+                    "Access-Control-Expose-Headers": "mcp-session-id",
+                    "Access-Control-Max-Age": "3600",
+                },
+            )
+
+        # Pass through non-preflight requests
+        response = await call_next(request)
+
+        # Add CORS headers to actual responses for allowed origins
+        if self._origin_allowed(origin):
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Expose-Headers"] = "mcp-session-id"
+
+        return response
+
+
+def create_server(config: Config, *, recover: bool = True) -> ArkServer:
+    # Recover incomplete operations from previous sessions. In-process connections made while
+    # `ark serve` runs skip this: their operations may be open (a turn paused for confirmation).
+    if recover:
+        from ark_core.history import recover_incomplete_operations
+        recover_incomplete_operations(config.vault)
+
+    mcp = ArkServer("ark")
+    mcp.extensions = Extensions()
+    vault.register(mcp, config)
+    index.register(mcp, config)
+    writing.register(mcp, config)
+    editing.register(mcp, config)
+    links.register(mcp, config)
+    rollback.register(mcp, config)
+    memory.register(mcp, config)
+    threads.register(mcp, config)
+    context.register(mcp, config)
+    return mcp
+
+
+def serve(config: Config) -> None:
+    if config.token is None:
+        sys.exit(f"no ARK_TOKEN in {config.vault / '.env'}: run `ark init` first")
+    server = create_server(config)
+    security_settings = transport_security(config.allowed_hosts)
+    app = server.streamable_http_app(transport_security=security_settings, host=config.host)
+
+    # Mount /v1 routes if chat model configured
+    if config.chat_model:
+        try:
+            from ark_agent.sessions import SessionManager
+            from ark_agent.usage import UsageTracker
+            from ark_agent.v1 import create_router
+
+            usage_tracker = UsageTracker(config.vault)
+            session_manager = SessionManager(config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker)
+            from fastapi import FastAPI
+
+            v1_app = FastAPI()
+            v1_app.include_router(create_router(config, session_manager, usage_tracker))
+            app.mount("/", v1_app)  # the router already carries the /v1 prefix
+        except ImportError:
+            # ark-agent not installed, /v1/* will 404
+            pass
+
+    # Middleware order: last added = outermost, so BearerAuth runs before CORS
+    # We want CORS to handle OPTIONS preflight BEFORE bearer auth checks
+    app.add_middleware(BearerAuthMiddleware, token=config.token)
+    app.add_middleware(CORSMiddleware, allowed_origins=security_settings.allowed_origins)
+    load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
+    extract.preload(config)
+    with instance_lock(config.vault, config.port):
+        # Build the index only once this process owns the vault: a refused second Core must not touch `.ark/`.
+        index.Index(config.vault).sync()
+        asyncio.run(_run(server, app, config))
+
+
+async def _run(server: ArkServer, app, config: Config) -> None:
+    async with AsyncExitStack() as stack:
+        taken = {tool.name for tool in await MCPServer.list_tools(server)}
+        await server.extensions.start(stack, config, taken)
+        await uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port, log_level="info")).serve()

@@ -1,0 +1,278 @@
+"""Test fixtures for ark-agent tests."""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+
+class FakeModel:
+    """OpenAI-compatible fake model endpoint for testing."""
+
+    def __init__(self):
+        self.requests = []
+        self.content = "fake response"
+        self.status = 200
+        self.hang = False
+        self.tokens = 100
+        self.release = threading.Event()
+        self.script = []
+        self._script_index = 0
+
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                if self.path == "/v1/chat/completions":
+                    content_length = int(self.headers["Content-Length"])
+                    body = json.loads(self.rfile.read(content_length).decode())
+                    model.requests.append(body)
+
+                    if model.hang:
+                        model.release.wait()
+
+                    if model.status != 200:
+                        if body.get("stream"):
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/event-stream")
+                            self.end_headers()
+                            error_chunk = {
+                                "error": {
+                                    "message": f"HTTP {model.status}",
+                                    "type": "server_error",
+                                    "code": model.status,
+                                }
+                            }
+                            self.wfile.write(f"data: {json.dumps(error_chunk)}\n\n".encode())
+                            self.wfile.write(b"data: [DONE]\n\n")
+                        else:
+                            self.send_response(model.status)
+                            self.send_header("Content-Type", "application/json")
+                            self.end_headers()
+                            error = {
+                                "error": {
+                                    "message": f"HTTP {model.status}",
+                                    "type": "server_error",
+                                    "code": model.status,
+                                }
+                            }
+                            self.wfile.write(json.dumps(error).encode())
+                        return
+
+                    # Get response from script or fallback to content
+                    if model.script and model._script_index < len(model.script):
+                        response = model.script[model._script_index]
+                        model._script_index += 1
+                    else:
+                        response = {"content": model.content}
+
+                    if body.get("stream"):
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+
+                        chunk_id = "chatcmpl-fake"
+                        model_name = body.get("model", "fake")
+
+                        # First chunk with tool_calls if present
+                        if "tool_calls" in response:
+                            chunk = {
+                                "id": chunk_id,
+                                "object": "chat.completion.chunk",
+                                "created": 0,
+                                "model": model_name,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {
+                                            "role": "assistant",
+                                            "tool_calls": response["tool_calls"],
+                                        },
+                                        "finish_reason": None,
+                                    }
+                                ],
+                            }
+                            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+
+                        # Stream content word by word if present
+                        if "content" in response:
+                            words = response["content"].split()
+                            for i, word in enumerate(words):
+                                chunk = {
+                                    "id": chunk_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": 0,
+                                    "model": model_name,
+                                    "choices": [
+                                        {
+                                            "index": 0,
+                                            "delta": {"content": word + (" " if i < len(words) - 1 else "")},
+                                            "finish_reason": None,
+                                        }
+                                    ],
+                                }
+                                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+
+                        # Final chunk
+                        chunk = {
+                            "id": chunk_id,
+                            "object": "chat.completion.chunk",
+                            "created": 0,
+                            "model": model_name,
+                            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        }
+                        # Include usage if provided in response
+                        if "usage" in response:
+                            chunk["usage"] = response["usage"]
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                        self.wfile.write(b"data: [DONE]\n\n")
+                    else:
+                        # Non-streaming response
+                        message = {"role": "assistant"}
+                        if "content" in response:
+                            message["content"] = response["content"]
+                        if "tool_calls" in response:
+                            message["tool_calls"] = response["tool_calls"]
+
+                        payload = {
+                            "id": "chatcmpl-fake",
+                            "object": "chat.completion",
+                            "created": 0,
+                            "model": body.get("model", "fake"),
+                            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+                            "usage": {
+                                "prompt_tokens": model.tokens // 2,
+                                "completion_tokens": model.tokens - model.tokens // 2,
+                                "total_tokens": model.tokens,
+                            },
+                        }
+                        data = json.dumps(payload).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.api_base = f"http://127.0.0.1:{self.httpd.server_address[1]}/v1"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def reply_with(self, candidates: list[dict]) -> None:
+        self.content = json.dumps(candidates, ensure_ascii=False)
+
+    def close(self) -> None:
+        self.release.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def fake_model():
+    """Fake OpenAI-compatible model endpoint for testing."""
+    model = FakeModel()
+    yield model
+    model.close()
+
+
+class ServeHandle:
+    def __init__(self, vault, port, token, log, restart=None):
+        self._restart = restart
+        self.vault = vault
+        self.port = port
+        self.token = token
+        self.log = log
+        self.base = f"http://127.0.0.1:{port}"
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    def restart(self):
+        """Stop the running `ark serve` and start a new process on the same vault and port."""
+        self._restart()
+
+
+@pytest.fixture
+def start_serve(tmp_path):
+    """Factory: run a real `ark serve` (with /v1) on a fresh git vault.
+
+    `toml` is appended after `[core]`; `env` is appended to `.env`; `files` maps vault-relative
+    paths to text written before the server starts (for example `mcp.json`).
+    """
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    running = []
+
+    def start(toml: str = "", env: str = "", files: dict | None = None) -> ServeHandle:
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+        (vault / "note.md").write_text("# note\n", encoding="utf-8")
+        subprocess.run([*git, "init", "-q"], cwd=vault, check=True, capture_output=True)
+        subprocess.run([*git, "add", "-A"], cwd=vault, check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "-m", "initial"], cwd=vault, check=True, capture_output=True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        (vault / "ark.toml").write_text(
+            f'vault = "{vault.as_posix()}"\n\n[core]\nlisten = "127.0.0.1:{port}"\n{toml}',
+            encoding="utf-8",
+        )
+        subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=vault, check=True, capture_output=True)
+        with (vault / ".env").open("a", encoding="utf-8", newline="\n") as f:
+            f.write(env)
+        for rel, text in (files or {}).items():
+            path = vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+        token = next(
+            line.partition("=")[2]
+            for line in (vault / ".env").read_text(encoding="utf-8").splitlines()
+            if line.startswith("ARK_TOKEN=")
+        )
+        log = tmp_path / "ark-serve.log"
+
+        def spawn():
+            logfile = log.open("ab")
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ark_core", "serve"], cwd=vault, stdout=logfile, stderr=subprocess.STDOUT
+            )
+            running.append((proc, logfile))
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"ark serve exited early:\n{log.read_text(errors='replace')}")
+                with socket.socket() as s:
+                    s.settimeout(0.2)
+                    if s.connect_ex(("127.0.0.1", port)) == 0:
+                        return
+                time.sleep(0.1)
+            raise RuntimeError("ark serve did not start listening in time")
+
+        def restart():
+            proc, logfile = running[-1]
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            logfile.close()
+            spawn()
+
+        spawn()
+        return ServeHandle(vault, port, token, log, restart)
+
+    yield start
+
+    for proc, logfile in running:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        logfile.close()

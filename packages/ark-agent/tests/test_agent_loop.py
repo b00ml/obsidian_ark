@@ -1,0 +1,143 @@
+"""Test agent loop with tool calls."""
+
+from pathlib import Path
+
+import pytest
+
+from ark_agent.agent import Agent
+from ark_core.config import load_config
+
+
+@pytest.mark.anyio
+async def test_agent_executes_turn_with_tool_call(tmp_path: Path, fake_model):
+    """Agent executes one turn: model calls tool, agent invokes it, model replies with text."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+    (vault / "note.md").write_text("# Test\nHello world")
+
+    # Script: model asks to read note.md, then replies with text
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "id": "call_read",
+                    "type": "function",
+                    "function": {"name": "mcp__ark-core__read", "arguments": '{"path": "note.md"}'},
+                }
+            ]
+        },
+        {"content": "The note contains a greeting."},
+    ]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="test-session", vault=vault)
+
+    messages = [{"role": "user", "content": "What is in note.md?"}]
+    events = []
+    async for event in agent.run_turn(messages):
+        events.append(event)
+
+    # Debug: print all events if test fails
+    event_types = [e["type"] for e in events]
+    if "ark.error" in event_types:
+        print("ERROR EVENTS:")
+        for e in events:
+            if e["type"] == "ark.error":
+                print(f"  {e['data']}")
+        print(f"ALL EVENTS: {[e['type'] for e in events]}")
+        print(f"FAKE MODEL REQUESTS: {len(fake_model.requests)}")
+        if fake_model.requests:
+            print(f"LAST REQUEST: {fake_model.requests[-1]}")
+
+    # Should have: ark.tool_call, ark.tool_result, chat.completion.chunk(s), ark.snapshot
+    assert "ark.tool_call" in event_types
+    assert "ark.tool_result" in event_types
+    assert "chat.completion.chunk" in event_types
+    assert "ark.snapshot" in event_types
+
+    # Tool call event should have the read request
+    tool_call_events = [e for e in events if e["type"] == "ark.tool_call"]
+    assert len(tool_call_events) == 1
+    assert tool_call_events[0]["data"]["tool"] == "mcp__ark-core__read"
+
+    # Tool result event should have content
+    tool_result_events = [e for e in events if e["type"] == "ark.tool_result"]
+    assert len(tool_result_events) == 1
+    assert "Hello world" in tool_result_events[0]["data"]["result"]
+
+    # Completion chunks should reconstruct the final answer
+    chunk_events = [e for e in events if e["type"] == "chat.completion.chunk"]
+    deltas = [e["data"]["choices"][0]["delta"] for e in chunk_events]
+    content_parts = [d.get("content", "") for d in deltas]
+    reconstructed = "".join(content_parts)
+    assert "greeting" in reconstructed.lower()
+
+    # Snapshot events: one after tool call, one after final answer
+    snapshot_events = [e for e in events if e["type"] == "ark.snapshot"]
+    assert len(snapshot_events) == 2
+    assert snapshot_events[0]["data"]["step"] == 1  # After tool call
+    assert snapshot_events[1]["data"]["step"] == 2  # After final answer
+
+
+@pytest.mark.anyio
+async def test_agent_stops_at_max_steps(tmp_path: Path, fake_model):
+    """Agent stops after max_steps even if model keeps calling tools."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+
+    # Script: model keeps calling tools indefinitely
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "id": f"call_{i}",
+                    "type": "function",
+                    "function": {"name": "mcp__ark-core__search", "arguments": f'{{"query": "test{i}"}}'},
+                }
+            ]
+        }
+        for i in range(30)  # More than max_steps
+    ]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="test-session", vault=vault, max_steps=5)
+
+    messages = [{"role": "user", "content": "Search everything"}]
+    events = []
+    async for event in agent.run_turn(messages):
+        events.append(event)
+
+    # Should have stopped at max_steps
+    tool_call_events = [e for e in events if e["type"] == "ark.tool_call"]
+    assert len(tool_call_events) <= 5
+
+    # Should have ark.error event for max_steps
+    error_events = [e for e in events if e["type"] == "ark.error"]
+    assert len(error_events) == 1
+    assert "max_steps" in error_events[0]["data"]["error"].lower()

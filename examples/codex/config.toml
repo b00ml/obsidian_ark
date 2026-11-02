@@ -1,0 +1,12 @@
+# Codex 连接 Ark Core 的示例。状态：已跳过，未验收，见 README 的"接入 Codex"。
+#
+# 把下面的表合并进 ~/.codex/config.toml（已有 [mcp_servers.*] 时并列追加，不要覆盖整个文件）。
+# 等价的命令行写法：
+#   codex mcp add ark-core --url http://127.0.0.1:8650/mcp --bearer-token-env-var ARK_TOKEN
+#
+# token 不写在这里。Codex 读取启动它的环境里名为 ARK_TOKEN 的环境变量，
+# 每个请求都以 Authorization 头携带它。
+
+[mcp_servers.ark-core]
+url = "http://127.0.0.1:8650/mcp"
+bearer_token_env_var = "ARK_TOKEN"
