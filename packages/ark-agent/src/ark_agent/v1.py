@@ -4,10 +4,11 @@ import json
 import uuid
 from typing import AsyncIterator
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ark_agent.run_log import RunLog
 from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
 from ark_core.config import Config
@@ -52,9 +53,16 @@ class ModelsResponse(BaseModel):
     data: list[Model]
 
 
+class RunsResponse(BaseModel):
+    """Runs list response."""
+
+    runs: list[dict]
+
+
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
     """Create FastAPI router for /v1 endpoints."""
     router = APIRouter(prefix="/v1")
+    run_log = RunLog(config.vault)
 
     @router.get("/models", response_model=ModelsResponse)
     async def list_models():
@@ -117,5 +125,11 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
                 yield "data: [DONE]\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @router.get("/runs", response_model=RunsResponse)
+    async def get_runs(session_id: str = Query(...)):
+        """Get run log entries for a session."""
+        entries = run_log.get_entries(session_id)
+        return RunsResponse(runs=entries)
 
     return router

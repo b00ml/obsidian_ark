@@ -44,3 +44,24 @@ class RunLog:
         with self._lock:
             with self.log_file.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def get_entries(self, session_id: str) -> list[dict]:
+        """Get all run log entries for a session."""
+        if not self.log_file.exists():
+            return []
+
+        entries = []
+        with self._lock:
+            with self.log_file.open("r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                        if entry.get("session_id") == session_id:
+                            entries.append(entry)
+                    except json.JSONDecodeError:
+                        continue
+
+        return entries
