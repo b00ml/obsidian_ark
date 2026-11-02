@@ -383,6 +383,37 @@ def test_startup_recovery(start_ark):
 
 
 
+def test_inprocess_connect_does_not_recover_open_operations(start_ark):
+    """Reconnecting in-process while a turn is paused must not commit its open operation."""
+
+    async def run():
+        import subprocess
+
+        ark = start_ark()
+        vault = ark.vault
+
+        def commit_count():
+            out = subprocess.run(
+                ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
+            ).stdout
+            return int(out.strip())
+
+        async with connect_inprocess(vault) as session:
+            await session.call_tool(
+                "write",
+                {"path": "paused.md", "mode": "create", "content": "x"},
+                meta={"ark/operation": "op-paused"},
+            )
+        before = commit_count()
+
+        async with connect_inprocess(vault):
+            pass
+
+        assert commit_count() == before
+
+    asyncio.run(run())
+
+
 def test_pause_resume_interface(start_ark):
     """Pause/resume interface is available for ticket 05 confirmation logic."""
 
