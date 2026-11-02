@@ -11,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ark_core.config import Config
-from ark_core.history import _GIT, REVERT_PENDING, SNAPSHOT_RE, WRITE_LOCK, _git, revert_in_progress
+from ark_core.history import _GIT, REVERT_PENDING, SNAPSHOT_RE, WRITE_LOCK, _git, revert_in_progress, _operations
 from ark_core.paths import PathGuardError, resolve_in_vault
 
 # A commit is Ark's when its subject starts with this (see `commit_write`).
@@ -154,6 +154,12 @@ def register(mcp: MCPServer, config: Config) -> None:
         else:
             raise ToolError("pass either `commit`, or `from` and `to`")
         with WRITE_LOCK:
+            # Block undo if any operation has uncommitted writes
+            if _operations:
+                op_ids = ", ".join(_operations.keys())
+                raise ToolError(
+                    f"Cannot undo while operations have uncommitted writes: {op_ids}"
+                )
             return _undo_all(config, host, chosen)
 
     def _undo_all(config: Config, host: str, chosen: list[tuple[str, str]]) -> str:
