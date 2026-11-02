@@ -76,3 +76,44 @@ Content C
     skill_names = {s["name"] for s in skills}
     assert skill_names == {"skill-a", "skill-b", "skill-c"}
 
+
+def test_same_name_skills_first_wins(tmp_path):
+    """When skills have the same name, the first found (by search order) wins."""
+    # Arrange: create same-named skill in all three locations
+    install_dir = tmp_path / "install"
+    (install_dir / "skills" / "duplicate").mkdir(parents=True)
+    (install_dir / "skills" / "duplicate" / "SKILL.md").write_text("""---
+name: duplicate
+description: From installation (should win)
+---
+Installation content
+""")
+
+    vault = tmp_path / "vault"
+    (vault / ".agents" / "skills" / "duplicate").mkdir(parents=True)
+    (vault / ".agents" / "skills" / "duplicate" / "SKILL.md").write_text("""---
+name: duplicate
+description: From vault (should be skipped)
+---
+Vault content
+""")
+
+    user_home = tmp_path / "home"
+    (user_home / ".agents" / "skills" / "duplicate").mkdir(parents=True)
+    (user_home / ".agents" / "skills" / "duplicate" / "SKILL.md").write_text("""---
+name: duplicate
+description: From user home (should be skipped)
+---
+User home content
+""")
+
+    # Act
+    from ark_agent.skills import discover_skills
+    skills = discover_skills(install_dir, vault, user_home)
+
+    # Assert: only one skill, from installation
+    assert len(skills) == 1
+    assert skills[0]["name"] == "duplicate"
+    assert skills[0]["description"] == "From installation (should win)"
+
+
