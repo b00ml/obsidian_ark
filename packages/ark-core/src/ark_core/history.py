@@ -260,6 +260,14 @@ def commit_paths(
                 _restore(config.vault, rels)
                 raise
         else:
+            # Check for conflicts with active operations
+            for rel in rels:
+                for op_id, state in _operations.items():
+                    if any(w.rel_path == rel for w in state.writes):
+                        raise ToolError(
+                            f"Cannot write {rel}: file is being modified by active operation {op_id}"
+                        )
+
             # Normal write: commit immediately as before
             dirty = _dirty(config.vault, rels)
             if dirty:

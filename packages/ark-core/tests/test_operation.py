@@ -183,6 +183,32 @@ def test_hash_mismatch_error(vault: Path):
     asyncio.run(run())
 
 
+def test_external_write_conflict(vault: Path):
+    """Writing a file from outside an active operation should error."""
+
+    async def run():
+        async with connect_inprocess(vault) as session:
+            # Write with operation
+            result1 = await session.call_tool(
+                "write",
+                {"path": "conflict.md", "content": "op write", "mode": "create"},
+                meta={"ark/operation": "op-005"}
+            )
+            assert not result1.is_error
+
+            # Try to write same file without operation ID (external host)
+            result2 = await session.call_tool(
+                "write",
+                {"path": "conflict.md", "content": "external", "mode": "overwrite"}
+            )
+            assert result2.is_error
+            error_msg = str(result2.content).lower()
+            assert "operation" in error_msg or "conflict" in error_msg
+
+    asyncio.run(run())
+
+
+
 
 
 
