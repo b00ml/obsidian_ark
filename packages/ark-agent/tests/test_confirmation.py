@@ -153,3 +153,61 @@ def test_expiry_can_be_shortened_by_env_var_and_expired_is_409(start_serve, fake
     assert [d["result"] for e, d in seen if e == "ark.tool_result"] == ["Confirmation expired"]
     assert decide(server, pending[0], "approve").status_code == 409
     assert [(c["tool_name"], c["result"]) for c in confirmations(server)] == [("mcp__ext__write_file", "expired")]
+
+
+def tool_calls(*specs):
+    """One scripted reply with several tool calls; each spec is (name, call_id, arguments)."""
+    return {
+        "tool_calls": [
+            {
+                "index": i,
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+            for i, (name, call_id, arguments) in enumerate(specs)
+        ]
+    }
+
+
+def test_auto_approve_pattern_skips_confirmation(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ext__write_file", path="a.md"), {"content": "ok"}]
+    server, call_log = setup(start_serve, fake_model, tmp_path, toml_extra='\n[actions]\nauto_approve = ["mcp__ext__write_*"]\n')
+
+    seen = run_turn(server)  # nobody decides: it must not pause
+
+    assert [e for e, _ in seen if e == "ark.pending_action"] == []
+    assert [c["tool"] for c in calls(call_log)] == ["write_file"]
+    assert confirmations(server) == []
+
+
+def test_ark_core_tools_never_ask_for_confirmation(start_serve, fake_model, tmp_path):
+    fake_model.script = [tool_call("mcp__ark-core__read", path="missing.md"), {"content": "ok"}]
+    server, _ = setup(start_serve, fake_model, tmp_path)
+
+    seen = run_turn(server)
+
+    assert [e for e, _ in seen if e == "ark.pending_action"] == []
+    assert [d["tool"] for e, d in seen if e == "ark.tool_result"] == ["mcp__ark-core__read"]
+
+
+def test_several_tool_calls_run_in_order_and_pause_at_first_needing_confirmation(start_serve, fake_model, tmp_path):
+    fake_model.script = [
+        tool_calls(
+            ("mcp__ext__read_file", "c1", {"path": "a.md"}),
+            ("mcp__ext__write_file", "c2", {"path": "b.md"}),
+            ("mcp__ext__read_file", "c3", {"path": "c.md"}),
+        ),
+        {"content": "ok"},
+    ]
+    server, call_log = setup(start_serve, fake_model, tmp_path, toml_extra='\n[actions]\nauto_approve = ["mcp__ext__read_*"]\n')
+    at_pause = []
+
+    def on_pending(data):
+        at_pause.append((data["tool_name"], [c["tool"] for c in calls(call_log)]))
+        decide(server, data["action_id"], "approve")
+
+    run_turn(server, on_pending)
+
+    assert at_pause == [("mcp__ext__write_file", ["read_file"])]
+    assert [c["tool"] for c in calls(call_log)] == ["read_file", "write_file", "read_file"]

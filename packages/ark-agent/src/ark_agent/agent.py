@@ -219,7 +219,7 @@ To load the full content of a Skill, use the ark_load_skill tool with the skill 
                     yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
                     # Check if confirmation is needed
-                    if needs_confirmation(tool_name):
+                    if needs_confirmation(tool_name, list(self.config.auto_approve)):
                         # Create pending action
                         pending = PendingAction(tool_name, arguments, tool_call["id"])
                         self.pending_actions[pending.action_id] = pending

@@ -25,6 +25,7 @@ class Config:
     chat_api_base: str | None = None
     agent_session_tokens: int | None = None
     agent_daily_tokens: int | None = None
+    auto_approve: tuple[str, ...] = ()
 
 
 class ConfigError(Exception):
@@ -64,6 +65,9 @@ def load_config(path: Path) -> Config:
     extensions = core.get("extensions", [])
     if not isinstance(extensions, list) or not all(isinstance(x, str) for x in extensions):
         raise ConfigError(f'{path}: [core] extensions must be a list of names, e.g. ["ark-bili", "ark-article"]')
+    auto_approve = data.get("actions", {}).get("auto_approve", [])
+    if not isinstance(auto_approve, list) or not all(isinstance(x, str) for x in auto_approve):
+        raise ConfigError(f'{path}: [actions] auto_approve must be a list of tool name patterns, e.g. ["mcp__obsidian__read_*"]')
     return Config(
         vault=vault,
         readonly=tuple(data.get("readonly", ["raw/"])),
@@ -79,4 +83,5 @@ def load_config(path: Path) -> Config:
         chat_api_base=model.get("chat_api_base") or None,
         agent_session_tokens=agent_session,
         agent_daily_tokens=agent_daily,
+        auto_approve=tuple(auto_approve),
     )
