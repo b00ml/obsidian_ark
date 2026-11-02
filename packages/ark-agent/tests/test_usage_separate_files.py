@@ -99,3 +99,18 @@ def test_usage_tracker_resets_daily_on_date_change(vault):
         daily_data = json.load(f)
     assert daily_data["date"] == str(date.today())
     assert daily_data["tokens"] == 100
+
+
+def test_check_budget_does_not_deadlock(vault):
+    """check_budget must return (it reads daily usage while holding the lock)."""
+    import threading
+
+    from ark_agent.usage import UsageTracker
+
+    tracker = UsageTracker(vault)
+    result = []
+    t = threading.Thread(target=lambda: result.append(tracker.check_budget("s", 10, 10)), daemon=True)
+    t.start()
+    t.join(timeout=5)
+
+    assert result == [(True, "")]

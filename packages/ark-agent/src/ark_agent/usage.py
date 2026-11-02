@@ -92,7 +92,8 @@ class UsageTracker:
         """
         with self._lock:
             # Check daily limit
-            daily_tokens = self.get_daily_tokens()
+            daily_data = self._read_daily()
+            daily_tokens = daily_data["tokens"] if daily_data["date"] == str(date.today()) else 0
             if daily_limit is not None and daily_tokens >= daily_limit:
                 return False, f"Daily token limit reached ({daily_tokens}/{daily_limit})"
 
