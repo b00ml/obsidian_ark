@@ -278,3 +278,39 @@ def test_checkpoint_with_operation_id(start_ark):
     asyncio.run(run())
 
 
+def test_operation_records_persisted(start_ark):
+    """Operation writes should be persisted to .ark/ for crash recovery."""
+
+    async def run():
+        ark = start_ark()
+        vault = ark.vault
+        async with connect_inprocess(vault) as session:
+            # Write with operation ID
+            result = await session.call_tool(
+                "write",
+                {"path": "recovery-test.md", "mode": "create", "content": "test content"},
+                meta={"ark/operation": "op-recovery-001"}
+            )
+            assert not result.is_error
+
+            # Check that operation record file exists in .ark/
+            ark_dir = vault / ".ark"
+            assert ark_dir.exists()
+
+            # Should have an operation record file (e.g., .ark/operations/op-recovery-001.json)
+            op_files = list(ark_dir.glob("operations/*"))
+            assert len(op_files) > 0, "Expected operation record file in .ark/operations/"
+
+            # The record should contain the path and hash
+            import json
+            op_file = op_files[0]
+            with open(op_file) as f:
+                record = json.load(f)
+            assert "writes" in record
+            assert len(record["writes"]) == 1
+            assert record["writes"][0]["rel_path"] == "recovery-test.md"
+            assert "content_hash" in record["writes"][0]
+
+    asyncio.run(run())
+
+

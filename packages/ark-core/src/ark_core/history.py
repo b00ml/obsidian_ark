@@ -1,11 +1,12 @@
 """Git history for vault writes. Every write tool goes through `commit_write`."""
 
 import hashlib
+import json
 import re
 import subprocess
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -48,6 +49,29 @@ def set_operation_id(op_id: str | None) -> None:
         _current_operation_id = op_id
         if op_id and op_id not in _operations:
             _operations[op_id] = OperationState(operation_id=op_id)
+
+
+def _persist_operation_state(vault: Path, state: OperationState) -> None:
+    """Persist operation state to .ark/operations/{op_id}.json for crash recovery."""
+    op_dir = vault / ".ark" / "operations"
+    op_dir.mkdir(parents=True, exist_ok=True)
+
+    op_file = op_dir / f"{state.operation_id}.json"
+    # Convert dataclass to dict, but writes need special handling
+    record = {
+        "operation_id": state.operation_id,
+        "writes": [asdict(w) for w in state.writes],
+        "user_snapshots_saved": list(state.user_snapshots_saved),
+    }
+    with open(op_file, "w") as f:
+        json.dump(record, f, indent=2)
+
+
+def _remove_operation_record(vault: Path, operation_id: str) -> None:
+    """Remove persisted operation record after successful finish."""
+    op_file = vault / ".ark" / "operations" / f"{operation_id}.json"
+    if op_file.exists():
+        op_file.unlink()
 
 
 def get_operation_id() -> str | None:
@@ -97,6 +121,7 @@ def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, 
         if not valid_writes:
             # Clean up and return
             del _operations[operation_id]
+            _remove_operation_record(vault, operation_id)
             return {"commit": None, "files": 0}
 
         # Build commit message
@@ -115,6 +140,7 @@ def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, 
 
         # Clean up operation state
         del _operations[operation_id]
+        _remove_operation_record(vault, operation_id)
 
         return {"commit": sha, "files": len(valid_writes)}
 
@@ -255,6 +281,8 @@ def commit_paths(
                             content_hash=content_hash
                         )
                     )
+                # Persist operation state for crash recovery
+                _persist_operation_state(config.vault, state)
             except BaseException:
                 # Restore on failure
                 _restore(config.vault, rels)
