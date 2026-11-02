@@ -74,6 +74,53 @@ def _remove_operation_record(vault: Path, operation_id: str) -> None:
         op_file.unlink()
 
 
+def recover_incomplete_operations(vault: Path) -> None:
+    """Recover incomplete operations from previous sessions (startup recovery).
+
+    Finds operation records in .ark/operations/, verifies content hashes,
+    and commits paths that still match as "incomplete turn from last time".
+    """
+    op_dir = vault / ".ark" / "operations"
+    if not op_dir.exists():
+        return
+
+    for op_file in op_dir.glob("*.json"):
+        try:
+            with open(op_file) as f:
+                record = json.load(f)
+
+            # Verify each write's content hash
+            valid_writes = []
+            for write_data in record.get("writes", []):
+                rel_path = write_data["rel_path"]
+                expected_hash = write_data["content_hash"]
+                try:
+                    current_hash = _compute_content_hash(vault, rel_path)
+                    if current_hash == expected_hash:
+                        valid_writes.append(write_data)
+                except FileNotFoundError:
+                    # File was deleted - skip it
+                    pass
+
+            # Commit valid writes as recovered snapshot
+            if valid_writes:
+                message_lines = ["ark(ark-agent): Incomplete turn from last session", ""]
+                for write in valid_writes:
+                    message_lines.append(f"{write['tool']} {write['label']}")
+                message = "\n".join(message_lines)
+
+                paths = [w["rel_path"] for w in valid_writes]
+                with WRITE_LOCK:
+                    _commit(vault, message, paths)
+
+        except Exception:
+            # If recovery fails for this operation, just continue to the next
+            pass
+        finally:
+            # Remove the operation record file after attempting recovery
+            op_file.unlink()
+
+
 def get_operation_id() -> str | None:
     """Get the current operation ID, if any."""
     with _operation_lock:

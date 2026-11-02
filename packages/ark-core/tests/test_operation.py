@@ -314,3 +314,70 @@ def test_operation_records_persisted(start_ark):
     asyncio.run(run())
 
 
+def test_startup_recovery(start_ark):
+    """Startup recovery commits incomplete operations with matching content hashes."""
+
+    async def run():
+        import subprocess
+        from ark_core.history import recover_incomplete_operations
+
+        ark = start_ark()
+        vault = ark.vault
+
+        def get_commit_count():
+            result = subprocess.run(
+                ["git", "rev-list", "--count", "HEAD"],
+                cwd=vault,
+                capture_output=True,
+                text=True,
+                check=True
+            )
+            return int(result.stdout.strip())
+
+        def get_latest_commit_message():
+            result = subprocess.run(
+                ["git", "log", "-1", "--pretty=%B"],
+                cwd=vault,
+                capture_output=True,
+                text=True,
+                check=True
+            )
+            return result.stdout.strip()
+
+        async with connect_inprocess(vault) as session:
+            # Write with operation ID but don't finish
+            result = await session.call_tool(
+                "write",
+                {"path": "recovery.md", "mode": "create", "content": "test content"},
+                meta={"ark/operation": "op-startup-recovery"}
+            )
+            assert not result.is_error
+
+            # Simulate a crash - operation record should still be persisted
+            op_dir = vault / ".ark" / "operations"
+            op_files = list(op_dir.glob("*.json"))
+            assert len(op_files) == 1, "Operation record should be persisted"
+
+            # Get initial commit count
+            initial_count = get_commit_count()
+
+        # Server closed, now "restart" by calling recovery
+        recover_incomplete_operations(vault)
+
+        # Verify recovery commit was created
+        new_count = get_commit_count()
+        assert new_count == initial_count + 1
+
+        # Verify commit message
+        message = get_latest_commit_message()
+        assert "Incomplete turn from last session" in message
+        assert "write recovery.md" in message
+
+        # Verify operation record was cleaned up
+        op_files_after = list(op_dir.glob("*.json"))
+        assert len(op_files_after) == 0, "Operation record should be removed after recovery"
+
+    asyncio.run(run())
+
+
+
