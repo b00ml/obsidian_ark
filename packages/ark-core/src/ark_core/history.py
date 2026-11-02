@@ -11,6 +11,23 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ark_core.config import Config
 from ark_core.paths import resolve_for_write
 
+# Simple global for current operation ID (protected by WRITE_LOCK which serializes all writes)
+_current_operation_id: str | None = None
+_operation_lock = threading.Lock()
+
+
+def set_operation_id(op_id: str | None) -> None:
+    """Set the current operation ID (for in-process connections only)."""
+    global _current_operation_id
+    with _operation_lock:
+        _current_operation_id = op_id
+
+
+def get_operation_id() -> str | None:
+    """Get the current operation ID, if any."""
+    with _operation_lock:
+        return _current_operation_id
+
 # Used for every git call so commits work even when the vault has no git identity.
 _GIT = ["git", "-c", "user.name=ark", "-c", "user.email=ark@localhost", "--literal-pathspecs"]
 
@@ -95,24 +112,40 @@ def commit_paths(
     are not touched. The commit message is `ark(<host>): <tool> <label>`. Refused while a
     conflicted revert is pending. If the write or its commit fails, `rels` go back to the
     last commit, so a refused call leaves no half-done state.
+
+    When an operation ID is active (in-process only), the write executes but commits
+    are deferred until `finish_operation` is called.
     """
     with WRITE_LOCK:
         if revert_in_progress(config.vault):
             raise ToolError(REVERT_PENDING)
-        dirty = _dirty(config.vault, rels)
-        if dirty:
+
+        op_id = get_operation_id()
+
+        if op_id:
+            # Operation-tracked write: execute but don't commit yet
             try:
-                _commit(config.vault, f"ark({host}): snapshot {', '.join(dirty)}", dirty)
+                apply()
             except BaseException:
-                # Only unstage: the user's edits stay in the working tree.
-                subprocess.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
+                # Restore on failure
+                _restore(config.vault, rels)
                 raise
-        try:
-            apply()
-            _commit(config.vault, f"ark({host}): {tool} {label}", rels)
-        except BaseException:
-            _restore(config.vault, rels)
-            raise
+        else:
+            # Normal write: commit immediately as before
+            dirty = _dirty(config.vault, rels)
+            if dirty:
+                try:
+                    _commit(config.vault, f"ark({host}): snapshot {', '.join(dirty)}", dirty)
+                except BaseException:
+                    # Only unstage: the user's edits stay in the working tree.
+                    subprocess.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
+                    raise
+            try:
+                apply()
+                _commit(config.vault, f"ark({host}): {tool} {label}", rels)
+            except BaseException:
+                _restore(config.vault, rels)
+                raise
 
 
 def commit_write(

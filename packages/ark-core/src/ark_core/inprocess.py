@@ -2,12 +2,36 @@
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import anyio
 from mcp.client.session import ClientSession
 
+from ark_core import history
 from ark_core.config import load_config
 from ark_core.server import create_server
+
+
+class _InProcessSession(ClientSession):
+    """Wraps ClientSession to intercept meta and set operation ID before tool calls."""
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        read_timeout_seconds=None,
+        progress_callback=None,
+        *,
+        meta: dict[str, Any] | None = None
+    ):
+        # Extract operation ID from meta and set it in the ContextVar
+        op_id = meta.get("ark/operation") if meta else None
+        history.set_operation_id(op_id)
+        try:
+            return await super().call_tool(name, arguments, read_timeout_seconds, progress_callback, meta=meta)
+        finally:
+            # Clear operation ID after the call
+            history.set_operation_id(None)
 
 
 @asynccontextmanager
@@ -46,8 +70,8 @@ async def connect_inprocess(vault: Path):
         )
 
         try:
-            # Create client session with the streams
-            async with ClientSession(
+            # Create client session with the streams (use our wrapper)
+            async with _InProcessSession(
                 read_stream=server_to_client_receive,
                 write_stream=client_to_server_send,
             ) as session:
