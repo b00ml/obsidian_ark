@@ -10,6 +10,8 @@ from mcp.types import Tool
 from ark_core.config import Config
 from ark_core.inprocess import connect_inprocess
 
+from .usage import UsageTracker
+
 
 class Agent:
     """Executes agent turns with LLM streaming and MCP tool calls."""
@@ -23,6 +25,19 @@ class Agent:
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
         """Execute one agent turn: stream LLM response with tool calls."""
+        # Check budget before proceeding
+        usage_tracker = UsageTracker(self.vault)
+        allowed, reason = usage_tracker.check_budget(
+            self.session_id, self.config.agent_session_tokens, self.config.agent_daily_tokens
+        )
+
+        if not allowed:
+            yield {
+                "event": "ark.error",
+                "data": {"code": "budget", "message": reason},
+            }
+            return
+
         self._step = 0
         conversation = messages.copy()
 
