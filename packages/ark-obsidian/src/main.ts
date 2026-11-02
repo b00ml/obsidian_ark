@@ -1,6 +1,7 @@
 import { Notice, Plugin, PluginSettingTab, Setting, type App } from 'obsidian';
 import { HISTORY_VIEW_TYPE, HistoryView } from './historyView';
 import { ArkMcpClient } from './mcpClient';
+import { MEMORY_VIEW_TYPE, MemoryView } from './memoryView';
 import { type ArkSettings, TOKEN_SYNC_NOTICE, connectionProblem, mergeSettings } from './settings';
 
 export default class ArkPlugin extends Plugin {
@@ -10,8 +11,11 @@ export default class ArkPlugin extends Plugin {
   async onload(): Promise<void> {
     this.settings = mergeSettings(await this.loadData());
     this.registerView(HISTORY_VIEW_TYPE, (leaf) => new HistoryView(leaf, () => this.mcp(), () => this.settings));
+    this.registerView(MEMORY_VIEW_TYPE, (leaf) => new MemoryView(leaf, () => this.mcp(), () => this.settings));
     this.addRibbonIcon('history', 'Ark history', () => void this.openHistory());
     this.addCommand({ id: 'open-history', name: 'Open Ark history', callback: () => void this.openHistory() });
+    this.addRibbonIcon('brain', 'Ark memory', () => void this.openMemory());
+    this.addCommand({ id: 'open-memory', name: 'Open Ark memory', callback: () => void this.openMemory() });
     this.addSettingTab(new ArkSettingTab(this.app, this));
   }
 
@@ -32,10 +36,18 @@ export default class ArkPlugin extends Plugin {
   }
 
   private async openHistory(): Promise<void> {
-    const existing = this.app.workspace.getLeavesOfType(HISTORY_VIEW_TYPE)[0];
+    await this.openView(HISTORY_VIEW_TYPE);
+  }
+
+  private async openMemory(): Promise<void> {
+    await this.openView(MEMORY_VIEW_TYPE);
+  }
+
+  private async openView(type: string): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(type)[0];
     const leaf = existing ?? this.app.workspace.getRightLeaf(false);
     if (!leaf) return;
-    await leaf.setViewState({ type: HISTORY_VIEW_TYPE, active: true });
+    await leaf.setViewState({ type, active: true });
     await this.app.workspace.revealLeaf(leaf);
   }
 }
