@@ -1,9 +1,11 @@
 """Git history for vault writes. Every write tool goes through `commit_write`."""
 
+import hashlib
 import re
 import subprocess
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -16,17 +18,103 @@ _current_operation_id: str | None = None
 _operation_lock = threading.Lock()
 
 
+@dataclass
+class OperationWrite:
+    """Record of a write within an operation."""
+    rel_path: str  # Vault-relative path
+    tool: str      # Tool name (write/patch/move)
+    label: str     # Tool-specific label
+    content_hash: str  # SHA256 of content after write
+
+
+@dataclass
+class OperationState:
+    """Tracked state for an in-progress operation."""
+    operation_id: str
+    writes: list[OperationWrite] = field(default_factory=list)
+    user_snapshots: set[str] = field(default_factory=set)  # Paths that got user snapshots
+
+
+# Active operation states (one per operation ID)
+_operations: dict[str, OperationState] = {}
+
+
 def set_operation_id(op_id: str | None) -> None:
     """Set the current operation ID (for in-process connections only)."""
     global _current_operation_id
     with _operation_lock:
         _current_operation_id = op_id
+        if op_id and op_id not in _operations:
+            _operations[op_id] = OperationState(operation_id=op_id)
 
 
 def get_operation_id() -> str | None:
     """Get the current operation ID, if any."""
     with _operation_lock:
         return _current_operation_id
+
+
+def _compute_content_hash(vault: Path, rel_path: str) -> str:
+    """Compute SHA256 hash of file content."""
+    content = (vault / rel_path).read_bytes()
+    return hashlib.sha256(content).hexdigest()
+
+
+def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, any]:
+    """Finish an operation and create a turn commit.
+
+    Creates a single commit with message `ark(ark-agent): <summary first line>`.
+    Body lists each write tool call. Files with mismatched content hash are excluded.
+    Returns commit SHA and file count.
+
+    Args:
+        vault: Path to the vault
+        operation_id: The operation ID to finish
+        summary: First line becomes commit summary
+
+    Returns:
+        {"commit": str, "files": int} or {"commit": None, "files": 0} if no files
+    """
+    with WRITE_LOCK:
+        if operation_id not in _operations:
+            raise ToolError(f"Unknown operation: {operation_id}")
+
+        state = _operations[operation_id]
+
+        # Verify content hashes and collect valid writes
+        valid_writes: list[OperationWrite] = []
+        for write in state.writes:
+            try:
+                current_hash = _compute_content_hash(vault, write.rel_path)
+                if current_hash == write.content_hash:
+                    valid_writes.append(write)
+            except FileNotFoundError:
+                # File was deleted since write - skip it
+                pass
+
+        if not valid_writes:
+            # Clean up and return
+            del _operations[operation_id]
+            return {"commit": None, "files": 0}
+
+        # Build commit message
+        first_line = summary.split('\n')[0].strip()
+        message_lines = [f"ark(ark-agent): {first_line}", ""]
+        for write in valid_writes:
+            message_lines.append(f"{write.tool} {write.label}")
+        message = "\n".join(message_lines)
+
+        # Commit all valid writes
+        paths = [w.rel_path for w in valid_writes]
+        _commit(vault, message, paths)
+
+        # Get commit SHA
+        sha = _git(vault, "rev-parse", "HEAD").strip()
+
+        # Clean up operation state
+        del _operations[operation_id]
+
+        return {"commit": sha, "files": len(valid_writes)}
 
 # Used for every git call so commits work even when the vault has no git identity.
 _GIT = ["git", "-c", "user.name=ark", "-c", "user.email=ark@localhost", "--literal-pathspecs"]
@@ -126,6 +214,17 @@ def commit_paths(
             # Operation-tracked write: execute but don't commit yet
             try:
                 apply()
+                # Record the write with content hash
+                for rel in rels:
+                    content_hash = _compute_content_hash(config.vault, rel)
+                    _operations[op_id].writes.append(
+                        OperationWrite(
+                            rel_path=rel,
+                            tool=tool,
+                            label=label,
+                            content_hash=content_hash
+                        )
+                    )
             except BaseException:
                 # Restore on failure
                 _restore(config.vault, rels)

@@ -60,3 +60,55 @@ def test_write_with_operation_id_defers_commit(vault: Path):
             assert "initial" in commits[0]
 
     asyncio.run(run())
+
+
+def test_finish_operation_creates_turn_commit(vault: Path):
+    """Finishing an operation creates a single turn commit with all tracked writes."""
+
+    async def run():
+        async with connect_inprocess(vault) as session:
+            # Write multiple files with operation ID
+            result1 = await session.call_tool(
+                "write",
+                {"path": "file1.md", "content": "content 1", "mode": "create"},
+                meta={"ark/operation": "op-002"}
+            )
+            assert not result1.is_error
+
+            result2 = await session.call_tool(
+                "write",
+                {"path": "file2.md", "content": "content 2", "mode": "create"},
+                meta={"ark/operation": "op-002"}
+            )
+            assert not result2.is_error
+
+            # Files should exist
+            assert (vault / "file1.md").read_text() == "content 1"
+            assert (vault / "file2.md").read_text() == "content 2"
+
+            # Finish operation
+            result = session.finish_operation("op-002", "test turn")
+            assert result["files"] == 2
+            assert result["commit"] is not None
+
+            # Should create one commit with both files
+            import subprocess
+            log = subprocess.run(
+                ["git", "log", "--oneline", "--all"],
+                cwd=vault, capture_output=True, text=True, check=True
+            )
+            commits = [line for line in log.stdout.strip().split('\n') if line]
+            assert len(commits) == 2  # initial + turn commit
+            assert "ark(ark-agent):" in commits[0]
+            assert "test turn" in commits[0]
+
+            # Check commit body lists the writes
+            msg = subprocess.run(
+                ["git", "log", "-1", "--format=%B"],
+                cwd=vault, capture_output=True, text=True, check=True
+            )
+            assert "write file1.md" in msg.stdout
+            assert "write file2.md" in msg.stdout
+
+    asyncio.run(run())
+

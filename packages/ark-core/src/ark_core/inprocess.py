@@ -15,6 +15,10 @@ from ark_core.server import create_server
 class _InProcessSession(ClientSession):
     """Wraps ClientSession to intercept meta and set operation ID before tool calls."""
 
+    def __init__(self, *args, vault: Path = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._vault = vault
+
     async def call_tool(
         self,
         name: str,
@@ -32,6 +36,16 @@ class _InProcessSession(ClientSession):
         finally:
             # Clear operation ID after the call
             history.set_operation_id(None)
+
+    def finish_operation(self, operation_id: str, summary: str) -> dict[str, Any]:
+        """Finish an operation and create turn commit.
+
+        Not an MCP tool - direct Python API for agent to call.
+
+        Returns:
+            {"commit": str | None, "files": int}
+        """
+        return history.finish_operation(self._vault, operation_id, summary)
 
 
 @asynccontextmanager
@@ -70,10 +84,11 @@ async def connect_inprocess(vault: Path):
         )
 
         try:
-            # Create client session with the streams (use our wrapper)
+            # Create client session with the streams (use our wrapper with vault)
             async with _InProcessSession(
                 read_stream=server_to_client_receive,
                 write_stream=client_to_server_send,
+                vault=vault,
             ) as session:
                 # Initialize the session
                 await session.initialize()
