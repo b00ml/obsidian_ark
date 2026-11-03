@@ -46,6 +46,9 @@ export class HistoryView extends ItemView {
     super(leaf);
   }
 
+  /** Element to render into when embedded in the main view; null when used as a standalone view. */
+  host: HTMLElement | null = null;
+
   getViewType(): string {
     return HISTORY_VIEW_TYPE;
   }
@@ -137,13 +140,13 @@ export class HistoryView extends ItemView {
   }
 
   private render(): void {
-    const root = this.contentEl;
+    const root = this.host ?? this.contentEl;
     root.empty();
     root.addClass('ark-history');
 
     const bar = root.createDiv({ cls: 'ark-history-bar' });
     const source = bar.createEl('select');
-    source.createEl('option', { text: 'All sources', value: '' });
+    source.createEl('option', { text: '所有来源', value: '' });
     for (const name of this.knownSources) source.createEl('option', { text: name, value: name });
     source.value = this.filter.source;
     source.onchange = () => {
@@ -151,26 +154,26 @@ export class HistoryView extends ItemView {
       void this.refresh();
     };
 
-    const path = bar.createEl('input', { type: 'text', placeholder: 'Note path' });
+    const path = bar.createEl('input', { type: 'text', placeholder: '笔记路径' });
     path.value = this.filter.path;
     path.onchange = () => {
       this.filter.path = path.value;
       void this.refresh();
     };
-    bar.createEl('button', { text: 'Current note' }).onclick = () => void this.filterByActiveNote();
-    bar.createEl('button', { text: 'Refresh' }).onclick = () => void this.refresh();
-    const undo = bar.createEl('button', { text: `Undo selected (${this.selected.size})`, cls: 'mod-warning' });
+    bar.createEl('button', { text: '当前笔记' }).onclick = () => void this.filterByActiveNote();
+    bar.createEl('button', { text: '刷新' }).onclick = () => void this.refresh();
+    const undo = bar.createEl('button', { text: `撤销已选 (${this.selected.size})`, cls: 'mod-warning' });
     undo.disabled = this.selected.size === 0;
     undo.onclick = () => this.askUndo();
 
     if (this.problem) root.createEl('p', { text: this.problem, cls: 'mod-warning' });
     if (this.conflicts.length > 0) {
       const box = root.createDiv({ cls: 'ark-conflicts' });
-      box.createEl('strong', { text: 'Undo hit conflicts in these files:' });
+      box.createEl('strong', { text: '撤销时在这些文件中遇到冲突:' });
       const list = box.createEl('ul');
       for (const file of this.conflicts) list.createEl('li', { text: file });
     }
-    if (!this.problem && this.entries.length === 0) root.createEl('p', { text: 'No Ark snapshots match.' });
+    if (!this.problem && this.entries.length === 0) root.createEl('p', { text: '没有匹配的 Ark 快照。' });
 
     for (const entry of this.entries) {
       const row = root.createDiv({ cls: 'ark-history-row' });

@@ -124,6 +124,7 @@ describe('sendChatRequest', () => {
     });
 
     const request = {
+      model: 'deepseek-flash',
       messages: [{ role: 'user' as const, content: 'test' }],
       stream: true as const,
     };
@@ -150,7 +151,9 @@ describe('sendChatRequest', () => {
       text: async () => 'Internal error',
     });
 
-    await expect(sendChatRequest('http://localhost:8650', 'token', { messages: [], stream: true })).rejects.toThrow('500: Internal error');
+    await expect(
+      sendChatRequest('http://localhost:8650', 'token', { model: 'deepseek-flash', messages: [], stream: true }),
+    ).rejects.toThrow('500: Internal error');
   });
 });
 

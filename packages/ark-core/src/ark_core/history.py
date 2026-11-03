@@ -3,7 +3,6 @@
 import hashlib
 import json
 import re
-import subprocess
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -11,6 +10,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import proc
 from ark_core.config import Config
 from ark_core.paths import resolve_for_write
 
@@ -234,7 +234,7 @@ def one_line(value: str, what: str) -> str:
 
 
 def _git(vault: Path, *args: str) -> str:
-    out = subprocess.run([*_GIT, *args], cwd=vault, check=True, capture_output=True)
+    out = proc.run([*_GIT, *args], cwd=vault, check=True, capture_output=True)
     return out.stdout.decode("utf-8")
 
 
@@ -283,9 +283,9 @@ def _dirty(vault: Path, rels: list[str]) -> list[str]:
 
 def _restore(vault: Path, rels: list[str]) -> None:
     """Put `rels` back to their last commit: unstage, undo edits, drop files the write created."""
-    subprocess.run([*_GIT, "reset", "-q", "--", *rels], cwd=vault, capture_output=True)
+    proc.run([*_GIT, "reset", "-q", "--", *rels], cwd=vault, capture_output=True)
     for rel in rels:
-        in_head = subprocess.run([*_GIT, "cat-file", "-e", f"HEAD:{rel}"], cwd=vault, capture_output=True)
+        in_head = proc.run([*_GIT, "cat-file", "-e", f"HEAD:{rel}"], cwd=vault, capture_output=True)
         if in_head.returncode == 0:
             _git(vault, "checkout", "HEAD", "--", rel)
         else:
@@ -329,7 +329,7 @@ def commit_paths(
                             state.user_snapshots_saved.add(rel)
                         except BaseException:
                             # Only unstage: the user's edits stay in the working tree.
-                            subprocess.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
+                            proc.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
                             raise
 
             # Check for hash mismatches on files already written in this operation
@@ -381,7 +381,7 @@ def commit_paths(
                     _commit(config.vault, f"ark({host}): snapshot {', '.join(dirty)}", dirty)
                 except BaseException:
                     # Only unstage: the user's edits stay in the working tree.
-                    subprocess.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
+                    proc.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
                     raise
             try:
                 apply()

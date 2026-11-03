@@ -1,11 +1,27 @@
+import type { ModelProfile } from './modelConfig';
+
 export interface ArkSettings {
   serverUrl: string;
   token: string;
+  /** Model to use for chat completions (e.g. "deepseek-flash"). Synced from active profile. */
+  model: string;
+  /** ark project directory (contains pyproject.toml); used as cwd when starting serve. */
+  projectDir: string;
+  /** Python executable used to run `uv`; blank = `python` on PATH. */
+  pythonExe: string;
+  /** Saved model configurations; `activeProfileId` is the one last applied to ark.toml / .env. */
+  profiles: ModelProfile[];
+  activeProfileId: string;
 }
 
 export const DEFAULT_SETTINGS: ArkSettings = {
   serverUrl: 'http://127.0.0.1:8650',
   token: '',
+  model: 'deepseek-flash',
+  projectDir: '',
+  pythonExe: '',
+  profiles: [],
+  activeProfileId: '',
 };
 
 export const TOKEN_SYNC_NOTICE =
@@ -20,8 +36,8 @@ export function mcpUrl(serverUrl: string): string {
   return `${serverUrl.trim().replace(/\/+$/, '')}/mcp`;
 }
 
-/** A message telling the user what to fix after a failed connection to `ark serve`. */
-export function connectionProblem(error: unknown, settings: ArkSettings): string {
+/** What is wrong with the settings themselves (address, token), ignoring any connection error. */
+export function settingsProblem(settings: ArkSettings): string | null {
   try {
     new URL(settings.serverUrl.trim());
   } catch {
@@ -30,6 +46,13 @@ export function connectionProblem(error: unknown, settings: ArkSettings): string
   if (!settings.token.trim()) {
     return 'No token set. Paste the ark serve token into Ark settings.';
   }
+  return null;
+}
+
+/** A message telling the user what to fix after a failed connection to `ark serve`. */
+export function connectionProblem(error: unknown, settings: ArkSettings): string {
+  const problem = settingsProblem(settings);
+  if (problem) return problem;
   const message = error instanceof Error ? error.message : String(error);
   const code = (error as { code?: unknown } | null)?.code;
   if (code === 401 || code === 403 || /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(message)) {

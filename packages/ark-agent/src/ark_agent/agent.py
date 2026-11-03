@@ -163,7 +163,7 @@ Respond with JSON only:
                 ],
                 stream=False,
                 api_base=self.config.chat_api_base,
-                api_key="dummy",
+                api_key=None,
             )
 
             # Extract usage and record
@@ -367,7 +367,7 @@ Respond with JSON only:
                         tools=tools,
                         stream=True,
                         api_base=self.config.chat_api_base,
-                        api_key="dummy",
+                        api_key=None,
                         stream_options={"include_usage": True},
                     )
 
@@ -433,7 +433,11 @@ Respond with JSON only:
                     yield {"type": "ark.snapshot", "data": {"step": state.step, "session_id": self.session_id}}
                     return
 
-                state.queue = tool_calls
+                # Copy: _run_queue pops drained calls off the queue, and `tool_calls` is already
+                # the same list object stored on assistant_message["tool_calls"]. Sharing it made
+                # the queued run empty the message too, so the next model call saw
+                # `tool_calls: []` and the provider rejected it.
+                state.queue = list(tool_calls)
 
             yield {"type": "ark.error", "data": {"error": f"max_steps ({self.max_steps}) reached", "category": "max_steps"}}
 

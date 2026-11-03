@@ -23,6 +23,43 @@ def test_cors_preflight_for_obsidian_origin(ark_server):
     assert "mcp-session-id" in response.headers.get("Access-Control-Expose-Headers", "").lower()
 
 
+def test_cors_preflight_allows_every_header_the_mcp_client_sends(ark_server):
+    """The MCP transport adds headers the browser preflights; each must be allowed.
+
+    A browser only proceeds when Access-Control-Allow-Headers covers every requested header.
+    `mcp-protocol-version` arrives only after the initialize handshake, so a server that allows
+    just `mcp-session-id` connects, lists tools, and then fails every later call — which is how
+    the Obsidian history and memory panels lost their connection.
+    """
+    requested = ["authorization", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"]
+    response = httpx.request(
+        "OPTIONS",
+        ark_server.url,
+        headers={
+            "Origin": "app://obsidian.md",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": ",".join(requested),
+        },
+    )
+
+    assert response.status_code == 200
+    allowed = response.headers.get("Access-Control-Allow-Headers", "").lower().replace(" ", "")
+    for header in requested:
+        assert header in allowed, f"preflight does not allow {header}"
+
+
+def test_cors_preflight_allows_the_methods_the_mcp_client_uses(ark_server):
+    """A session ends with DELETE /mcp, so the preflight must allow more than POST."""
+    for method in ("POST", "GET", "DELETE"):
+        response = httpx.request(
+            "OPTIONS",
+            ark_server.url,
+            headers={"Origin": "app://obsidian.md", "Access-Control-Request-Method": method},
+        )
+        assert response.status_code == 200
+        assert method in response.headers.get("Access-Control-Allow-Methods", "")
+
+
 def test_cors_preflight_for_localhost_origin(ark_server):
     """OPTIONS preflight from localhost should succeed."""
     response = httpx.request(

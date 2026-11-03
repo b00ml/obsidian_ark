@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ark UI Prototype</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Sora", sans-serif;
+      background: #0B0E14;
+      color: #F8FAFC;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    .ark-main {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      background: #0F172A;
+    }
+
+    /* Top navigation */
+    .ark-nav {
+      display: flex;
+      gap: 4px;
+      padding: 12px 16px;
+      background: #1E293B;
+      border-bottom: 1px solid #334155;
+    }
+
+    .ark-nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: #94A3B8;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .ark-nav-btn:hover {
+      background: #334155;
+      color: #F8FAFC;
+    }
+
+    .ark-nav-btn-active {
+      background: #38BDF8;
+      color: #0F172A;
+    }
+
+    .ark-nav-btn-active:hover {
+      background: #0EA5E9;
+    }
+
+    /* Content area */
+    .ark-content {
+      flex: 1;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Chat panel */
+    .ark-chat-panel {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    .ark-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .ark-message {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 85%;
+    }
+
+    .ark-message-user {
+      align-self: flex-end;
+    }
+
+    .ark-message-assistant {
+      align-self: flex-start;
+    }
+
+    .ark-message-role {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #64748B;
+    }
+
+    .ark-message-user .ark-message-role {
+      text-align: right;
+    }
+
+    .ark-message-content {
+      padding: 12px 16px;
+      border-radius: 12px;
+      line-height: 1.6;
+      font-size: 14px;
+    }
+
+    .ark-message-user .ark-message-content {
+      background: #38BDF8;
+      color: #0F172A;
+    }
+
+    .ark-message-assistant .ark-message-content {
+      background: #1E293B;
+      color: #F8FAFC;
+      border: 1px solid #334155;
+    }
+
+    .ark-input-area {
+      padding: 16px 24px;
+      background: #1E293B;
+      border-top: 1px solid #334155;
+      display: flex;
+      gap: 12px;
+      align-items: flex-end;
+    }
+
+    .ark-input {
+      flex: 1;
+      padding: 12px 16px;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      background: #0F172A;
+      color: #F8FAFC;
+      font-size: 14px;
+      font-family: inherit;
+      resize: none;
+      min-height: 44px;
+      max-height: 120px;
+      line-height: 1.5;
+    }
+
+    .ark-input:focus {
+      outline: none;
+      border-color: #38BDF8;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.1);
+    }
+
+    .ark-input::placeholder {
+      color: #64748B;
+    }
+
+    .ark-btn {
+      padding: 12px 24px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .ark-btn-primary {
+      background: #F97316;
+      color: #FFF;
+    }
+
+    .ark-btn-primary:hover {
+      background: #EA580C;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(249, 115, 22, 0.3);
+    }
+
+    .ark-btn-primary:active {
+      transform: translateY(0);
+    }
+
+    /* Settings panel */
+    .ark-settings-panel {
+      padding: 24px;
+      overflow-y: auto;
+    }
+
+    .ark-panel-header h2 {
+      font-size: 24px;
+      font-weight: 700;
+      margin-bottom: 24px;
+      color: #F8FAFC;
+    }
+
+    .ark-settings-section {
+      margin-bottom: 32px;
+      padding: 20px;
+      background: #1E293B;
+      border: 1px solid #334155;
+      border-radius: 12px;
+    }
+
+    .ark-settings-section h3 {
+      font-size: 16px;
+      font-weight: 600;
+      margin-bottom: 16px;
+      color: #38BDF8;
+    }
+
+    .ark-setting-row {
+      margin-bottom: 16px;
+    }
+
+    .ark-setting-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .ark-setting-label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: #F8FAFC;
+    }
+
+    .ark-setting-desc {
+      display: block;
+      font-size: 12px;
+      margin-bottom: 8px;
+      color: #94A3B8;
+    }
+
+    .ark-setting-input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      background: #0F172A;
+      color: #F8FAFC;
+      font-size: 14px;
+      font-family: inherit;
+    }
+
+    .ark-setting-input:focus {
+      outline: none;
+      border-color: #38BDF8;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.1);
+    }
+
+    .ark-status-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 12px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #334155;
+      color: #94A3B8;
+    }
+
+    .ark-status-ok {
+      background: #10B981;
+      color: #FFF;
+    }
+
+    .ark-btn-secondary {
+      background: #334155;
+      color: #F8FAFC;
+      padding: 8px 16px;
+      font-size: 13px;
+    }
+
+    .ark-btn-secondary:hover {
+      background: #475569;
+    }
+
+    .ark-server-control {
+      display: flex;
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    /* History/Memory panels */
+    .ark-history-panel,
+    .ark-memory-panel {
+      padding: 24px;
+      overflow-y: auto;
+    }
+
+    .ark-history-list,
+    .ark-memory-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .ark-history-item,
+    .ark-memory-item {
+      padding: 16px;
+      background: #1E293B;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .ark-history-item:hover,
+    .ark-memory-item:hover {
+      background: #334155;
+      border-color: #38BDF8;
+      transform: translateX(4px);
+    }
+
+    .ark-history-title {
+      display: block;
+      font-size: 14px;
+      font-weight: 600;
+      color: #F8FAFC;
+      margin-bottom: 4px;
+    }
+
+    .ark-history-meta {
+      display: block;
+      font-size: 12px;
+      color: #64748B;
+    }
+
+    .ark-memory-text {
+      font-size: 14px;
+      color: #F8FAFC;
+      line-height: 1.5;
+      margin-bottom: 8px;
+    }
+
+    .ark-memory-meta {
+      font-size: 11px;
+      color: #64748B;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .ark-empty-state {
+      text-align: center;
+      padding: 48px 24px;
+      color: #64748B;
+      font-size: 14px;
+    }
+
+    /* Light theme adaptation (fallback - Obsidian will provide theme class) */
+    body.theme-light {
+      background: #F8FAFC;
+    }
+
+    body.theme-light .ark-main {
+      background: #FFFFFF;
+    }
+
+    body.theme-light .ark-nav {
+      background: #F1F5F9;
+      border-bottom-color: #E2E8F0;
+    }
+
+    body.theme-light .ark-nav-btn {
+      color: #475569;
+    }
+
+    body.theme-light .ark-nav-btn:hover {
+      background: #E2E8F0;
+      color: #0F172A;
+    }
+
+    body.theme-light .ark-nav-btn-active {
+      background: #38BDF8;
+      color: #FFFFFF;
+    }
+
+    body.theme-light .ark-message-user .ark-message-content {
+      background: #38BDF8;
+      color: #FFFFFF;
+    }
+
+    body.theme-light .ark-message-assistant .ark-message-content {
+      background: #F1F5F9;
+      color: #0F172A;
+      border-color: #E2E8F0;
+    }
+
+    body.theme-light .ark-input-area {
+      background: #F1F5F9;
+      border-top-color: #E2E8F0;
+    }
+
+    body.theme-light .ark-input,
+    body.theme-light .ark-setting-input {
+      background: #FFFFFF;
+      border-color: #E2E8F0;
+      color: #0F172A;
+    }
+
+    body.theme-light .ark-settings-section,
+    body.theme-light .ark-history-item,
+    body.theme-light .ark-memory-item {
+      background: #F8FAFC;
+      border-color: #E2E8F0;
+    }
+
+    body.theme-light .ark-settings-section h3 {
+      color: #0EA5E9;
+    }
+
+    body.theme-light .ark-panel-header h2,
+    body.theme-light .ark-setting-label,
+    body.theme-light .ark-history-title,
+    body.theme-light .ark-memory-text {
+      color: #0F172A;
+    }
+
+    body.theme-light .ark-message-role,
+    body.theme-light .ark-setting-desc,
+    body.theme-light .ark-history-meta,
+    body.theme-light .ark-memory-meta,
+    body.theme-light .ark-empty-state {
+      color: #64748B;
+    }
+  </style>
+</head>
+<body>
+  <div class="ark-main">
+    <nav class="ark-nav">
+      <button class="ark-nav-btn ark-nav-btn-active">
+        <span>💬</span>
+        <span>Chat</span>
+      </button>
+      <button class="ark-nav-btn">
+        <span>🕒</span>
+        <span>History</span>
+      </button>
+      <button class="ark-nav-btn">
+        <span>🧠</span>
+        <span>Memory</span>
+      </button>
+      <button class="ark-nav-btn">
+        <span>⚙️</span>
+        <span>Settings</span>
+      </button>
+    </nav>
+
+    <div class="ark-content" id="content">
+      <!-- Chat panel (default) -->
+      <div class="ark-chat-panel">
+        <div class="ark-messages">
+          <div class="ark-message ark-message-user">
+            <div class="ark-message-role">You</div>
+            <div class="ark-message-content">
+              总结一下我上周的笔记
+            </div>
+          </div>
+          <div class="ark-message ark-message-assistant">
+            <div class="ark-message-role">Ark</div>
+            <div class="ark-message-content">
+              根据你的笔记，上周主要聚焦在三个方向：
+              <br><br>
+              1. 系统架构设计 - 完成了 M1 阶段的规划和实现
+              <br>
+              2. UI/UX 优化 - 插件界面重构，统一了视觉语言
+              <br>
+              3. 部署流程 - 解决了中文路径的编码问题
+            </div>
+          </div>
+        </div>
+        <div class="ark-input-area">
+          <textarea class="ark-input" placeholder="Ask anything about your vault..."></textarea>
+          <button class="ark-btn ark-btn-primary">Send</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Tab switching
+    const tabs = {
+      chat: `
+        <div class="ark-chat-panel">
+          <div class="ark-messages">
+            <div class="ark-message ark-message-user">
+              <div class="ark-message-role">You</div>
+              <div class="ark-message-content">总结一下我上周的笔记</div>
+            </div>
+            <div class="ark-message ark-message-assistant">
+              <div class="ark-message-role">Ark</div>
+              <div class="ark-message-content">
+                根据你的笔记，上周主要聚焦在三个方向：
+                <br><br>
+                1. 系统架构设计 - 完成了 M1 阶段的规划和实现
+                <br>
+                2. UI/UX 优化 - 插件界面重构，统一了视觉语言
+                <br>
+                3. 部署流程 - 解决了中文路径的编码问题
+              </div>
+            </div>
+          </div>
+          <div class="ark-input-area">
+            <textarea class="ark-input" placeholder="Ask anything about your vault..."></textarea>
+            <button class="ark-btn ark-btn-primary">Send</button>
+          </div>
+        </div>
+      `,
+      history: `
+        <div class="ark-history-panel">
+          <div class="ark-panel-header">
+            <h2>Conversation History</h2>
+          </div>
+          <div class="ark-history-list">
+            <div class="ark-history-item">
+              <span class="ark-history-title">M1 规划讨论</span>
+              <span class="ark-history-meta">12 messages • 2 hours ago</span>
+            </div>
+            <div class="ark-history-item">
+              <span class="ark-history-title">UI 设计原型</span>
+              <span class="ark-history-meta">8 messages • 5 hours ago</span>
+            </div>
+            <div class="ark-history-item">
+              <span class="ark-history-title">部署问题排查</span>
+              <span class="ark-history-meta">15 messages • yesterday</span>
+            </div>
+          </div>
+        </div>
+      `,
+      memory: `
+        <div class="ark-memory-panel">
+          <div class="ark-panel-header">
+            <h2>Memory</h2>
+          </div>
+          <div class="ark-memory-list">
+            <div class="ark-memory-item">
+              <div class="ark-memory-text">用户偏好使用 DeepSeek 模型进行对话</div>
+              <div class="ark-memory-meta">preference • extract thread-m1</div>
+            </div>
+            <div class="ark-memory-item">
+              <div class="ark-memory-text">测试 vault 位于 E:\peiki_books\peiki_books</div>
+              <div class="ark-memory-meta">project • extract thread-deploy</div>
+            </div>
+            <div class="ark-memory-item">
+              <div class="ark-memory-text">中文路径在 Windows 下会导致编码问题</div>
+              <div class="ark-memory-meta">feedback • extract thread-deploy</div>
+            </div>
+          </div>
+        </div>
+      `,
+      settings: `
+        <div class="ark-settings-panel">
+          <div class="ark-panel-header">
+            <h2>Settings</h2>
+          </div>
+
+          <div class="ark-settings-section">
+            <h3>Server</h3>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">Server URL</label>
+              <span class="ark-setting-desc">Ark server address</span>
+              <input type="text" class="ark-setting-input" value="http://127.0.0.1:8650">
+            </div>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">Token</label>
+              <span class="ark-setting-desc">Bearer token from vault .env ARK_TOKEN</span>
+              <input type="password" class="ark-setting-input" value="ark_xxxxxxxxxx">
+            </div>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">Status</label>
+              <span class="ark-status-badge ark-status-ok">Connected</span>
+              <button class="ark-btn ark-btn-secondary" style="margin-left: 12px;">Test</button>
+            </div>
+          </div>
+
+          <div class="ark-settings-section">
+            <h3>Model Configuration</h3>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">Chat model</label>
+              <span class="ark-setting-desc">Model name (e.g., deepseek/deepseek-chat)</span>
+              <input type="text" class="ark-setting-input" value="deepseek/deepseek-chat">
+            </div>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">Chat API base URL</label>
+              <span class="ark-setting-desc">Provider base URL</span>
+              <input type="text" class="ark-setting-input" value="https://api.deepseek.com">
+            </div>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">API Key</label>
+              <span class="ark-setting-desc">Provider API key (stored in vault .env)</span>
+              <input type="password" class="ark-setting-input" value="sk-xxxxxxxx">
+            </div>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">Vault path</label>
+              <span class="ark-setting-desc">Absolute path to vault directory</span>
+              <input type="text" class="ark-setting-input" value="E:/peiki_books/peiki_books">
+            </div>
+          </div>
+
+          <div class="ark-settings-section">
+            <h3>Server Control</h3>
+            <div class="ark-setting-row">
+              <label class="ark-setting-label">Server status</label>
+              <span class="ark-setting-desc">unknown</span>
+            </div>
+            <div class="ark-server-control">
+              <button class="ark-btn ark-btn-primary">Start Server</button>
+              <button class="ark-btn ark-btn-secondary">Stop Server</button>
+            </div>
+          </div>
+        </div>
+      `
+    };
+
+    const navBtns = document.querySelectorAll('.ark-nav-btn');
+    const content = document.getElementById('content');
+    const tabNames = ['chat', 'history', 'memory', 'settings'];
+
+    navBtns.forEach((btn, index) => {
+      btn.addEventListener('click', () => {
+        navBtns.forEach(b => b.classList.remove('ark-nav-btn-active'));
+        btn.classList.add('ark-nav-btn-active');
+        content.innerHTML = tabs[tabNames[index]];
+      });
+    });
+
+    // Theme toggle for demo
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 't') {
+        document.body.classList.toggle('theme-light');
+      }
+    });
+  </script>
+</body>
+</html>

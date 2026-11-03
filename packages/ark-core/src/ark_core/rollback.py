@@ -2,7 +2,6 @@
 
 import inspect
 import re
-import subprocess
 from pathlib import Path
 from typing import Annotated
 
@@ -10,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from ark_core import proc
 from ark_core.config import Config
 from ark_core.history import _GIT, REVERT_PENDING, SNAPSHOT_RE, WRITE_LOCK, _git, revert_in_progress, _operations
 from ark_core.paths import PathGuardError, resolve_in_vault
@@ -31,7 +31,7 @@ def _ark_commit(vault: Path, rev: str) -> tuple[str, str]:
     """Resolve `rev` to (full sha, subject); refuse anything that is not an Ark commit."""
     if not _REV.fullmatch(rev):
         raise ToolError(f"not a commit id: {rev}")
-    out = subprocess.run(
+    out = proc.run(
         [*_GIT, "show", "-s", "--format=%H%n%s", f"{rev}^{{commit}}"],
         cwd=vault,
         capture_output=True,
@@ -48,9 +48,9 @@ def _ark_range(vault: Path, first: str, last: str) -> list[tuple[str, str]]:
     """The Ark commits from `first` to `last` inclusive, newest first."""
     first_sha, _ = _ark_commit(vault, first)
     last_sha, _ = _ark_commit(vault, last)
-    if subprocess.run([*_GIT, "merge-base", "--is-ancestor", first_sha, last_sha], cwd=vault).returncode != 0:
+    if proc.run([*_GIT, "merge-base", "--is-ancestor", first_sha, last_sha], cwd=vault).returncode != 0:
         raise ToolError(f"`from` must be an ancestor of `to`: {first} {last}")
-    has_parent = subprocess.run([*_GIT, "rev-parse", "--verify", "-q", f"{first_sha}^"], cwd=vault, capture_output=True)
+    has_parent = proc.run([*_GIT, "rev-parse", "--verify", "-q", f"{first_sha}^"], cwd=vault, capture_output=True)
     # A root commit has no `^`: walk everything up to `last`.
     span = f"{first_sha}^..{last_sha}" if has_parent.returncode == 0 else last_sha
     revs = _git(vault, "log", "--format=%H%x09%s", span).splitlines()
@@ -80,7 +80,7 @@ def _undo_one(vault: Path, host: str, sha: str, subject: str) -> str:
     if dirty:
         _git(vault, "add", "--", *dirty)
         _git(vault, "commit", "-q", "-m", f"ark({host}): snapshot {', '.join(dirty)}", "--only", "--", *dirty)
-    reverted = subprocess.run([*_GIT, "revert", "--no-commit", sha], cwd=vault, capture_output=True)
+    reverted = proc.run([*_GIT, "revert", "--no-commit", sha], cwd=vault, capture_output=True)
     if reverted.returncode != 0:
         unmerged = _nul_list(_git(vault, "diff", "--name-only", "--diff-filter=U", "-z"))
         if not unmerged:
@@ -105,7 +105,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         """
         if limit < 1:
             raise ToolError(f"limit must be at least 1, got {limit}")
-        if subprocess.run([*_GIT, "rev-parse", "--verify", "-q", "HEAD"], cwd=config.vault, capture_output=True).returncode:
+        if proc.run([*_GIT, "rev-parse", "--verify", "-q", "HEAD"], cwd=config.vault, capture_output=True).returncode:
             return ""  # no commit yet, so nothing Ark could have made
         pathspec: list[str] = []
         if path is not None:

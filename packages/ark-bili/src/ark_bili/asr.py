@@ -19,6 +19,11 @@ DOWNLOAD_TIMEOUT = 300
 EMPTY_TEXT = "Whisper 未识别到有效文本"
 CUDA_ERRORS = ("cublas", "cudnn", "dll", "cuda")
 
+# `ark serve` runs under pythonw.exe and has no console. A console child started without this
+# flag gets a new visible console window — yt-dlp and the ffmpeg it shells out to would each
+# flash one during a transcription job.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
 
 def _env_text(name: str, default: str) -> str:
     return os.environ.get(name, "").strip() or default
@@ -69,7 +74,9 @@ def download_audio(request: Request, workdir: Path) -> Path:
     for extra in attempts:
         command = [*base, *extra, "-o", str(workdir / "audio.%(ext)s"), request.url]
         try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT)
+            done = subprocess.run(
+                command, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT, creationflags=NO_WINDOW
+            )
         except subprocess.TimeoutExpired:
             last_error = f"下载音频超时（{DOWNLOAD_TIMEOUT} 秒）"
             continue

@@ -7,6 +7,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def fake_model_credentials(monkeypatch):
+    """Give LiteLLM a key so it does not refuse the call before reaching FakeModel.
+
+    The agent passes `api_key=None` and lets LiteLLM resolve the key from the environment
+    (that is how the real vault `.env` key reaches DeepSeek); no test vault sets one.
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+
 class FakeModel:
     """OpenAI-compatible fake model endpoint for testing."""
 

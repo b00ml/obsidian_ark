@@ -2,8 +2,9 @@
 
 import os
 import secrets
-import subprocess
 from pathlib import Path
+
+from ark_core import proc
 
 TOKEN_KEY = "ARK_TOKEN"
 MINIMAL_CONFIG = 'vault = "."\nreadonly = ["raw/"]\n\n[core]\nextensions = ["ark-bili", "ark-article"]\n'
@@ -11,7 +12,7 @@ MINIMAL_CONFIG = 'vault = "."\nreadonly = ["raw/"]\n\n[core]\nextensions = ["ark
 
 def init_vault(vault: Path) -> None:
     if not (vault / ".git").exists():
-        subprocess.run(["git", "init", "-q"], cwd=vault, check=True)
+        proc.run(["git", "init", "-q"], cwd=vault, check=True)
     _ensure_token(vault / ".env")
     _ensure_ignored(vault / ".gitignore", [".ark/", ".env"])
     config = vault / "ark.toml"

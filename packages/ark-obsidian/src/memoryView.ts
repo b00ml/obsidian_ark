@@ -75,6 +75,9 @@ export class MemoryView extends ItemView {
     super(leaf);
   }
 
+  /** Element to render into when embedded in the main view; null when used as a standalone view. */
+  host: HTMLElement | null = null;
+
   getViewType(): string {
     return MEMORY_VIEW_TYPE;
   }
@@ -157,36 +160,36 @@ export class MemoryView extends ItemView {
   }
 
   private render(): void {
-    const root = this.contentEl;
+    const root = this.host ?? this.contentEl;
     root.empty();
     root.addClass('ark-memory');
 
     const bar = root.createDiv({ cls: 'ark-memory-bar' });
-    const search = bar.createEl('input', { type: 'text', placeholder: 'Search memories' });
+    const search = bar.createEl('input', { type: 'text', placeholder: '搜索记忆' });
     search.value = this.keyword;
     search.onchange = () => {
       this.keyword = search.value;
       void this.refresh();
     };
     const via = bar.createEl('select');
-    via.createEl('option', { text: 'All channels', value: '' });
+    via.createEl('option', { text: '所有渠道', value: '' });
     for (const name of channelOptions(this.entries)) via.createEl('option', { text: name, value: name });
     via.value = this.channel;
     via.onchange = () => {
       this.channel = via.value;
       this.render();
     };
-    bar.createEl('button', { text: 'Refresh' }).onclick = () => void this.refresh();
+    bar.createEl('button', { text: '刷新' }).onclick = () => void this.refresh();
 
     const shown = filterByChannel(this.entries, this.channel);
     if (this.channel) {
-      const down = bar.createEl('button', { text: `Downgrade all (${shown.length})`, cls: 'mod-warning' });
+      const down = bar.createEl('button', { text: `降级全部 (${shown.length})`, cls: 'mod-warning' });
       down.disabled = shown.length === 0 || this.busy;
       down.onclick = () => this.askDowngrade(shown);
     }
 
     if (this.problem) root.createEl('p', { text: this.problem, cls: 'mod-warning' });
-    if (!this.problem && shown.length === 0) root.createEl('p', { text: 'No memories match.' });
+    if (!this.problem && shown.length === 0) root.createEl('p', { text: '没有匹配的记忆。' });
 
     const pairs = pairReplacements(this.entries);
     const groups = groupByStatus(shown);
@@ -196,34 +199,35 @@ export class MemoryView extends ItemView {
 
   private renderGroup(root: HTMLElement, title: string, entries: MemoryEntry[], pairs: Map<string, MemoryEntry>): void {
     if (entries.length === 0) return;
-    root.createEl('h4', { text: `${title} (${entries.length})` });
+    const titleMap: Record<string, string> = { Inferred: '推断', Confirmed: '已确认' };
+    root.createEl('h4', { text: `${titleMap[title] || title} (${entries.length})` });
     for (const entry of entries) {
       const card = root.createDiv({ cls: 'ark-memory-row' });
       const head = `${entry.kind} · ${entry.id}`;
       card.createEl('div', { text: head }).style.opacity = '0.7';
       card.createEl('div', { text: entry.text });
-      if (entry.quote) card.createEl('div', { text: `Quote: ${entry.quote}` });
-      card.createEl('div', { text: `Source: ${entry.source || 'none'}` });
-      if (entry.status === 'confirmed') card.createEl('div', { text: `Confirmed via: ${entry.confirmedVia ?? UNKNOWN_VIA}` });
+      if (entry.quote) card.createEl('div', { text: `引用: ${entry.quote}` });
+      card.createEl('div', { text: `来源: ${entry.source || '无'}` });
+      if (entry.status === 'confirmed') card.createEl('div', { text: `确认方式: ${entry.confirmedVia ?? UNKNOWN_VIA}` });
       if (entry.supersedes) {
         const old = pairs.get(entry.id);
         const note = card.createDiv({ cls: 'ark-memory-replaces' });
-        note.createEl('div', { text: `Replaces ${entry.supersedes}; confirming deletes it.` });
+        note.createEl('div', { text: `替换 ${entry.supersedes}；确认后将删除旧条目。` });
         if (old) note.createEl('blockquote', { text: old.text });
-        else note.createEl('div', { text: '(the old entry is not in this list)' });
+        else note.createEl('div', { text: '(旧条目不在此列表中)' });
       }
 
       const buttons = card.createDiv({ cls: 'ark-memory-buttons' });
       if (entry.status === 'inferred') {
-        buttons.createEl('button', { text: 'Confirm', cls: 'mod-cta' }).onclick = () =>
-          void this.act(() => this.getClient().confirm(entry.id), 'Memory confirmed.');
+        buttons.createEl('button', { text: '确认', cls: 'mod-cta' }).onclick = () =>
+          void this.act(() => this.getClient().confirm(entry.id), '记忆已确认。');
       }
-      buttons.createEl('button', { text: 'Edit' }).onclick = () =>
+      buttons.createEl('button', { text: '编辑' }).onclick = () =>
         new EditModal(this.app, entry.text, (text) => {
           if (text.trim() === entry.text) return;
-          void this.act(() => this.getClient().edit({ id: entry.id, text }), 'Memory edited.');
+          void this.act(() => this.getClient().edit({ id: entry.id, text }), '记忆已编辑。');
         }).open();
-      buttons.createEl('button', { text: 'Delete', cls: 'mod-warning' }).onclick = () => this.askForget(entry);
+      buttons.createEl('button', { text: '删除', cls: 'mod-warning' }).onclick = () => this.askForget(entry);
     }
   }
 }

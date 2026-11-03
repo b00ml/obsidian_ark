@@ -35,6 +35,13 @@ class ArkServer(MCPServer):
 class CORSMiddleware(BaseHTTPMiddleware):
     """Handle CORS preflight for allowed origins before Bearer auth."""
 
+    # The MCP Streamable HTTP client sends `mcp-session-id` on every request after initialize and
+    # `mcp-protocol-version` once the handshake settles, so a browser renderer (Obsidian) lists
+    # each of them in the preflight's Access-Control-Request-Headers. A header missing here fails
+    # the preflight, and the plugin sees a connection it cannot make at all.
+    ALLOWED_HEADERS = "authorization, content-type, mcp-session-id, mcp-protocol-version, last-event-id"
+    EXPOSED_HEADERS = "mcp-session-id"
+
     def __init__(self, app, allowed_origins: list[str]):
         super().__init__(app)
         self.allowed_origins = allowed_origins
@@ -60,9 +67,9 @@ class CORSMiddleware(BaseHTTPMiddleware):
                 status_code=200,
                 headers={
                     "Access-Control-Allow-Origin": origin,
-                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-                    "Access-Control-Allow-Headers": "authorization, content-type, mcp-session-id",
-                    "Access-Control-Expose-Headers": "mcp-session-id",
+                    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+                    "Access-Control-Allow-Headers": self.ALLOWED_HEADERS,
+                    "Access-Control-Expose-Headers": self.EXPOSED_HEADERS,
                     "Access-Control-Max-Age": "3600",
                 },
             )
@@ -73,7 +80,7 @@ class CORSMiddleware(BaseHTTPMiddleware):
         # Add CORS headers to actual responses for allowed origins
         if self._origin_allowed(origin):
             response.headers["Access-Control-Allow-Origin"] = origin
-            response.headers["Access-Control-Expose-Headers"] = "mcp-session-id"
+            response.headers["Access-Control-Expose-Headers"] = self.EXPOSED_HEADERS
 
         return response
 

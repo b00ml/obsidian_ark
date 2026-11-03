@@ -9,6 +9,7 @@ export interface ChatMessage {
 }
 
 export interface ChatRequest {
+  model: string;
   messages: ChatMessage[];
   stream: true;
   ark?: {
@@ -94,7 +95,7 @@ export async function* parseSSE(stream: ReadableStream<Uint8Array>): AsyncIterab
       buffer = lines.pop() || '';
 
       for (const line of lines) {
-        const parsed = parseLine(line, currentEvent);
+        const parsed = parseLine(line);
         if (parsed.eventType !== null) {
           currentEvent = parsed.eventType;
         }
@@ -110,7 +111,7 @@ export async function* parseSSE(stream: ReadableStream<Uint8Array>): AsyncIterab
   }
 }
 
-function parseLine(line: string, currentEvent: string | null): ParsedLine {
+function parseLine(line: string): ParsedLine {
   if (line.startsWith('event: ')) {
     return { eventType: line.slice(7).trim(), data: null };
   }

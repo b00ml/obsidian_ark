@@ -1,4 +1,4 @@
-import { ItemView, Notice, type TFile, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, MarkdownRenderer, Notice, TFile, type WorkspaceLeaf } from 'obsidian';
 import type { ArkMcpClient } from './mcpClient';
 import {
   type ChatState,
@@ -11,28 +11,53 @@ import {
   setUndoResult,
   startStreaming,
   stopStreaming,
-  toggleToolCall,
+  toggleToolCall as toggleToolCallInState,
   updateActionState,
 } from './chatModel';
 import {
-  type ChatMessage,
   type SSEEvent,
   endSession,
   parseSSE,
   sendActionDecision,
   sendChatRequest,
 } from './chatClient';
-import { recognizeNotePaths, type TextSegment } from './notePath';
 import type { ArkSettings } from './settings';
-import { connectionProblem } from './settings';
+import { settingsProblem } from './settings';
 import { generatePrompt, type CurrentNoteCommand } from './currentNoteCommands';
+import { parseUndoResult } from './undoResultParser';
+import { ChatPanel, isAssistantMessage, shouldAnimate } from './chatPanel';
+import { linkifyNotePaths } from './markdownRender';
+import { planStreamAction } from './streamUpdate';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
+/**
+ * The chat panel.
+ *
+ * The panel is built once and then *updated*: during a turn, text is appended to the bubble that is
+ * already on screen and structural events touch only the element they concern (see
+ * `planStreamAction` and `chatPanel`). Rebuilding the panel per event is what used to make the view
+ * flash mid-reply — it replayed the entry animation on every message, reset the scroll position and
+ * discarded the composer's state.
+ */
 export class ChatView extends ItemView {
   private state: ChatState;
   private sessionId: string | null = null;
   private abortController: AbortController | null = null;
+
+  private messagesEl: HTMLElement | null = null;
+  private inputEl: HTMLTextAreaElement | null = null;
+  private sendBtnEl: HTMLButtonElement | null = null;
+  private undoBtnEl: HTMLButtonElement | null = null;
+
+  private readonly panel = new ChatPanel({
+    renderMarkdown: (container, markdown) => void this.renderMarkdown(container, markdown),
+    linkify: (container) => this.linkify(container),
+    toggleToolCall: (callId) => this.toggleToolCall(callId),
+  });
+
+  /** Rendered HTML per markdown source, so a rebuild does not blank replies already on screen. */
+  private readonly htmlCache = new Map<string, string>();
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -41,6 +66,13 @@ export class ChatView extends ItemView {
   ) {
     super(leaf);
     this.state = initialChatState();
+  }
+
+  /** Element to render into when embedded in the main view; null when used as a standalone view. */
+  host: HTMLElement | null = null;
+
+  private get root(): HTMLElement {
+    return this.host ?? this.containerEl;
   }
 
   private get mcpClient(): ArkMcpClient {
@@ -67,20 +99,16 @@ export class ChatView extends ItemView {
     this.render();
   }
 
-  /**
-   * Send a user message programmatically (called from commands).
-   */
+  /** Send a user message programmatically (called from commands). */
   sendUserMessage(content: string): void {
     if (content && !this.state.streaming) {
       void this.sendMessage(content);
     }
   }
 
-  /**
-   * Pre-fill the input with an ask prompt template (called from commands).
-   */
+  /** Pre-fill the input with an ask prompt template (called from commands). */
   prefillAskPrompt(notePath: string): void {
-    const textarea = this.containerEl.querySelector<HTMLTextAreaElement>('.ark-chat-input');
+    const textarea = this.inputEl ?? this.root.querySelector<HTMLTextAreaElement>('.ark-input');
     if (textarea) {
       textarea.value = ` (regarding ${notePath})`;
       textarea.focus();
@@ -88,52 +116,58 @@ export class ChatView extends ItemView {
     }
   }
 
+  /**
+   * Build the whole panel.
+   *
+   * Only for mounting, a tab switch, a new conversation, or a state change that genuinely reshapes
+   * the list (an approval decision, an undo). Streaming never calls this.
+   */
   private render(): void {
-    const { containerEl } = this;
+    const containerEl = this.root;
     containerEl.empty();
     containerEl.addClass('ark-chat-view');
 
     // Toolbar
     const toolbar = containerEl.createDiv({ cls: 'ark-chat-toolbar' });
-    toolbar.createEl('button', { text: 'Summarize this note' }).onclick = () => this.executeCurrentNoteCommand('summarize');
-    toolbar.createEl('button', { text: 'Organize this note' }).onclick = () => this.executeCurrentNoteCommand('organize');
-    toolbar.createEl('button', { text: 'Ask about this note' }).onclick = () => this.promptAskAboutNote();
-    toolbar.createEl('button', { text: 'Stop' }).onclick = () => this.stop();
-    if (this.state.lastSnapshot) {
-      toolbar.createEl('button', { text: '撤销本轮' }).onclick = () => this.undo();
-    }
-    toolbar.createEl('button', { text: 'New conversation' }).onclick = () => this.newConversation();
+    toolbar.createEl('button', { text: '总结这篇笔记', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.executeCurrentNoteCommand('summarize');
+    toolbar.createEl('button', { text: '整理这篇笔记', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.executeCurrentNoteCommand('organize');
+    toolbar.createEl('button', { text: '询问这篇笔记', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.promptAskAboutNote();
+    toolbar.createEl('button', { text: '停止', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.stop();
+    this.undoBtnEl = toolbar.createEl('button', { text: '撤销本轮', cls: 'ark-btn ark-btn-secondary' });
+    this.undoBtnEl.onclick = () => void this.undo();
+    toolbar.createEl('button', { text: '新对话', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.newConversation();
 
-    // Messages
-    const messagesEl = containerEl.createDiv({ cls: 'ark-chat-messages' });
-    for (const msg of this.state.messages) {
-      this.renderMessage(messagesEl, msg);
-    }
+    // Message list. Messages the user has already seen do not animate again.
+    const messagesEl = (this.messagesEl = containerEl.createDiv({ cls: 'ark-messages' }));
+    const alreadyDrawn = this.panel.seen;
+    this.panel.mount(messagesEl);
+    const lastIndex = this.state.messages.length - 1;
+    this.state.messages.forEach((msg, index) => {
+      const live = index === lastIndex && this.state.streaming && isAssistantMessage(msg);
+      this.panel.appendMessage(msg, { animate: shouldAnimate(index, alreadyDrawn), live });
+    });
 
-    // Pending action card
-    if (this.state.pendingAction) {
-      this.renderPendingAction(messagesEl, this.state.pendingAction);
-    }
-
-    // Undo result
+    if (this.state.pendingAction) this.renderPendingAction(messagesEl, this.state.pendingAction);
     if (this.state.undoResult) {
-      messagesEl.createDiv({ cls: 'ark-undo-result', text: `Undone: ${this.state.undoResult.commit} (${this.state.undoResult.files} files)` });
+      messagesEl.createDiv({
+        cls: 'ark-undo-result',
+        text: `Undone: ${this.state.undoResult.commit} (${this.state.undoResult.files} files)`,
+      });
     }
+    if (this.state.error) this.renderError(messagesEl, this.state.error);
 
-    // Error
-    if (this.state.error) {
-      this.renderError(messagesEl, this.state.error);
-    }
-
-    // Input
-    const inputContainer = containerEl.createDiv({ cls: 'ark-chat-input-container' });
-    const textarea = inputContainer.createEl('textarea', { cls: 'ark-chat-input', placeholder: 'Type a message...' });
-    const sendBtn = inputContainer.createEl('button', { text: 'Send' });
+    // Composer
+    const inputContainer = containerEl.createDiv({ cls: 'ark-input-area' });
+    const textarea = (this.inputEl = inputContainer.createEl('textarea', {
+      cls: 'ark-input',
+      placeholder: '输入消息...',
+    }));
+    const sendBtn = (this.sendBtnEl = inputContainer.createEl('button', { text: '发送', cls: 'ark-send-btn' }));
     const send = () => {
       const text = textarea.value.trim();
       if (text && !this.state.streaming) {
-        this.sendMessage(text);
         textarea.value = '';
+        void this.sendMessage(text);
       }
     };
     sendBtn.onclick = send;
@@ -144,77 +178,80 @@ export class ChatView extends ItemView {
       }
     };
 
-    if (this.state.streaming) {
-      textarea.disabled = true;
-      sendBtn.disabled = true;
-    }
+    this.syncToolbar();
+    this.syncInputState();
+    this.scrollToBottom();
   }
 
-  private renderMessage(container: HTMLElement, msg: ChatMessage | any): void {
-    const msgEl = container.createDiv({ cls: `ark-chat-message ark-chat-message-${msg.role}` });
-
-    if (msg.role === 'assistant' && 'toolCalls' in msg) {
-      // Render content with note path links
-      const contentEl = msgEl.createDiv({ cls: 'ark-chat-message-content' });
-      this.renderTextWithLinks(contentEl, msg.content);
-
-      // Render tool calls
-      if (msg.toolCalls && msg.toolCalls.length > 0) {
-        for (const tc of msg.toolCalls) {
-          this.renderToolCall(msgEl, tc);
-        }
-      }
-    } else {
-      msgEl.createDiv({ cls: 'ark-chat-message-content', text: msg.content });
-    }
+  private syncInputState(): void {
+    if (this.inputEl) this.inputEl.disabled = this.state.streaming;
+    if (this.sendBtnEl) this.sendBtnEl.disabled = this.state.streaming;
   }
 
-  private renderTextWithLinks(container: HTMLElement, text: string): void {
+  private syncToolbar(): void {
+    if (this.undoBtnEl) this.undoBtnEl.hidden = !this.state.lastSnapshot;
+  }
+
+  private scrollToBottom(): void {
+    if (this.messagesEl) this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
+  }
+
+  /** Flip a tool card and return the updated call, for the panel to re-render it in place. */
+  private toggleToolCall(callId: string): ToolCall | undefined {
+    this.state = toggleToolCallInState(this.state, callId);
+    const last = this.state.messages[this.state.messages.length - 1];
+    if (last === undefined || !isAssistantMessage(last)) return undefined;
+    return last.toolCalls.find((call) => call.call_id === callId);
+  }
+
+  /**
+   * Render assistant output as markdown, then link vault paths in the prose.
+   *
+   * The container shows its source until the renderer finishes, so a bubble is never blank.
+   */
+  private async renderMarkdown(container: HTMLElement, markdown: string): Promise<void> {
+    if (markdown === '') return;
+
+    const cached = this.htmlCache.get(markdown);
+    if (cached !== undefined) {
+      container.innerHTML = cached;
+      this.linkify(container);
+      return;
+    }
+
+    container.setText(markdown);
+    const staging = document.createElement('div');
+    try {
+      await MarkdownRenderer.render(this.app, markdown, staging, '', this);
+    } catch {
+      // Rendering is decoration: raw text beats an empty bubble.
+      return;
+    }
+    // The bubble may have been rebuilt while the renderer ran; only write into a live one.
+    if (!container.isConnected) return;
+    const html = staging.innerHTML;
+    container.innerHTML = html;
+    // Cache the renderer's output *before* linkification adds click handlers.
+    if (this.htmlCache.size > 200) this.htmlCache.clear();
+    this.htmlCache.set(markdown, html);
+    this.linkify(container);
+  }
+
+  /** Turn vault paths in a rendered block into clickable links. */
+  private linkify(container: HTMLElement): void {
     const files = this.app.vault.getMarkdownFiles().map((f) => f.path);
-    const segments = recognizeNotePaths(text, files);
-
-    for (const seg of segments) {
-      if (seg.path) {
-        const link = container.createEl('a', { text: seg.text, cls: 'ark-note-link' });
-        link.onclick = (e) => {
-          e.preventDefault();
-          this.openNote(seg.path!);
-        };
-      } else {
-        container.appendText(seg.text);
-      }
-    }
-  }
-
-  private renderToolCall(container: HTMLElement, tc: ToolCall): void {
-    const tcEl = container.createDiv({ cls: 'ark-tool-call' });
-    const header = tcEl.createDiv({ cls: 'ark-tool-call-header' });
-    header.createSpan({ text: `${tc.tool}` });
-    header.createSpan({ text: tc.expanded ? '▼' : '▶', cls: 'ark-tool-call-toggle' });
-    header.onclick = () => {
-      this.state = toggleToolCall(this.state, tc.call_id);
-      this.render();
-    };
-
-    if (tc.expanded) {
-      tcEl.createDiv({ cls: 'ark-tool-call-args', text: tc.arguments });
-      if (tc.result) {
-        const resultCls = tc.result.ok ? 'ark-tool-result-ok' : 'ark-tool-result-error';
-        const resultEl = tcEl.createDiv({ cls: `ark-tool-result ${resultCls}` });
-        this.renderTextWithLinks(resultEl, tc.result.result);
-      }
-    }
+    linkifyNotePaths(container, files, (path) => this.openNote(path));
   }
 
   private renderPendingAction(container: HTMLElement, action: PendingAction): void {
     const card = container.createDiv({ cls: `ark-pending-action ark-pending-action-${action.state}` });
-    card.createDiv({ cls: 'ark-pending-action-tool', text: `Confirmation: ${action.tool}` });
+    card.createDiv({ cls: 'ark-pending-action-tool', text: `确认：${action.tool}` });
     card.createDiv({ cls: 'ark-pending-action-args', text: action.arguments });
 
     if (action.state === 'pending') {
       const buttons = card.createDiv({ cls: 'ark-pending-action-buttons' });
-      buttons.createEl('button', { text: 'Approve', cls: 'mod-cta' }).onclick = () => this.approveAction(action.action_id);
-      buttons.createEl('button', { text: 'Reject' }).onclick = () => this.rejectAction(action.action_id);
+      buttons.createEl('button', { text: '批准', cls: 'mod-cta' }).onclick = () => void this.approveAction(action.action_id);
+      buttons.createEl('button', { text: '拒绝' }).onclick = () => void this.rejectAction(action.action_id);
     } else {
       card.createDiv({ cls: 'ark-pending-action-status', text: action.state });
     }
@@ -229,23 +266,25 @@ export class ChatView extends ItemView {
   }
 
   private async sendMessage(content: string): Promise<void> {
-    const problem = connectionProblem(this.settings);
+    const problem = settingsProblem(this.settings);
     if (problem) {
       new Notice(problem);
       return;
     }
+    if (this.messagesEl === null) this.render();
 
     this.state = addUserMessage(this.state, content);
     this.state = startStreaming(this.state);
-    this.render();
+    const userMessage = this.state.messages[this.state.messages.length - 1];
+    this.panel.appendMessage(userMessage, { animate: true });
+    this.syncInputState();
+    this.scrollToBottom();
 
     try {
       this.abortController = new AbortController();
       const request = {
-        messages: this.state.messages.map((m) => ({
-          role: m.role,
-          content: 'content' in m ? m.content : m.content,
-        })),
+        model: this.settings.model || 'deepseek-flash',
+        messages: this.state.messages.map((m) => ({ role: m.role, content: m.content })),
         stream: true as const,
         ark: this.sessionId ? { session_id: this.sessionId } : undefined,
       };
@@ -259,26 +298,108 @@ export class ChatView extends ItemView {
 
       await this.processStream(stream);
     } catch (err: any) {
-      if (err.name === 'AbortError') {
-        this.state = stopStreaming(this.state);
-      } else {
-        new Notice(`Error: ${err.message}`);
-        this.state = stopStreaming(this.state);
-      }
-      this.render();
+      if (err.name !== 'AbortError') new Notice(`Error: ${err.message}`);
+      this.finishTurn();
     }
   }
 
+  /**
+   * Drive the stream by updating the DOM, never by rebuilding it.
+   *
+   * Every event resolves to the one small change it needs; a token extends the bubble already on
+   * screen. The single rebuild of the turn is the markdown render at the end (`finishTurn`).
+   */
   private async processStream(stream: ReadableStream<Uint8Array>): Promise<void> {
     for await (const event of parseSSE(stream)) {
-      if (event.type === 'ark.session') {
+      if ('type' in event && event.type === 'ark.session') {
         this.sessionId = event.session_id;
       }
+      const before = this.state;
       this.state = applyEvent(this.state, event);
-      this.render();
+      const changed = this.state !== before;
+
+      const action = planStreamAction(event, changed, this.panel.hasLiveBubble);
+      switch (action.kind) {
+        case 'skip':
+          break;
+        case 'append-delta':
+          this.panel.appendDelta(action.delta);
+          break;
+        case 'create-bubble': {
+          const index = this.state.messages.length - 1;
+          const message = this.state.messages[index];
+          if (message !== undefined && isAssistantMessage(message)) {
+            this.panel.ensureLiveBubble(index, message);
+          }
+          break;
+        }
+        default:
+          if (!('delta' in event)) this.applyStructural(event);
+          break;
+      }
+      if (changed) this.scrollToBottom();
     }
+    this.finishTurn();
+  }
+
+  /**
+   * Update the panel for an event that is not text.
+   *
+   * Each case touches only the element it concerns, so the rest of the panel — including the
+   * composer and the scroll position — is left alone.
+   */
+  private applyStructural(event: SSEEvent): void {
+    if ('delta' in event) return;
+
+    switch (event.type) {
+      case 'ark.tool_call': {
+        const last = this.state.messages[this.state.messages.length - 1];
+        if (last === undefined || !isAssistantMessage(last)) return;
+        const call = last.toolCalls[last.toolCalls.length - 1];
+        if (call === undefined) return;
+        this.panel.addToolCall(call);
+        return;
+      }
+
+      case 'ark.tool_result': {
+        const last = this.state.messages[this.state.messages.length - 1];
+        if (last === undefined || !isAssistantMessage(last)) return;
+        const call = last.toolCalls.find((c) => c.call_id === event.call_id);
+        if (call === undefined) return;
+        this.panel.setToolResult(call);
+        return;
+      }
+
+      case 'ark.snapshot':
+        this.syncToolbar();
+        return;
+
+      case 'ark.pending_action':
+        if (this.messagesEl !== null && this.state.pendingAction !== null) {
+          this.renderPendingAction(this.messagesEl, this.state.pendingAction);
+        }
+        this.syncToolbar();
+        return;
+
+      case 'ark.error':
+        if (this.messagesEl !== null && this.state.error !== null) {
+          this.renderError(this.messagesEl, this.state.error);
+        }
+        this.syncInputState();
+        return;
+
+      default:
+        return;
+    }
+  }
+
+  /** Close out a turn: stop streaming, re-enable the composer, render the reply as markdown. */
+  private finishTurn(): void {
     this.state = stopStreaming(this.state);
-    this.render();
+    this.panel.finishTurn();
+    this.syncInputState();
+    this.syncToolbar();
+    this.scrollToBottom();
   }
 
   private async approveAction(actionId: string): Promise<void> {
@@ -331,17 +452,18 @@ export class ChatView extends ItemView {
   }
 
   private async undo(): Promise<void> {
-    if (!this.state.lastSnapshot) return;
+    const snapshot = this.state.lastSnapshot;
+    if (!snapshot) return;
 
     try {
-      const result = await this.mcpClient.undo({ commit: this.state.lastSnapshot.commit });
-      const parsed = JSON.parse(result);
-      this.state = setUndoResult(this.state, {
-        commit: this.state.lastSnapshot.commit,
-        files: this.state.lastSnapshot.files,
-      });
+      const outcome = parseUndoResult(await this.mcpClient.undo({ commit: snapshot.commit }));
+      if (outcome.kind !== 'ok') {
+        new Notice(`Undo failed: ${outcome.message}`);
+        return;
+      }
+      this.state = setUndoResult(this.state, { commit: snapshot.commit, files: snapshot.files });
       this.render();
-      new Notice(`Undone: ${this.state.lastSnapshot.commit}`);
+      new Notice(`Undone: ${snapshot.commit}`);
     } catch (err: any) {
       new Notice(`Undo failed: ${err.message}`);
     }
@@ -359,6 +481,8 @@ export class ChatView extends ItemView {
 
     this.sessionId = null;
     this.state = resetChatState();
+    // A new conversation's first reply is new to the user, so it may animate again.
+    this.panel.reset();
     this.render();
   }
 
@@ -382,7 +506,7 @@ export class ChatView extends ItemView {
       return;
     }
 
-    const textarea = this.containerEl.querySelector<HTMLTextAreaElement>('.ark-chat-input');
+    const textarea = this.inputEl ?? this.root.querySelector<HTMLTextAreaElement>('.ark-input');
     if (textarea) {
       // Pre-fill with template, user types their question at the start
       textarea.value = ` (regarding ${file.path})`;
@@ -393,8 +517,7 @@ export class ChatView extends ItemView {
 
   private openNote(path: string): void {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (file instanceof this.app.vault.adapter.constructor) {
-      this.app.workspace.getLeaf(false).openFile(file as TFile);
-    }
+    if (file instanceof TFile) void this.app.workspace.getLeaf(false).openFile(file);
   }
 }
+

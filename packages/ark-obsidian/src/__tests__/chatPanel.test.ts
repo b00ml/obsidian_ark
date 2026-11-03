@@ -1,0 +1,273 @@
+import { JSDOM } from 'jsdom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AssistantMessage, ToolCall } from '../chatModel';
+import { ChatPanel, NEW_MESSAGE_CLASS, isAssistantMessage, shouldAnimate } from '../chatPanel';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>');
+const doc = dom.window.document;
+
+function makePanel() {
+  const root = doc.createElement('div');
+  root.className = 'ark-messages';
+  doc.body.appendChild(root);
+
+  const renderMarkdown = vi.fn();
+  const linkify = vi.fn();
+  const toggleToolCall = vi.fn<(callId: string) => ToolCall | undefined>();
+  const panel = new ChatPanel({ renderMarkdown, linkify, toggleToolCall });
+  panel.mount(root);
+  return { root, panel, renderMarkdown, linkify, toggleToolCall };
+}
+
+function assistant(content: string, toolCalls: ToolCall[] = []): AssistantMessage {
+  return { role: 'assistant', content, toolCalls };
+}
+
+function countNodes(el: HTMLElement): number {
+  return el.querySelectorAll('*').length;
+}
+
+beforeEach(() => {
+  doc.body.replaceChildren();
+});
+
+describe('isAssistantMessage / shouldAnimate', () => {
+  it('distinguishes the two message shapes', () => {
+    expect(isAssistantMessage(assistant('a'))).toBe(true);
+    expect(isAssistantMessage({ role: 'user', content: 'a' })).toBe(false);
+    expect(isAssistantMessage({ role: 'assistant', content: 'a' })).toBe(false);
+  });
+
+  it('animates only messages the user has not seen', () => {
+    expect(shouldAnimate(0, 0)).toBe(true);
+    expect(shouldAnimate(3, 4)).toBe(false);
+    expect(shouldAnimate(4, 4)).toBe(true);
+  });
+});
+
+describe('appendMessage', () => {
+  it('renders a user bubble with the entry class only when animating', () => {
+    const { root, panel } = makePanel();
+    const first = panel.appendMessage({ role: 'user', content: 'hi' }, { animate: true })!;
+    const second = panel.appendMessage({ role: 'user', content: 'again' }, { animate: false })!;
+
+    expect(first.classList.contains('ark-message-user')).toBe(true);
+    expect(first.classList.contains(NEW_MESSAGE_CLASS)).toBe(true);
+    expect(second.classList.contains(NEW_MESSAGE_CLASS)).toBe(false);
+    expect(second.querySelector('.ark-message-content')?.textContent).toBe('again');
+    expect(root.children).toHaveLength(2);
+  });
+
+  it('hands a non-live assistant message to the markdown renderer', () => {
+    const { panel, renderMarkdown } = makePanel();
+    panel.appendMessage(assistant('**bold**'), { animate: false });
+
+    expect(renderMarkdown).toHaveBeenCalledTimes(1);
+    const [container, markdown] = renderMarkdown.mock.calls[0]!;
+    expect(markdown).toBe('**bold**');
+    expect((container as HTMLElement).className).toBe('ark-message-content');
+  });
+
+  it('keeps a live assistant bubble as plain text and appends into it', () => {
+    const { root, panel, renderMarkdown } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+
+    expect(panel.hasLiveBubble).toBe(true);
+    panel.appendDelta('Hello');
+    panel.appendDelta(' world');
+
+    const content = msgEl.querySelector('.ark-message-content')!;
+    expect(content.textContent).toBe('Hello world');
+    // Plain text while streaming: the renderer runs once, at the end of the turn.
+    expect(renderMarkdown).not.toHaveBeenCalled();
+    expect(msgEl.classList.contains(NEW_MESSAGE_CLASS)).toBe(true);
+
+    panel.finishTurn();
+    expect(renderMarkdown).toHaveBeenCalledWith(content, 'Hello world');
+    expect(root.children).toHaveLength(1);
+  });
+
+  it('does not touch the DOM when appending 200 tokens', () => {
+    const { root, panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    const before = countNodes(root);
+
+    for (let i = 0; i < 200; i++) panel.appendDelta('x');
+
+    expect(countNodes(root)).toBe(before);
+    expect(root.children).toHaveLength(1);
+    expect(msgEl.querySelector('.ark-message-content')).not.toBeNull();
+    expect(panel.liveText).toHaveLength(200);
+  });
+
+  it('links note paths in user prompts', () => {
+    const { panel, linkify } = makePanel();
+    panel.appendMessage({ role: 'user', content: 'regarding a/b.md' }, { animate: false });
+    expect(linkify).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ensureLiveBubble', () => {
+  it('draws the bubble for a turn that has none yet', () => {
+    const { root, panel } = makePanel();
+    panel.ensureLiveBubble(0, assistant(''));
+
+    expect(root.children).toHaveLength(1);
+    expect(panel.hasLiveBubble).toBe(true);
+    expect(root.children[0]!.classList.contains(NEW_MESSAGE_CLASS)).toBe(true);
+  });
+
+  it('reuses the bubble already on screen instead of appending a second one', () => {
+    const { root, panel } = makePanel();
+    panel.appendMessage(assistant('partial'), { animate: false });
+    panel.ensureLiveBubble(0, assistant('partial'));
+
+    expect(root.children).toHaveLength(1);
+    panel.appendDelta(' more');
+    expect(panel.liveText).toBe('partial more');
+  });
+
+  it('is a no-op when the bubble is already the append target', () => {
+    const { root, panel } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true });
+    const nodes = countNodes(root);
+
+    panel.ensureLiveBubble(0, assistant(''));
+
+    expect(countNodes(root)).toBe(nodes);
+  });
+});
+
+describe('tool cards', () => {
+  const call: ToolCall = {
+    call_id: 'c1',
+    tool: 'search',
+    arguments: '{"query":"x"}',
+    expanded: false,
+  };
+
+  it('appends a card and fills the result in place', () => {
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall({ ...call, expanded: true });
+
+    const card = msgEl.querySelector('.ark-tool-call')!;
+    expect(card.querySelector('.ark-tool-call-header')?.textContent).toBe('search▼');
+    expect(card.querySelector('.ark-tool-call-args')?.textContent).toBe('{"query":"x"}');
+    expect(card.querySelector('.ark-tool-result')).toBeNull();
+
+    panel.setToolResult({ ...call, expanded: true, result: { ok: true, result: 'found 3 notes' } });
+
+    // Same element, now carrying the result: nothing was rebuilt.
+    expect(msgEl.querySelector('.ark-tool-call')).toBe(card);
+    expect(card.querySelector('.ark-tool-result')?.textContent).toBe('found 3 notes');
+  });
+
+  it('keeps a collapsed card collapsed until it is toggled open', () => {
+    const { panel, toggleToolCall } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall(call);
+
+    const card = msgEl.querySelector('.ark-tool-call')!;
+    expect(card.querySelector('.ark-tool-call-header')?.textContent).toBe('search▶');
+    expect(card.querySelector('.ark-tool-call-args')).toBeNull();
+
+    panel.setToolResult({ ...call, result: { ok: true, result: 'found 3 notes' } });
+    expect(card.querySelector('.ark-tool-result')).toBeNull();
+
+    // The result is held by the model, so opening the card reveals it.
+    toggleToolCall.mockReturnValue({ ...call, expanded: true, result: { ok: true, result: 'found 3 notes' } });
+    (card.querySelector('.ark-tool-call-header') as HTMLElement).click();
+    expect(card.querySelector('.ark-tool-result')?.textContent).toBe('found 3 notes');
+  });
+
+  it('shows arguments once expanded and re-fills on toggle', () => {
+    const { panel, toggleToolCall } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall(call);
+
+    toggleToolCall.mockReturnValue({ ...call, expanded: true, result: { ok: true, result: 'r' } });
+    const card = msgEl.querySelector<HTMLElement>('.ark-tool-call')!;
+    (card.querySelector('.ark-tool-call-header') as HTMLElement).click();
+
+    expect(toggleToolCall).toHaveBeenCalledWith('c1');
+    expect(card.querySelector('.ark-tool-call-args')?.textContent).toBe('{"query":"x"}');
+    expect(card.querySelector('.ark-tool-call-header')?.textContent).toBe('search▼');
+  });
+
+  it('ignores a result for an unknown call', () => {
+    const { panel } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true });
+    expect(() => panel.setToolResult({ ...call, call_id: 'nope' })).not.toThrow();
+  });
+});
+
+describe('mount / finishTurn', () => {
+  it('keeps the seen count across a rebuild so old bubbles do not fade again', () => {
+    const { root, panel } = makePanel();
+    panel.appendMessage({ role: 'user', content: 'one' }, { animate: true });
+    panel.appendMessage(assistant('two'), { animate: true });
+
+    expect(panel.seen).toBe(2);
+
+    // What chatView does: capture the count, then rebuild the list.
+    const seen = panel.seen;
+    const rebuilt = doc.createElement('div');
+    doc.body.appendChild(rebuilt);
+    panel.mount(rebuilt);
+    panel.appendMessage({ role: 'user', content: 'one' }, { animate: shouldAnimate(0, seen) });
+    panel.appendMessage(assistant('two'), { animate: shouldAnimate(1, seen) });
+
+    expect(rebuilt.children).toHaveLength(2);
+    for (const child of Array.from(rebuilt.children)) {
+      expect(child.classList.contains(NEW_MESSAGE_CLASS)).toBe(false);
+    }
+    expect(root.children).toHaveLength(2);
+  });
+
+  it('does not shrink the seen count while a rebuild is in progress', () => {
+    const { panel } = makePanel();
+    panel.appendMessage({ role: 'user', content: 'one' }, { animate: true });
+    panel.appendMessage({ role: 'user', content: 'two' }, { animate: true });
+
+    const rebuilt = doc.createElement('div');
+    doc.body.appendChild(rebuilt);
+    panel.mount(rebuilt);
+    panel.appendMessage({ role: 'user', content: 'one' }, { animate: false });
+
+    // Halfway through the rebuild the count still reflects what the user has seen.
+    expect(panel.seen).toBe(2);
+  });
+
+  it('reset makes a fresh conversation animate again', () => {
+    const { panel } = makePanel();
+    panel.appendMessage({ role: 'user', content: 'one' }, { animate: true });
+    expect(shouldAnimate(0, panel.seen)).toBe(false);
+
+    panel.reset();
+
+    expect(panel.seen).toBe(0);
+    expect(shouldAnimate(0, panel.seen)).toBe(true);
+  });
+
+  it('finishTurn clears the append target and reports whether there was text', () => {
+    const { panel, renderMarkdown } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true });
+    expect(panel.finishTurn()).toBe(false);
+    expect(panel.hasLiveBubble).toBe(false);
+    expect(renderMarkdown).not.toHaveBeenCalled();
+
+    panel.appendMessage(assistant(''), { animate: true, live: true });
+    panel.appendDelta('hi');
+    expect(panel.finishTurn()).toBe(true);
+    expect(panel.hasLiveBubble).toBe(false);
+    expect(panel.liveText).toBeNull();
+  });
+
+  it('drops deltas that arrive after the turn closed', () => {
+    const { panel } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true });
+    panel.finishTurn();
+    expect(() => panel.appendDelta('late')).not.toThrow();
+  });
+});

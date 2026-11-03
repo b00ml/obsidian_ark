@@ -93,6 +93,58 @@ daily_tokens = 100000
 
 
 @pytest.mark.anyio
+async def test_second_model_call_keeps_the_assistant_tool_calls(tmp_path: Path, fake_model):
+    """The follow-up request must repeat the assistant `tool_calls` it is answering.
+
+    Draining the queue used to empty the same list stored on the assistant message, so the
+    next call carried `tool_calls: []` and the provider rejected it
+    ("Invalid 'messages[2].tool_calls': empty array. Expected an array with minimum length 1").
+    """
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+    (vault / "note.md").write_text("# Test\nHello world")
+
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "id": "call_read",
+                    "type": "function",
+                    "function": {"name": "mcp__ark-core__read", "arguments": '{"path": "note.md"}'},
+                }
+            ]
+        },
+        {"content": "Done."},
+    ]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="test-session", vault=vault)
+    async for _ in agent.run_turn([{"role": "user", "content": "What is in note.md?"}]):
+        pass
+
+    assert len(fake_model.requests) == 2
+    follow_up = fake_model.requests[1]["messages"]
+    assistant = next(m for m in follow_up if m["role"] == "assistant")
+    assert assistant["tool_calls"], "the assistant tool_calls were emptied before the follow-up call"
+    assert assistant["tool_calls"][0]["id"] == "call_read"
+    # The tool result must still point at the call it answers.
+    assert any(m.get("tool_call_id") == "call_read" for m in follow_up)
+
+
+@pytest.mark.anyio
 async def test_agent_stops_at_max_steps(tmp_path: Path, fake_model):
     """Agent stops after max_steps even if model keeps calling tools."""
     vault = tmp_path / "vault"

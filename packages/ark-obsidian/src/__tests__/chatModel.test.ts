@@ -163,7 +163,7 @@ describe('startStreaming and stopStreaming', () => {
 
 describe('resetChatState', () => {
   it('returns to initial state', () => {
-    const state: ChatState = {
+    const busy: ChatState = {
       messages: [{ role: 'user', content: 'test' }],
       streaming: true,
       pendingAction: { action_id: 'a1', tool: 'write', arguments: '{}', state: 'pending' },
@@ -171,7 +171,9 @@ describe('resetChatState', () => {
       undoResult: null,
       error: null,
     };
+    expect(busy).not.toEqual(initialChatState());
     const next = resetChatState();
     expect(next).toEqual(initialChatState());
+    expect(next.messages).toEqual([]);
   });
 });
