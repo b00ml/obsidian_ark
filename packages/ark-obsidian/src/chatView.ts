@@ -298,7 +298,7 @@ export class ChatView extends ItemView {
 
       await this.processStream(stream);
     } catch (err: any) {
-      if (err.name !== 'AbortError') new Notice(`Error: ${err.message}`);
+      if (err.name !== 'AbortError') new Notice(err.message);
       this.finishTurn();
     }
   }

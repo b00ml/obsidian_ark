@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  chatFailureMessage,
   parseSSE,
   sendChatRequest,
   sendActionDecision,
@@ -154,6 +155,36 @@ describe('sendChatRequest', () => {
     await expect(
       sendChatRequest('http://localhost:8650', 'token', { model: 'deepseek-flash', messages: [], stream: true }),
     ).rejects.toThrow('500: Internal error');
+  });
+
+  it('explains a missing chat model instead of showing the JSON detail', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      text: async () => '{"detail":"No chat model configured"}',
+    });
+
+    await expect(
+      sendChatRequest('http://localhost:8650', 'token', { model: 'deepseek-flash', messages: [], stream: true }),
+    ).rejects.toThrow('未配置对话模型');
+  });
+});
+
+describe('chatFailureMessage', () => {
+  it('maps a missing chat model to what to fix', () => {
+    expect(chatFailureMessage(404, '{"detail":"No chat model configured"}')).toContain('未配置对话模型');
+  });
+
+  it('maps a missing agent budget', () => {
+    expect(chatFailureMessage(403, '{"detail":"No agent budget configured"}')).toContain('[budget.agent]');
+  });
+
+  it('maps a rejected token', () => {
+    expect(chatFailureMessage(401, 'nope')).toContain('ARK_TOKEN');
+  });
+
+  it('keeps anything else intact for reporting', () => {
+    expect(chatFailureMessage(500, 'boom')).toBe('500: boom');
   });
 });
 

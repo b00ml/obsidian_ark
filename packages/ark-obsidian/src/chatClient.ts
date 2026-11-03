@@ -146,6 +146,24 @@ function buildEvent(eventType: string, data: string): SSEEvent | null {
 }
 
 /**
+ * What to tell the user when a chat request is refused.
+ *
+ * The server's failures are English JSON details; the panel should say what to fix instead.
+ */
+export function chatFailureMessage(status: number, body: string): string {
+  if (status === 404 && body.includes('No chat model configured')) {
+    return '未配置对话模型：在 ark.toml 的 [model] 里填 chat，然后重启 ark serve';
+  }
+  if (status === 403 && body.includes('No agent budget')) {
+    return '未配置 agent 预算：在 ark.toml 里加 [budget.agent]，否则 agent 不会调用模型';
+  }
+  if (status === 401) {
+    return 'token 被拒绝：核对设置里的 token 与 vault 的 .env 里的 ARK_TOKEN';
+  }
+  return `${status}: ${body}`;
+}
+
+/**
  * Send a chat request and return the SSE stream.
  */
 export async function sendChatRequest(
@@ -167,7 +185,7 @@ export async function sendChatRequest(
 
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`${res.status}: ${text}`);
+    throw new Error(chatFailureMessage(res.status, text));
   }
 
   if (!res.body) {

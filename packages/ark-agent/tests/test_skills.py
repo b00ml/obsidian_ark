@@ -218,5 +218,22 @@ def test_load_skill_unknown_name_returns_error(tmp_path):
         load_skill("unknown-skill", skills)
 
 
+def test_default_install_dir_holds_the_built_in_skills():
+    """The agent's default skills root is the directory that actually contains `skills/`.
+
+    It used to be a fixed number of `parent` hops from `agent.py`, which resolved to
+    `main/packages` — a directory with no `skills/` — so no built-in Skill was ever discovered and
+    the agent improvised its answer instead of loading the Skill that says how to do the task.
+    """
+    from ark_agent.agent import _skills_root
+
+    root = _skills_root()
+
+    assert (root / "skills").is_dir()
+    names = {p.name for p in (root / "skills").iterdir() if (p / "SKILL.md").is_file()}
+    assert {"ark-protocol", "organize", "review-memory", "summarize"} <= names
+
+
+
 
 

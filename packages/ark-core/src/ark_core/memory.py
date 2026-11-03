@@ -48,6 +48,11 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
+def _mtime_iso(path: Path) -> str:
+    """The file's modification time, for an entry whose frontmatter has no `updated`."""
+    return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="milliseconds")
+
+
 def _check_id(memory_id: str) -> str:
     if not ID_RE.fullmatch(memory_id):
         raise ToolError(f"not a memory id (expected m-YYYYMMDD-xxxx): {memory_id!r}")
@@ -82,7 +87,7 @@ def entry_texts(vault: Path) -> list[str]:
             fields, text = _parse(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
-        found.append((fields["updated"], text))
+        found.append((fields.get("updated") or _mtime_iso(path), text))
     return [text for _, text in sorted(found, reverse=True)]
 
 
@@ -92,7 +97,12 @@ def _render(fields: dict[str, str], text: str) -> str:
 
 
 def _parse(content: str) -> tuple[dict[str, str], str]:
-    """(frontmatter fields, body) of an entry file; raises ValueError for anything else."""
+    """(frontmatter fields, body) of an entry file; raises ValueError for anything else.
+
+    Only `id` and `status` are required: entries are ordinary notes the user may edit by hand, and
+    the design calls `kind` a suggestion. A missing `kind` or `updated` used to make the entry
+    disappear from search and from the memory panel entirely.
+    """
     end = content.find("\n---\n", 3) if content.startswith("---\n") else -1
     if end == -1:
         raise ValueError("no frontmatter")
@@ -102,8 +112,9 @@ def _parse(content: str) -> tuple[dict[str, str], str]:
         if not sep:
             raise ValueError(f"bad frontmatter line: {line!r}")
         fields[key] = json.loads(value) if value.startswith('"') else value
-    if not {"id", "kind", "status", "updated"} <= fields.keys():
+    if not {"id", "status"} <= fields.keys():
         raise ValueError("missing frontmatter fields")
+    fields.setdefault("kind", "")
     return fields, content[end + 5 :].strip()
 
 
@@ -163,9 +174,12 @@ class MemoryIndex:
             if path.stem in known:
                 db.execute("DELETE FROM memories WHERE rowid = ?", (known[path.stem][0],))
             body = f"{text}\n{fields.get('quote', '')}"
+            # Ordering needs a timestamp; a hand-written entry without `updated` falls back to the
+            # file's own mtime instead of breaking the panel's newest-first list.
+            updated = fields.get("updated") or _mtime_iso(path)
             db.execute(
                 "INSERT INTO memories(id, kind, status, updated, content, body) VALUES (?, ?, ?, ?, ?, ?)",
-                (path.stem, fields["kind"], fields["status"], fields["updated"], content, body),
+                (path.stem, fields["kind"], fields["status"], updated, content, body),
             )
         for memory_id, (rowid, _) in known.items():
             if memory_id not in seen:

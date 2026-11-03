@@ -159,8 +159,16 @@ def resume_operation(operation_id: str) -> bool:
 
 
 def _compute_content_hash(vault: Path, rel_path: str) -> str:
-    """Compute SHA256 hash of file content."""
-    content = (vault / rel_path).read_bytes()
+    """Compute SHA256 hash of file content, or "" when the path no longer exists.
+
+    A write may legitimately remove a path: `move` renames its source, and a delete tool would do
+    the same. That is recorded as "no content" rather than failing — otherwise every such write
+    raises FileNotFoundError while the turn books its hashes, and the whole turn is rolled back.
+    """
+    path = vault / rel_path
+    if not path.exists():
+        return ""
+    content = path.read_bytes()
     return hashlib.sha256(content).hexdigest()
 
 

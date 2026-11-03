@@ -1,6 +1,7 @@
 """Tests for operation-tracked writes (ticket 04)."""
 
 import asyncio
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,60 @@ def test_write_with_operation_id_defers_commit(vault: Path):
             commits = [line for line in log.stdout.strip().split('\n') if line]
             assert len(commits) == 1  # Only the initial commit
             assert "initial" in commits[0]
+
+    asyncio.run(run())
+
+
+def test_move_inside_an_operation_commits_the_rename(vault: Path):
+    """`move` deletes its source, so booking the turn's hashes must survive a missing path.
+
+    A move inside an agent turn used to raise FileNotFoundError while the operation recorded the
+    content hash of the old path, surfacing to the model as "Error executing tool move".
+    """
+    (vault / "notes").mkdir()
+    (vault / "notes" / "a.md").write_text("# A\n", encoding="utf-8")
+    (vault / "b.md").write_text("见 [[notes/a]]\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=vault, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "notes"],
+        cwd=vault, check=True, capture_output=True,
+    )
+
+    async def run():
+        before = subprocess.run(
+            ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        async with connect_inprocess(vault) as session:
+            result = await session.call_tool(
+                "move",
+                {"src": "notes/a.md", "dst": "notes/c.md"},
+                meta={"ark/operation": "op-move"},
+            )
+            assert not result.is_error, result
+            assert not (vault / "notes" / "a.md").exists()
+            assert (vault / "notes" / "c.md").exists()
+            assert (vault / "b.md").read_text(encoding="utf-8") == "见 [[notes/c]]\n"
+
+            finished = session.finish_operation("op-move", "move the note")
+            assert finished["commit"] is not None
+
+            after = subprocess.run(
+                ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
+            ).stdout.strip()
+            assert int(after) == int(before) + 1  # exactly one commit for the turn
+            subject = subprocess.run(
+                ["git", "log", "-1", "--format=%s"], cwd=vault, capture_output=True, text=True, check=True
+            ).stdout
+            assert subject.strip() == "ark(ark-agent): move the note"
+            # The rename is committed, not left half-applied in the working tree.
+            changed = subprocess.run(
+                ["git", "show", "--name-only", "--no-renames", "--format=", "HEAD"],
+                cwd=vault, capture_output=True, text=True, check=True,
+            ).stdout.split()
+            assert sorted(changed) == ["b.md", "notes/a.md", "notes/c.md"]
+            assert subprocess.run(
+                ["git", "status", "--porcelain"], cwd=vault, capture_output=True, text=True, check=True
+            ).stdout.strip() == ""
 
     asyncio.run(run())
 

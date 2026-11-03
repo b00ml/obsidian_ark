@@ -27,6 +27,21 @@ from .usage import UsageTracker
 REJECTED_TEXT = "用户拒绝执行"
 
 
+def _skills_root() -> Path:
+    """The directory whose `skills/` subdirectory holds the built-in Skills.
+
+    Walking up from this file finds the checkout during development (`main/skills`) and a bundled
+    data directory in an installed package. A fixed number of `parent` hops used to land on
+    `main/packages`, which has no `skills/`, so every built-in Skill was silently undiscovered and
+    the agent improvised instead of following it.
+    """
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "skills").is_dir():
+            return parent
+    return here.parent.parent.parent.parent
+
+
 @dataclass
 class TurnState:
     """Everything needed to continue a turn that paused for confirmation."""
@@ -68,8 +83,7 @@ class Agent:
 
         # Discover skills from installation, vault, and user home
         if install_dir is None:
-            # Default to package parent directory (assumes ark-v2/packages/ark-agent)
-            install_dir = Path(__file__).parent.parent.parent.parent
+            install_dir = _skills_root()
         self.skills = discover_skills(install_dir, vault, Path.home())
 
         # Use shared external MCP manager if provided, otherwise create one
@@ -99,7 +113,12 @@ class Agent:
 
 {skill_list}
 
-To load the full content of a Skill, use the ark_load_skill tool with the skill name."""
+A Skill's description only says when it applies. The body says how the task must be done: which
+tools to call, in what order, and what must be written where. Before you act on any request that
+matches a Skill, call ark_load_skill with that Skill's name and follow its body. If the user names a
+Skill (for example "/summarize notes/a.md"), load that Skill before doing anything else. Never carry
+out a Skill's task from its description alone — in particular, do not read or write notes before the
+matching Skill is loaded."""
 
             conversation.append({"role": "system", "content": system_prompt})
 
@@ -518,7 +537,11 @@ Respond with JSON only:
                 "type": "function",
                 "function": {
                     "name": "ark_load_skill",
-                    "description": "Load the full content of a Skill by name",
+                    "description": (
+                        "Load the full body of a Skill by name. Call this before acting on a request "
+                        "the Skill applies to; the index in the system prompt only says when a Skill "
+                        "is relevant, never how to carry it out."
+                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
