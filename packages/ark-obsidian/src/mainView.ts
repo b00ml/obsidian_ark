@@ -53,16 +53,19 @@ export class ArkMainView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.unsubscribePlugins = this.plugin.pluginViews.subscribe(() => {
-      if (this.currentTab.startsWith('plugin:') && !this.plugin.pluginViews.views.some(v => v.id === this.currentTab)) {
-        this.currentTab = 'chat';
+      if (this.currentTab.startsWith('plugin:')) {
+        if (!this.plugin.pluginViews.views.some(v => v.id === this.currentTab)) this.currentTab = 'chat';
+        this.render();
+      } else {
+        this.renderNav(this.containerEl.children[1]);
       }
-      this.render();
     });
     this.render();
     void this.plugin.pluginViews.refresh();
   }
 
   async onClose(): Promise<void> {
+    await this.chat.onClose();
     this.disposePluginView?.();
     this.disposePluginView = undefined;
     this.unsubscribePlugins?.();
@@ -70,6 +73,8 @@ export class ArkMainView extends ItemView {
   }
 
   switchTab(tab: TabId): void {
+    if (tab === this.currentTab) return;
+    if (this.currentTab === 'chat') void this.chat.onClose();
     this.currentTab = tab;
     this.render();
   }
@@ -86,7 +91,8 @@ export class ArkMainView extends ItemView {
   }
 
   private renderNav(container: Element): void {
-    const nav = container.createDiv({ cls: 'ark-nav' });
+    const nav = container.querySelector('.ark-nav') ?? container.createDiv({ cls: 'ark-nav' });
+    nav.empty();
 
     const tabs: Array<{ id: TabId; icon: string; label: string }> = [
       { id: 'chat', icon: 'message-square', label: '对话' },

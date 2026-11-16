@@ -88,9 +88,10 @@ export class PluginViews {
       const signature = JSON.stringify([this.settings(), catalog.plugins]);
       if (signature === this.signature) return;
       this.clear();
-      this.signature = signature;
+      this.signature = '';
       this.statuses = catalog.plugins;
       this.error = '';
+      let loaded = true;
       for (const plugin of this.statuses) {
         if (plugin.state !== 'enabled' || !plugin.view) continue;
         const retained: Array<() => void> = [];
@@ -123,10 +124,12 @@ export class PluginViews {
           }
           this.disposers.push(() => this.release(retained, plugin));
         } catch (error) {
+          loaded = false;
           this.release(retained, plugin);
           plugin.error = error instanceof Error ? error.message : String(error);
         }
       }
+      if (loaded) this.signature = signature;
       this.changed();
     } catch (error) {
       if (generation !== this.generation) return;

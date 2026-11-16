@@ -40,7 +40,13 @@ def mcp(server, tool, arguments, meta=None):
     return asyncio.run(run())
 
 
-def test_paused_chats_cannot_take_each_others_files(start_serve, fake_model, tmp_path):
+def agent_path_groups(server):
+    return sorted(sorted(subprocess.check_output(
+        ["git", "show", "--format=", "--name-only", row.split("\t")[0]], cwd=server.vault, text=True,
+    ).split()) for row in agent_commits(server))
+
+
+def test_paused_chats_cannot_take_each_others_files(start_serve, fake_model, tmp_path, save_manifest):
     fake_model.script = [
         tool_calls(
             ("mcp__ark-core__write", "a1", {"path": "owned.md", "content": "A", "mode": "create"}),
@@ -76,9 +82,23 @@ def test_paused_chats_cannot_take_each_others_files(start_serve, fake_model, tmp
     assert len(agent_commits(server)) == 1
     resume(server, pendings(first)[0]["action_id"], "reject")
     assert len(agent_commits(server)) == 2
+    assert save_manifest({
+        "pending_actions": len(pendings(first)),
+        "forged_write": {"error": forged.is_error, "conflict": "active operation" in forged.content[0].text},
+        "external_write": {"error": external.is_error, "own_history": "write external.md" in external_history},
+        "competing_results": [{"tool": r["tool"], "conflict": "active operation" in r["result"]} for r in results],
+        "owned_content": (server.vault / "owned.md").read_text(),
+        "agent_commit_paths": agent_path_groups(server),
+    }) == {
+        "pending_actions": 1, "forged_write": {"error": True, "conflict": True},
+        "external_write": {"error": False, "own_history": True},
+        "competing_results": [{"tool": "mcp__ark-core__write", "conflict": True},
+                              {"tool": "mcp__ark-core__write", "conflict": False}],
+        "owned_content": "A", "agent_commit_paths": [["other.md"], ["owned.md"]],
+    }
 
 
-def test_chat_and_http_share_started_collection_extension(start_serve, fake_model):
+def test_chat_and_http_share_started_collection_extension(start_serve, fake_model, save_manifest):
     fake_model.script = [
         tool_call("mcp__ark-core__article_fetch", url="not-a-url"),
         {"content": "invalid URL handled"},
@@ -95,9 +115,15 @@ def test_chat_and_http_share_started_collection_extension(start_serve, fake_mode
     external = mcp(server, "article_fetch", {"url": "not-a-url"})
     assert external.is_error
     assert "UnsupportedProtocol" in external.content[0].text
+    assert save_manifest({
+        "agent_publishes_article_fetch": "mcp__ark-core__article_fetch" in names,
+        "agent_tool": result["tool"], "agent_protocol_error": "UnsupportedProtocol" in result["result"],
+        "mcp_error": external.is_error, "mcp_protocol_error": "UnsupportedProtocol" in external.content[0].text,
+    }) == {"agent_publishes_article_fetch": True, "agent_tool": "mcp__ark-core__article_fetch",
+           "agent_protocol_error": True, "mcp_error": True, "mcp_protocol_error": True}
 
 
-def test_parallel_chats_commit_only_their_own_paths(start_serve, fake_model):
+def test_parallel_chats_commit_only_their_own_paths(start_serve, fake_model, save_manifest):
     ready = threading.Barrier(2)
 
     def response(body):
@@ -117,17 +143,16 @@ def test_parallel_chats_commit_only_their_own_paths(start_serve, fake_model):
     assert all(len([event for event, _ in seen if event == "ark.tool_result"]) == 3 for seen in turns)
     commits = agent_commits(server)
     assert len(commits) == 2
-    groups = []
-    for row in commits:
-        paths = subprocess.run(
-            ["git", "show", "--format=", "--name-only", row.split("\t")[0]],
-            cwd=server.vault, capture_output=True, text=True, check=True,
-        ).stdout.splitlines()
-        groups.append(sorted(path for path in paths if path))
-    assert sorted(groups) == [[f"parallel-{name}-{i}.md" for i in range(3)] for name in ("a", "b")]
+    assert save_manifest({
+        "turn_tool_results": [[data["tool"] for event, data in seen if event == "ark.tool_result"] for seen in turns],
+        "agent_commit_paths": agent_path_groups(server),
+    }) == {
+        "turn_tool_results": [["mcp__ark-core__write"] * 3] * 2,
+        "agent_commit_paths": [[f"parallel-{name}-{i}.md" for i in range(3)] for name in ("a", "b")],
+    }
 
 
-def test_repeated_writes_of_one_path_make_one_turn_snapshot(start_serve, fake_model):
+def test_repeated_writes_of_one_path_make_one_turn_snapshot(start_serve, fake_model, save_manifest):
     fake_model.script = [
         tool_calls(
             ("mcp__ark-core__write", "first", {"path": "repeat.md", "content": "first", "mode": "create"}),
@@ -147,9 +172,15 @@ def test_repeated_writes_of_one_path_make_one_turn_snapshot(start_serve, fake_mo
     assert "snapshot repeat.md" not in subjects
     assert len(agent_commits(server)) == 1
     assert (server.vault / "repeat.md").read_text() == "final"
+    assert save_manifest({
+        "snapshot_files": [s["files"] for s in snapshots], "agent_commit_paths": agent_path_groups(server),
+        "separate_path_snapshot": "snapshot repeat.md" in subjects,
+        "final_content": (server.vault / "repeat.md").read_text(),
+    }) == {"snapshot_files": [1], "agent_commit_paths": [["repeat.md"]],
+           "separate_path_snapshot": False, "final_content": "final"}
 
 
-def test_restart_recovers_paused_writes_and_preserves_user_edits(start_serve, fake_model, tmp_path):
+def test_restart_recovers_paused_writes_and_preserves_user_edits(start_serve, fake_model, tmp_path, save_manifest):
     fake_model.script = [
         tool_calls(
             ("mcp__ark-core__write", "owned", {"path": "edited.md", "content": "agent", "mode": "create"}),
@@ -171,9 +202,17 @@ def test_restart_recovers_paused_writes_and_preserves_user_edits(start_serve, fa
     ).stdout.split()
     assert paths == ["recover.md"]
     assert not list((server.vault / ".ark" / "operations").glob("*.json"))
+    assert save_manifest({
+        "edited_content": (server.vault / "edited.md").read_text(),
+        "recovered_content": (server.vault / "recover.md").read_text(),
+        "agent_commit_paths": agent_path_groups(server),
+        "incomplete_commits": sum("Incomplete turn" in c for c in commits),
+        "remaining_operations": len(list((server.vault / ".ark/operations").glob("*.json"))),
+    }) == {"edited_content": "user edit", "recovered_content": "safe", "agent_commit_paths": [["recover.md"]],
+           "incomplete_commits": 1, "remaining_operations": 0}
 
 
-def test_model_error_finishes_prior_writes_and_releases_ownership(start_serve, fake_model):
+def test_model_error_finishes_prior_writes_and_releases_ownership(start_serve, fake_model, save_manifest):
     def first_response(body):
         fake_model.status = 503
         return tool_call("mcp__ark-core__write", path="before-error.md", content="saved", mode="create")
@@ -189,3 +228,10 @@ def test_model_error_finishes_prior_writes_and_releases_ownership(start_serve, f
     })
     assert not result.is_error
     assert not list((server.vault / ".ark" / "operations").glob("*.json"))
+    assert save_manifest({
+        "errors": sum(event == "ark.error" for event, _ in seen),
+        "agent_commit_paths": agent_path_groups(server), "external_write_error": result.is_error,
+        "final_content": (server.vault / "before-error.md").read_text(),
+        "remaining_operations": len(list((server.vault / ".ark/operations").glob("*.json"))),
+    }) == {"errors": 1, "agent_commit_paths": [["before-error.md"]], "external_write_error": False,
+           "final_content": "after", "remaining_operations": 0}

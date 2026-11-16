@@ -191,6 +191,21 @@ def fake_model():
     model.close()
 
 
+@pytest.fixture
+def save_manifest(tmp_path):
+    """Persist the asserted public observations beside each scenario's vault/log.
+
+    Callers project responses to semantic fields: generated IDs/timestamps are omitted,
+    while meaningful event order, counts and sorted file groups are retained.
+    """
+    def save(observations):
+        path = tmp_path / "result.json"
+        path.write_text(json.dumps(observations, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    return save
+
+
 class ServeHandle:
     def __init__(self, vault, port, token, log, restart=None):
         self._restart = restart

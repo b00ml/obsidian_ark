@@ -21,7 +21,7 @@ Handwritten description.
 """
 
 
-def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restart(start_serve):
+def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restart(start_serve, save_manifest):
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files={
         "Ark 工作区/tasks/one.md": TASK,
         "Ark 工作区/tasks/context.md": "Generated context, not a task.",
@@ -34,9 +34,10 @@ def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restar
         plugin = next(p for p in response.json()["plugins"] if p["name"] == "tasks")
         assert plugin["state"] == "enabled" and plugin["version"]
         assert plugin["trusted"] is True
-        assert http.get("/v1/sessions").status_code == 200
-        assert http.get(plugin["view"]).status_code == 200
-        assert http.get("/v1/plugins/tasks/assets/backend.py").status_code == 404
+        enabled = {"state": plugin["state"], "view": plugin["view"], "trusted": plugin["trusted"]}
+        statuses = {"catalog": response.status_code, "sessions": http.get("/v1/sessions").status_code,
+                    "asset": http.get(plugin["view"]).status_code,
+                    "undeclared_asset": http.get("/v1/plugins/tasks/assets/backend.py").status_code}
         before = subprocess.check_output(["git", "log", "--format=%H"], cwd=server.vault)
         records = http.get("/v1/plugins/tasks/tasks").json()
         assert [(t["id"], t["title"], t["status"], t["body"]) for t in records["tasks"]] == [
@@ -47,7 +48,8 @@ def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restar
         external = mcp(server, "tasks_list_tasks", {})
         assert not external.is_error
         assert json.loads(external.content[0].text) == records
-        assert subprocess.check_output(["git", "log", "--format=%H"], cwd=server.vault) == before
+        history_unchanged = subprocess.check_output(["git", "log", "--format=%H"], cwd=server.vault) == before
+        assert history_unchanged
         assert (server.vault / "Ark 工作区/tasks/one.md").read_text(encoding="utf-8") == TASK
         config = server.vault / "ark.toml"
         config.write_text(config.read_text(encoding="utf-8").replace('["tasks"]', '[]'), encoding="utf-8")
@@ -55,13 +57,31 @@ def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restar
     with httpx.Client(base_url=server.base, headers=server.headers) as http:
         plugin = next(p for p in http.get("/v1/plugins").json()["plugins"] if p["name"] == "tasks")
         assert plugin["state"] == "disabled" and plugin["view"] is None
-        assert http.get("/v1/plugins/tasks/tasks").status_code == 404
-        assert http.get("/v1/plugins/tasks/assets/view.js").status_code == 404
-    assert mcp(server, "tasks_list_tasks", {}).is_error
+        disabled_statuses = {"tasks": http.get("/v1/plugins/tasks/tasks").status_code,
+                             "asset": http.get("/v1/plugins/tasks/assets/view.js").status_code}
+    disabled_mcp = mcp(server, "tasks_list_tasks", {})
     assert (server.vault / "Ark 工作区/tasks/one.md").read_text(encoding="utf-8") == TASK
+    assert save_manifest({
+        "enabled": enabled, "http": statuses,
+        "tasks": [{key: task[key] for key in ("id", "title", "status", "body", "due_at")} for task in records["tasks"]],
+        "problem_paths": [p["path"] for p in records["problems"]],
+        "mcp_matches_http": json.loads(external.content[0].text) == records,
+        "history_unchanged": history_unchanged,
+        "source_unchanged": (server.vault / "Ark 工作区/tasks/one.md").read_text(encoding="utf-8") == TASK,
+        "disabled": {"state": plugin["state"], "view": plugin["view"],
+                     "http": disabled_statuses, "mcp_error": disabled_mcp.is_error},
+    }) == {
+        "enabled": {"state": "enabled", "view": "/v1/plugins/tasks/assets/view.js", "trusted": True},
+        "http": {"catalog": 200, "sessions": 200, "asset": 200, "undeclared_asset": 404},
+        "tasks": [{"id": "task-one", "title": "Read the contract", "status": "doing",
+                   "body": "Handwritten description.\n", "due_at": "2026-11-17T09:00:00+08:00"}],
+        "problem_paths": ["Ark 工作区/tasks/broken.md"], "mcp_matches_http": True,
+        "history_unchanged": True, "source_unchanged": True,
+        "disabled": {"state": "disabled", "view": None, "http": {"tasks": 404, "asset": 404}, "mcp_error": True},
+    }
 
 
-def test_plugin_security_and_current_markdown_validation(start_serve):
+def test_plugin_security_and_current_markdown_validation(start_serve, save_manifest):
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\ndata_dir = "Workspace"\n', files={
         "Workspace/tasks/one.md": TASK,
         "Workspace/tasks/unquoted.md": TASK.replace("task-one", "unquoted").replace("'2026-11-17T09:00:00+08:00'", "2026-11-17T09:00:00+08:00"),
@@ -70,36 +90,58 @@ def test_plugin_security_and_current_markdown_validation(start_serve):
         "Workspace/tasks/cycle.md": TASK.replace("task-one", "cycle").replace("parent: null", "parent: cycle"),
     })
     with httpx.Client(base_url=server.base, headers=server.headers) as http:
+        security = {}
         for path in ("/v1/plugins", "/v1/plugins/tasks/tasks", "/v1/plugins/tasks/assets/view.js"):
-            assert httpx.get(server.base + path).status_code == 401
-            assert http.get(path, headers={"Host": "evil.example"}).status_code == 421
-            assert http.get(path, headers={"Origin": "https://evil.example"}).status_code == 403
-            assert http.get(path, headers={"Origin": "app://obsidian.md"}).status_code == 200
+            security[path] = [httpx.get(server.base + path).status_code,
+                              http.get(path, headers={"Host": "evil.example"}).status_code,
+                              http.get(path, headers={"Origin": "https://evil.example"}).status_code,
+                              http.get(path, headers={"Origin": "app://obsidian.md"}).status_code]
         result = http.get("/v1/plugins/tasks/tasks").json()
         assert [t["id"] for t in result["tasks"]] == ["task-one", "unquoted"]
         assert len(result["problems"]) == 3
         target = server.vault / "Workspace/tasks/one.md"
         target.write_text(TASK.replace("status: doing", "status: done"), encoding="utf-8")
-        assert http.get("/v1/plugins/tasks/tasks").json()["tasks"][0]["status"] == "done"
+        edited_status = http.get("/v1/plugins/tasks/tasks").json()["tasks"][0]["status"]
         duplicate = server.vault / "Workspace/tasks/duplicate.md"
         duplicate.write_text(TASK, encoding="utf-8")
-        assert [t["id"] for t in http.get("/v1/plugins/tasks/tasks").json()["tasks"]] == ["unquoted"]
+        after_duplicate = http.get("/v1/plugins/tasks/tasks").json()
+    assert save_manifest({
+        "security_no_auth_host_origin_obsidian": security,
+        "initial_task_ids": [t["id"] for t in result["tasks"]],
+        "problem_paths": sorted(p["path"] for p in result["problems"]),
+        "edited_status": edited_status, "after_duplicate_ids": [t["id"] for t in after_duplicate["tasks"]],
+    }) == {
+        "security_no_auth_host_origin_obsidian": {
+            "/v1/plugins": [401, 421, 403, 200], "/v1/plugins/tasks/tasks": [401, 421, 403, 200],
+            "/v1/plugins/tasks/assets/view.js": [401, 421, 403, 200]},
+        "initial_task_ids": ["task-one", "unquoted"],
+        "problem_paths": ["Workspace/tasks/cycle.md", "Workspace/tasks/offset.md", "Workspace/tasks/parent.md"],
+        "edited_status": "done", "after_duplicate_ids": ["unquoted"],
+    }
 
 
-def test_agent_calls_same_tasks_tool_and_reading_uses_no_model(start_serve, fake_model):
+def test_agent_calls_same_tasks_tool_and_reading_uses_no_model(start_serve, fake_model, save_manifest):
     fake_model.script = [tool_call("mcp__ark-core__tasks_list_tasks"), {"content": "Read task-one"}]
     server = start_serve(toml=CORE_TOML.format(api_base=fake_model.api_base) + '\n[plugins]\nenabled=["tasks"]\n',
                          env=ENV, files={"Ark 工作区/tasks/one.md": TASK})
-    assert "task-one" in mcp(server, "tasks_list_tasks", {}).content[0].text
+    external = mcp(server, "tasks_list_tasks", {})
+    external_records = json.loads(external.content[0].text)
+    calls_before_chat = len(fake_model.requests)
     assert fake_model.requests == []
     seen = turn(server, "tasks-chat")
     names = {tool["function"]["name"] for tool in fake_model.requests[0]["tools"]}
     assert "mcp__ark-core__tasks_list_tasks" in names
     result = next(data for event, data in seen if event == "ark.tool_result")
     assert "task-one" in result["result"]
+    assert save_manifest({
+        "external_task_ids": [t["id"] for t in external_records["tasks"]], "model_calls_before_chat": calls_before_chat,
+        "agent_publishes_tasks_tool": "mcp__ark-core__tasks_list_tasks" in names,
+        "agent_tool": result["tool"], "agent_matches_mcp": json.loads(result["result"]) == external_records,
+    }) == {"external_task_ids": ["task-one"], "model_calls_before_chat": 0, "agent_publishes_tasks_tool": True,
+           "agent_tool": "mcp__ark-core__tasks_list_tasks", "agent_matches_mcp": True}
 
 
-def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, monkeypatch):
+def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, monkeypatch, save_manifest):
     home = tmp_path / "home"
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("HOME", str(home))
@@ -140,10 +182,25 @@ def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, m
         assert all(states[name]["state"] == "error" for name in ("tasks", "broken", "incompatible", "missing", "malformed"))
         assert "duplicate" in states["tasks"]["error"]
         assert "conflict" in states["broken"]["error"]
-        assert http.get("/v1/plugins/broken/probe").status_code == 404
-    assert mcp(server, "broken_answer", {}).is_error
-    assert mcp(server, "healthy_answer", {}).content[0].text == "healthy"
-    assert mcp(server, "read", {"path": "note.md"}).content[0].text.endswith("# note\n")
+        rollback_route_status = http.get("/v1/plugins/broken/probe").status_code
+    broken = mcp(server, "broken_answer", {})
+    healthy = mcp(server, "healthy_answer", {})
+    note = mcp(server, "read", {"path": "note.md"})
     import sys
     output = subprocess.check_output([sys.executable, "-m", "ark_core", "plugins", "--config", str(server.vault / "ark.toml")], text=True)
     assert "process permissions" in output and "disabled" in output and "duplicate plugin name" in output
+    assert save_manifest({
+        "states": {name: p["state"] for name, p in states.items()},
+        "duplicate_name_error": "duplicate" in states["tasks"]["error"],
+        "tool_conflict_error": "conflict" in states["broken"]["error"],
+        "rollback_route_status": rollback_route_status, "rollback_tool_error": broken.is_error,
+        "healthy_answer": healthy.content[0].text, "base_note_readable": note.content[0].text.endswith("# note\n"),
+        "cli": {"trust_notice": "process permissions" in output, "disabled": "disabled" in output,
+                "duplicate_name": "duplicate plugin name" in output},
+    }) == {
+        "states": {"disabled": "disabled", "healthy": "enabled", "tasks": "error", "broken": "error",
+                   "incompatible": "error", "missing": "error", "malformed": "error"},
+        "duplicate_name_error": True, "tool_conflict_error": True, "rollback_route_status": 404,
+        "rollback_tool_error": True, "healthy_answer": "healthy", "base_note_readable": True,
+        "cli": {"trust_notice": True, "disabled": True, "duplicate_name": True},
+    }

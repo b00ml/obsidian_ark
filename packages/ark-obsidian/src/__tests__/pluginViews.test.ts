@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginViews } from '../pluginViews';
+import { saveResult } from './fixtures/result';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 vi.stubGlobal('document', dom.window.document);
@@ -56,6 +57,36 @@ it('rolls back views registered before a frontend setup failure', async () => {
   await views.refresh();
   expect(views.views).toEqual([]);
   expect(views.statuses[0]?.error).toContain('setup failed');
+});
+
+it('retries a failed frontend asset on the next refresh of the same catalog', async () => {
+  let available = false;
+  const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/v1/plugins')) return new Response(JSON.stringify({ plugins: [
+      { name: 'tasks', state: 'enabled', version: '0.1.0', error: null, view: '/v1/plugins/tasks/assets/view.js' },
+    ] }));
+    return new Response(available ? asset : '', { status: available ? 200 : 503 });
+  });
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+    fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  await views.refresh();
+  expect(views.views).toEqual([]);
+  expect(views.statuses[0]?.error).toContain('503');
+  const failed = { views: views.views.map(v => v.id), unavailable: views.statuses[0]?.error?.includes('503') };
+  available = true;
+  await views.refresh();
+  expect(views.views.map(v => v.id)).toEqual(['plugin:tasks/board']);
+  expect(views.statuses[0]?.error).toBeNull();
+  const requests = fetcher.mock.calls.length;
+  await views.refresh();
+  expect(saveResult('plugin-asset-recovery', {
+    failed, recoveredViews: views.views.map(v => v.id), recoveredError: views.statuses[0]?.error,
+    unchangedDirectoryRequests: fetcher.mock.calls.length - requests,
+    assetRequests: fetcher.mock.calls.filter(([url]) => url.endsWith('/assets/view.js')).length,
+  })).toEqual({ failed: { views: [], unavailable: true }, recoveredViews: ['plugin:tasks/board'],
+    recoveredError: null, unchangedDirectoryRequests: 1, assetRequests: 2 });
+  views.dispose();
 });
 
 it('removes every registered view even when a plugin cleanup throws', async () => {
