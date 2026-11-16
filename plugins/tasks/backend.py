@@ -1,5 +1,6 @@
 """Markdown task records. The current file is always authoritative."""
 
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
@@ -103,6 +104,54 @@ async def create_task(vault, title, due_at, description):
     return {**record, "path": path, "body": body}
 
 
+PLAN_SYSTEM = (
+    "You turn a goal into a flat list of independent todo tasks. Reply with JSON only, shaped "
+    '{"tasks": [{"title": "...", "description": "..."}]}. Every title is one concrete action; '
+    "descriptions are optional. Do not invent deadlines."
+)
+
+
+def parse_plan(content):
+    """The whole model output is validated before any task note is written."""
+
+    def invalid(reason):
+        return ValueError(f"model output is not a valid task plan: {reason}")
+
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        raise invalid("the reply must be JSON") from None
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list) or not data["tasks"]:
+        raise invalid("tasks must be a nonempty list")
+    plan = []
+    for item in data["tasks"]:
+        if not isinstance(item, dict):
+            raise invalid("every task must be an object")
+        title, description = item.get("title"), item.get("description")
+        if not isinstance(title, str) or not title.strip():
+            raise invalid("every task needs a nonempty title")
+        if description is not None and not isinstance(description, str):
+            raise invalid("description must be text or null")
+        plan.append({"title": title, "description": description})
+    return plan
+
+
+async def plan_tasks(vault, llm, goal, constraints):
+    """Validate the complete model plan, then create each task as an independent todo.
+
+    No deadline is inferred (due_at stays null) and existing tasks are never touched; a
+    refused plan leaves no writes behind while spent model usage stays recorded.
+    """
+    if not isinstance(goal, str) or not goal.strip():
+        raise ValueError("goal must be nonempty text")
+    if constraints is not None and not isinstance(constraints, str):
+        raise ValueError("constraints must be text or null")
+    prompt = goal.strip() + ("" if constraints is None else f"\n\nConstraints:\n{constraints.strip()}")
+    plan = parse_plan(await llm.complete(PLAN_SYSTEM, prompt))
+    tasks = [await create_task(vault, item["title"], None, item["description"]) for item in plan]
+    return {"goal": goal.strip(), "tasks": tasks}
+
+
 def setup(ctx):
     async def query() -> dict:
         return await list_tasks(ctx.vault)
@@ -130,3 +179,12 @@ def setup(ctx):
         "The system generates the ID; the task starts as todo; `due_at` is optional and must carry "
         "an explicit UTC offset; the description becomes the note body."))
     ctx.http("/tasks", http_create, method="POST")
+
+    async def plan(goal, constraints=None) -> dict:
+        return await plan_tasks(ctx.vault, ctx.llm, goal, constraints)
+
+    ctx.tools("plan_tasks", plan, description=(
+        "Plan todo tasks from a goal with optional constraints: one budgeted model call drafts "
+        "titles and descriptions, the complete plan is validated, then every task is created as an "
+        "independent todo. No deadlines are inferred and existing tasks are never overwritten. "
+        "Returns each task's ID, note path and final fields."))
