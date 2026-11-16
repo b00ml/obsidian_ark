@@ -175,8 +175,27 @@ export class HistoryView extends ItemView {
     }
     if (!this.problem && this.entries.length === 0) {
       const empty = root.createDiv({ cls: 'ark-empty-state' });
-      empty.createDiv({ cls: 'ark-empty-title', text: '没有匹配的 Ark 快照' });
-      empty.createDiv({ cls: 'ark-empty-hint', text: '每轮写入都会留一个快照。换个筛选条件，或先在对话里让 Ark 改一篇笔记。' });
+      const filtered = this.filter.source !== '' || this.filter.path.trim() !== '';
+      empty.createDiv({ cls: 'ark-empty-title', text: filtered ? '没有匹配的 Ark 快照' : '还没有快照' });
+      empty.createDiv({
+        cls: 'ark-empty-hint',
+        text: filtered
+          ? '每轮写入都会留一个快照。换个筛选条件，或先在对话里让 Ark 改一篇笔记。'
+          : '先在对话里让 Ark 改一篇笔记，那一轮会自动留下一个可以撤销的快照。',
+      });
+      // An empty list with no way out is a dead end; the way out depends on why it is empty.
+      const action = empty.createEl('button', {
+        cls: 'ark-empty-action',
+        text: filtered ? '清除筛选' : '刷新',
+        attr: { type: 'button' },
+      });
+      action.onclick = () => {
+        if (filtered) {
+          this.filter.source = '';
+          this.filter.path = '';
+        }
+        void this.refresh();
+      };
       return;
     }
 

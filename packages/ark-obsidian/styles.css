@@ -93,6 +93,7 @@ body {
 }
 
 .ark-nav-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -115,11 +116,24 @@ body {
   color: var(--ark-text);
 }
 
+/* A bar under the active tab, not a filled pill: a pill reads as a button someone pressed, the
+   bar reads as "you are here", and it leaves the label's weight free to mean something else. */
 .ark-nav-btn-active,
 .ark-nav-btn-active:hover {
-  background: var(--ark-bg-sunken);
+  background: transparent;
   color: var(--ark-text);
   font-weight: 600;
+}
+
+.ark-nav-btn-active::after {
+  content: '';
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ark-accent);
 }
 
 .ark-nav-btn:focus-visible {
@@ -423,6 +437,88 @@ body {
   width: 100%;
   padding: 2px var(--ark-space-2);
   font-size: var(--ark-text-sm);
+}
+
+/* ------------------------------------------------------------ context bar -- */
+
+/* Three commands that only mean something for the open note sit next to its name, and the whole
+   row disappears when no note is open — a "总结" with nothing to summarise can only fail. */
+.ark-ctx-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ark-space-2);
+  min-height: 30px;
+  padding: 0 var(--ark-space-3);
+  border-bottom: 1px solid var(--ark-border-soft);
+}
+
+.ark-ctx-bar-empty {
+  display: none;
+}
+
+.ark-ctx-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 60%;
+  height: 22px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: none;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+.ark-ctx-note:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+.ark-ctx-note-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--ark-text-faint);
+}
+
+.ark-ctx-note-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ark-ctx-note-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ark-ctx-actions {
+  display: flex;
+  flex: none;
+  gap: var(--ark-space-1);
+  margin-left: auto;
+}
+
+.ark-ctx-chip {
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--ark-border-soft);
+  border-radius: 11px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+.ark-ctx-chip:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
 }
 
 /* -------------------------------------------------------------- messages -- */
@@ -1159,27 +1255,79 @@ body {
 
 /* ----------------------------------------------------------------- memory -- */
 
-.ark-memory-group {
+/* Chips instead of group headings: the counts are the same information, but a chip can be
+   pressed to narrow the list, and a heading can only be scrolled past. */
+.ark-memory-filters {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  padding: 0 0 var(--ark-space-2);
+}
+
+.ark-filter-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--ark-border-soft);
+  border-radius: 11px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+.ark-filter-chip:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+.ark-filter-chip[aria-pressed='true'] {
+  border-color: var(--ark-accent);
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg));
+  color: var(--ark-text);
+}
+
+.ark-filter-count {
+  font-family: var(--ark-font-mono);
+  color: var(--ark-text-faint);
+}
+
+.ark-filter-chip[aria-pressed='true'] .ark-filter-count {
+  color: var(--ark-accent);
+}
+
+.ark-filter-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 var(--ark-space-1);
+  background: var(--ark-border-soft);
+}
+
+/* The one destructive chip: it acts on the whole filtered set, so it sits at the end. */
+.ark-filter-danger {
+  color: var(--ark-danger);
+  border-color: color-mix(in srgb, var(--ark-danger) 35%, var(--ark-border-soft));
+}
+
+.ark-filter-danger:hover {
+  border-color: var(--ark-danger);
+  background: color-mix(in srgb, var(--ark-danger) 10%, var(--ark-bg));
+  color: var(--ark-danger);
+}
+
+.ark-memory-list {
+  display: flex;
+  flex: 1;
   flex-direction: column;
   gap: var(--ark-space-2);
-  margin-bottom: var(--ark-space-4);
-}
-
-.ark-memory-group-title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--ark-space-2);
-  font-size: var(--ark-text-sm);
-  font-weight: 600;
-  color: var(--ark-text-muted);
-}
-
-.ark-memory-group-count {
-  font-family: var(--ark-font-mono);
-  font-size: var(--ark-text-xs);
-  font-weight: 400;
-  color: var(--ark-text-faint);
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .ark-memory-chips {
@@ -1259,16 +1407,21 @@ body {
   background: var(--ark-border);
 }
 
+/* Hidden until the row is touched: three buttons per card made a reading list look like a form.
+   `focus-within` keeps them reachable by keyboard, and `pointer-events: none` off-hover stops an
+   invisible button from stealing a click meant for the card. */
 .ark-memory-buttons {
   display: flex;
   gap: var(--ark-space-2);
-  opacity: 0.55;
+  opacity: 0;
+  pointer-events: none;
   transition: opacity var(--ark-motion) ease;
 }
 
 .ark-memory-row:hover .ark-memory-buttons,
 .ark-memory-row:focus-within .ark-memory-buttons {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .ark-memory-replaces {
@@ -1365,6 +1518,25 @@ body {
   line-height: 1.6;
 }
 
+/* An empty state without a way out is a dead end, so every one of them carries one button. */
+.ark-empty-action {
+  align-self: center;
+  height: 26px;
+  margin-top: var(--ark-space-2);
+  padding: 0 12px;
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg);
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+  cursor: pointer;
+}
+
+.ark-empty-action:hover {
+  background: var(--ark-bg-sunken);
+}
+
 .ark-settings-panel .setting-item {
   border: none;
   padding: 0;
@@ -1376,4 +1548,125 @@ body {
 
 .ark-settings-panel .setting-item-control {
   flex-shrink: 0;
+}
+
+/* -------------------------------------------------- obsidian's button rule -- */
+
+/*
+ * `app.css` ships `button:not(.clickable-icon) { color: var(--text-color); background-color:
+ * var(--interactive-normal); box-shadow: var(--input-shadow); height: var(--input-height) }`,
+ * which is one specificity step above a bare class. So `.ark-chip { color: … }` never painted
+ * anything: every button in the panel wore Obsidian's grey, and only the ones that happened to
+ * have a higher-specificity rule (`[aria-pressed]`, `:hover`) looked designed. It also went
+ * unnoticed because a mock page without Obsidian's variables shows `var(--interactive-normal)` as
+ * transparent — the grey only appears with the real stylesheet loaded.
+ *
+ * Two halves fix it: one descendant rule resets every button inside our views to "no fill, muted
+ * text", and the few that genuinely carry emphasis restate themselves as `button.<class>`.
+ */
+/* A plain `button` rule in `app.css` also *declares* `--text-color` on the element, and a value
+   set on the element beats anything it would inherit — so re-pointing the variable at container
+   level cannot work. Setting `color` directly can: these selectors match the same specificity and
+   come later, so they win. Quiet is the default; the emphasised ones below say so. */
+.ark-chat-view button,
+.ark-history button,
+.ark-memory button,
+.ark-nav button {
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+}
+
+.ark-chat-view button:hover,
+.ark-history button:hover,
+.ark-memory button:hover,
+.ark-nav button:hover {
+  color: var(--ark-text);
+}
+
+/* The settings page is Obsidian's own form: it keeps Obsidian's button look. */
+.ark-settings-panel button {
+  background-color: var(--interactive-normal);
+  color: var(--text-normal);
+}
+
+button.ark-nav-btn-active,
+button.ark-nav-btn-active:hover {
+  color: var(--ark-text);
+  font-weight: 600;
+}
+
+button.ark-menu-item,
+button.ark-menu-item:hover {
+  color: var(--ark-text);
+}
+
+button.ark-send-btn {
+  background: var(--ark-accent);
+  box-shadow: none;
+  color: var(--ark-accent-text);
+}
+
+button.ark-send-btn:hover:not(:disabled) {
+  background: var(--ark-accent);
+  color: var(--ark-accent-text);
+  filter: brightness(1.06);
+}
+
+button.ark-send-btn--stop,
+button.ark-send-btn--stop:hover:not(:disabled) {
+  border: 1px solid var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+  filter: none;
+}
+
+button.ark-btn {
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text);
+}
+
+button.ark-btn:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+button.ark-btn-secondary {
+  background: transparent;
+  color: var(--ark-text-muted);
+}
+
+button.ark-btn-secondary:hover {
+  color: var(--ark-text);
+}
+
+button.ark-empty-action {
+  background: var(--ark-bg);
+  color: var(--ark-text);
+}
+
+button.ark-empty-action:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+button.ark-filter-chip[aria-pressed='true'],
+button.ark-filter-chip[aria-pressed='true']:hover {
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg));
+  color: var(--ark-text);
+}
+
+button.ark-filter-danger,
+button.ark-filter-danger:hover {
+  color: var(--ark-danger);
+}
+
+button.ark-filter-chip[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg));
+  color: var(--ark-text);
+}
+
+button.ark-filter-danger {
+  color: var(--ark-danger);
 }

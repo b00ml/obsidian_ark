@@ -7,7 +7,6 @@ import {
   channelOptions,
   downgradeSummary,
   filterByChannel,
-  groupByStatus,
   pairReplacements,
   parseMemoryHits,
 } from './memoryModel';
@@ -64,6 +63,8 @@ export class MemoryView extends ItemView {
   private entries: MemoryEntry[] = [];
   private keyword = '';
   private channel = '';
+  /** '' = every status; the chip row filters without re-fetching. */
+  private status = '';
   private problem = '';
   private busy = false;
 
@@ -105,6 +106,8 @@ export class MemoryView extends ItemView {
     }
     // A channel that no longer matches any entry would hide everything.
     if (this.channel && !channelOptions(this.entries).includes(this.channel)) this.channel = '';
+    // Same for a status filter: it must never outlive the entries it was filtering.
+    if (this.status !== '' && !this.entries.some((entry) => entry.status === this.status)) this.status = '';
     this.render();
   }
 
@@ -171,91 +174,149 @@ export class MemoryView extends ItemView {
       this.keyword = search.value;
       void this.refresh();
     };
-    const via = bar.createEl('select');
-    via.createEl('option', { text: '所有渠道', value: '' });
-    for (const name of channelOptions(this.entries)) via.createEl('option', { text: name, value: name });
-    via.value = this.channel;
-    via.onchange = () => {
-      this.channel = via.value;
-      this.render();
-    };
     bar.createEl('button', { text: '刷新' }).onclick = () => void this.refresh();
 
-    const shown = filterByChannel(this.entries, this.channel);
-    if (this.channel) {
-      const down = bar.createEl('button', { text: `降级全部 (${shown.length})`, cls: 'mod-warning' });
-      down.disabled = shown.length === 0 || this.busy;
-      down.onclick = () => this.askDowngrade(shown);
-    }
+    const byChannel = filterByChannel(this.entries, this.channel);
+    this.renderFilters(root, byChannel);
 
-    if (this.problem) root.createEl('p', { text: this.problem, cls: 'mod-warning' });
-    if (!this.problem && shown.length === 0) {
-      const empty = root.createDiv({ cls: 'ark-empty-state' });
-      empty.createDiv({ cls: 'ark-empty-title', text: '没有匹配的记忆' });
-      empty.createDiv({
-        cls: 'ark-empty-hint',
-        text: this.channel || this.keyword
-          ? '换个关键词或渠道看看。'
-          : '对话里出现值得记住的偏好或事实时，Ark 会写进这里等你确认。',
-      });
+    const shown = this.status === '' ? byChannel : byChannel.filter((entry) => entry.status === this.status);
+
+    if (this.problem) {
+      root.createEl('p', { text: this.problem, cls: 'mod-warning' });
+      return;
+    }
+    if (shown.length === 0) {
+      this.renderEmpty(root, byChannel.length > 0 || this.entries.length > 0);
       return;
     }
 
     const pairs = pairReplacements(this.entries);
-    const groups = groupByStatus(shown);
-    this.renderGroup(root, 'Inferred', groups.inferred, pairs);
-    this.renderGroup(root, 'Confirmed', groups.confirmed, pairs);
+    const list = root.createDiv({ cls: 'ark-memory-list' });
+    for (const entry of shown) this.renderCard(list, entry, pairs);
   }
 
-  private renderGroup(root: HTMLElement, title: string, entries: MemoryEntry[], pairs: Map<string, MemoryEntry>): void {
-    if (entries.length === 0) return;
-    const titleMap: Record<string, string> = { Inferred: '推断', Confirmed: '已确认' };
-    const group = root.createDiv({ cls: 'ark-memory-group' });
-    const heading = group.createDiv({ cls: 'ark-memory-group-title' });
-    heading.createSpan({ text: titleMap[title] ?? title });
-    heading.createSpan({ cls: 'ark-memory-group-count', text: String(entries.length) });
+  /**
+   * One row of chips instead of two headings ("推断 9", "已确认 3").
+   *
+   * The headings cut the list into sections that the user had to read past to find the three
+   * entries they actually came for; a chip does the same job and stays one line.
+   */
+  private renderFilters(root: HTMLElement, entries: MemoryEntry[]): void {
+    const row = root.createDiv({ cls: 'ark-memory-filters' });
+    const count = (status: string): number => entries.filter((entry) => entry.status === status).length;
 
-    for (const entry of entries) {
-      // The status class drives the accent bar; it was styled but never applied before.
-      const card = group.createDiv({ cls: `ark-memory-row ark-memory-row-${entry.status}` });
-      card.setAttribute('data-status', entry.status);
+    const chip = (label: string, value: string): HTMLButtonElement => {
+      const button = row.createEl('button', { cls: 'ark-filter-chip', attr: { type: 'button' } });
+      button.createSpan({ text: label });
+      button.createSpan({ cls: 'ark-filter-count', text: String(value === '' ? entries.length : count(value)) });
+      const active = this.status === value;
+      button.toggleClass('ark-filter-chip-active', active);
+      button.setAttribute('aria-pressed', String(active));
+      button.onclick = () => {
+        this.status = active ? '' : value;
+        this.render();
+      };
+      return button;
+    };
 
-      const chips = card.createDiv({ cls: 'ark-memory-chips' });
-      if (entry.kind !== '') chips.createSpan({ cls: 'ark-memory-chip', text: entry.kind });
-      const statusChip = chips.createSpan({
-        cls: `ark-memory-chip ark-memory-chip-status ark-memory-chip-${entry.status}`,
-        text: statusLabel(entry.status),
-      });
-      // The id is what `ark trace` and the tools take, so keep it on hover rather than in the text.
-      statusChip.title = entry.id;
-      if (entry.status === 'confirmed') {
-        chips.createSpan({ cls: 'ark-memory-chip', text: entry.confirmedVia ?? UNKNOWN_VIA });
+    chip('全部', '');
+    chip('推断', 'inferred');
+    chip('已确认', 'confirmed');
+
+    // A channel filter only earns its space when the vault has entries from more than one.
+    const channels = channelOptions(this.entries);
+    if (channels.length > 1) {
+      row.createSpan({ cls: 'ark-filter-sep' });
+      for (const name of channels) {
+        const label = name === UNKNOWN_VIA ? '未知渠道' : name;
+        const button = row.createEl('button', { cls: 'ark-filter-chip', attr: { type: 'button' } });
+        button.createSpan({ text: label });
+        const active = this.channel === name;
+        button.toggleClass('ark-filter-chip-active', active);
+        button.setAttribute('aria-pressed', String(active));
+        button.onclick = () => {
+          this.channel = active ? '' : name;
+          this.render();
+        };
       }
-
-      card.createDiv({ cls: 'ark-memory-text', text: entry.text });
-      if (entry.quote) card.createDiv({ cls: 'ark-memory-meta', text: `引用：${entry.quote}` });
-      card.createDiv({ cls: 'ark-memory-meta', text: `来源：${entry.source || '无'}` });
-
-      if (entry.supersedes) {
-        const old = pairs.get(entry.id);
-        const note = card.createDiv({ cls: 'ark-memory-replaces' });
-        note.createEl('div', { text: `替换 ${entry.supersedes}；确认后将删除旧条目。` });
-        if (old) note.createEl('blockquote', { text: old.text });
-        else note.createEl('div', { text: '（旧条目不在此列表中）' });
-      }
-
-      const buttons = card.createDiv({ cls: 'ark-memory-buttons' });
-      if (entry.status === 'inferred') {
-        buttons.createEl('button', { text: '确认', cls: 'mod-cta' }).onclick = () =>
-          void this.act(() => this.getClient().confirm(entry.id), '记忆已确认。');
-      }
-      buttons.createEl('button', { text: '编辑' }).onclick = () =>
-        new EditModal(this.app, entry.text, (text) => {
-          if (text.trim() === entry.text) return;
-          void this.act(() => this.getClient().edit({ id: entry.id, text }), '记忆已编辑。');
-        }).open();
-      buttons.createEl('button', { text: '删除', cls: 'mod-warning' }).onclick = () => this.askForget(entry);
     }
+
+    if (this.channel) {
+      row.createSpan({ cls: 'ark-filter-sep' });
+      const down = row.createEl('button', { cls: 'ark-filter-chip ark-filter-danger', attr: { type: 'button' } });
+      down.createSpan({ text: `降级全部 (${entries.length})` });
+      down.disabled = entries.length === 0 || this.busy;
+      down.onclick = () => this.askDowngrade(entries);
+    }
+  }
+
+  /** An empty list without a way out is a dead end, so every empty state offers one action. */
+  private renderEmpty(root: HTMLElement, filtered: boolean): void {
+    const empty = root.createDiv({ cls: 'ark-empty-state' });
+    empty.createDiv({ cls: 'ark-empty-title', text: filtered ? '没有匹配的记忆' : '还没有记忆' });
+    empty.createDiv({
+      cls: 'ark-empty-hint',
+      text: filtered
+        ? '换个关键词或筛选看看。'
+        : '对话里出现值得记住的偏好或事实时，Ark 会写进这里等你确认。',
+    });
+    const action = empty.createEl('button', {
+      cls: 'ark-empty-action',
+      text: filtered ? '清除筛选' : '刷新',
+      attr: { type: 'button' },
+    });
+    action.onclick = () => {
+      if (filtered) {
+        this.keyword = '';
+        this.channel = '';
+        this.status = '';
+        void this.refresh();
+      } else {
+        void this.refresh();
+      }
+    };
+  }
+
+  private renderCard(parent: HTMLElement, entry: MemoryEntry, pairs: Map<string, MemoryEntry>): void {
+    // The status class drives the accent bar; it was styled but never applied before.
+    const card = parent.createDiv({ cls: `ark-memory-row ark-memory-row-${entry.status}` });
+    card.setAttribute('data-status', entry.status);
+
+    const chips = card.createDiv({ cls: 'ark-memory-chips' });
+    if (entry.kind !== '') chips.createSpan({ cls: 'ark-memory-chip', text: entry.kind });
+    const statusChip = chips.createSpan({
+      cls: `ark-memory-chip ark-memory-chip-status ark-memory-chip-${entry.status}`,
+      text: statusLabel(entry.status),
+    });
+    // The id is what `ark trace` and the tools take, so keep it on hover rather than in the text.
+    statusChip.title = entry.id;
+    if (entry.status === 'confirmed') {
+      chips.createSpan({ cls: 'ark-memory-chip', text: entry.confirmedVia ?? UNKNOWN_VIA });
+    }
+
+    card.createDiv({ cls: 'ark-memory-text', text: entry.text });
+    if (entry.quote) card.createDiv({ cls: 'ark-memory-meta', text: `引用：${entry.quote}` });
+    card.createDiv({ cls: 'ark-memory-meta', text: `来源：${entry.source || '无'}` });
+
+    if (entry.supersedes) {
+      const old = pairs.get(entry.id);
+      const note = card.createDiv({ cls: 'ark-memory-replaces' });
+      note.createEl('div', { text: `替换 ${entry.supersedes}；确认后将删除旧条目。` });
+      if (old) note.createEl('blockquote', { text: old.text });
+      else note.createEl('div', { text: '（旧条目不在此列表中）' });
+    }
+
+    const buttons = card.createDiv({ cls: 'ark-memory-buttons' });
+    if (entry.status === 'inferred') {
+      buttons.createEl('button', { text: '确认', cls: 'mod-cta' }).onclick = () =>
+        void this.act(() => this.getClient().confirm(entry.id), '记忆已确认。');
+    }
+    buttons.createEl('button', { text: '编辑' }).onclick = () =>
+      new EditModal(this.app, entry.text, (text) => {
+        if (text.trim() === entry.text) return;
+        void this.act(() => this.getClient().edit({ id: entry.id, text }), '记忆已编辑。');
+      }).open();
+    buttons.createEl('button', { text: '删除', cls: 'mod-warning' }).onclick = () => this.askForget(entry);
   }
 }
 

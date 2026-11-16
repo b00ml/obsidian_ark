@@ -1,4 +1,4 @@
-import { ItemView, MarkdownRenderer, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, MarkdownRenderer, Notice, TFile, setIcon, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import type { ArkMcpClient } from './mcpClient';
 import {
   type ChatState,
@@ -69,6 +69,9 @@ export class ChatView extends ItemView {
   private connEl: HTMLElement | null = null;
   private connTimer: number | null = null;
   private menuEl: HTMLElement | null = null;
+  /** "总结 / 整理 / 询问" only mean something for the open note, so they live next to its name. */
+  private ctxBarEl: HTMLElement | null = null;
+  private ctxEvents: EventRef[] = [];
   /** The conversation this panel had open last time, for a "上次" mark in the drawer. */
   private readonly lastSessionId: string;
 
@@ -126,6 +129,14 @@ export class ChatView extends ItemView {
     this.render();
     void this.refreshConnection();
     this.connTimer = window.setInterval(() => void this.refreshConnection(), 30_000);
+    // The context bar names whichever note is in front, so it has to follow the workspace.
+    // `rename` lives on the vault, not the workspace, and it only matters because the bar shows a
+    // path: a note renamed while the panel is open would otherwise keep pointing at the old one.
+    this.ctxEvents = [
+      this.app.workspace.on('file-open', () => this.refreshContextBar()),
+      this.app.workspace.on('active-leaf-change', () => this.refreshContextBar()),
+      this.app.vault.on('rename', () => this.refreshContextBar()),
+    ];
   }
 
   async onClose(): Promise<void> {
@@ -133,6 +144,8 @@ export class ChatView extends ItemView {
       window.clearInterval(this.connTimer);
       this.connTimer = null;
     }
+    for (const ref of this.ctxEvents) this.app.workspace.offref(ref);
+    this.ctxEvents = [];
   }
 
   /** Paint the light. Never blocks the chat: a red light and a working composer beat a modal. */
@@ -147,6 +160,43 @@ export class ChatView extends ItemView {
     this.connEl.title = `${settings.serverUrl}${this.app.vault?.getName?.() ? ` · ${this.app.vault.getName()}` : ''}`;
     const text = this.connEl.querySelector<HTMLElement>('.ark-conn-label');
     if (text) text.setText(label);
+  }
+
+  /**
+   * Repaint the context bar for whatever note is in front.
+   *
+   * Called on render and on workspace events, and it touches only its own row: the rest of the
+   * panel (scroll position, a half-typed message, a running turn) must survive the user clicking
+   * around in the vault.
+   */
+  private refreshContextBar(): void {
+    const bar = this.ctxBarEl;
+    if (!bar) return;
+    bar.empty();
+
+    const file = this.app.workspace.getActiveFile();
+    if (!file) {
+      bar.toggleClass('ark-ctx-bar-empty', true);
+      return;
+    }
+    bar.toggleClass('ark-ctx-bar-empty', false);
+
+    const note = bar.createEl('button', {
+      cls: 'ark-ctx-note',
+      attr: { type: 'button', title: `打开 ${file.path}`, 'aria-label': `当前笔记 ${file.path}` },
+    });
+    setIcon(note.createSpan({ cls: 'ark-ctx-note-icon' }), 'file-text');
+    note.createSpan({ cls: 'ark-ctx-note-path', text: file.path });
+    note.onclick = () => void this.app.workspace.getLeaf(false).openFile(file);
+
+    const actions = bar.createDiv({ cls: 'ark-ctx-actions' });
+    const chip = (text: string, onClick: () => void): void => {
+      const button = actions.createEl('button', { cls: 'ark-ctx-chip', text, attr: { type: 'button' } });
+      button.onclick = onClick;
+    };
+    chip('总结', () => this.executeCurrentNoteCommand('summarize'));
+    chip('整理', () => this.executeCurrentNoteCommand('organize'));
+    chip('询问', () => this.promptAskAboutNote());
   }
 
   /** Send a user message programmatically (called from commands). */
@@ -219,10 +269,7 @@ export class ChatView extends ItemView {
       };
       return button;
     };
-    item('总结这篇笔记', () => this.executeCurrentNoteCommand('summarize'));
-    item('整理这篇笔记', () => this.executeCurrentNoteCommand('organize'));
-    item('询问这篇笔记', () => this.promptAskAboutNote());
-    this.undoBtnEl = item('撤销本轮', () => void this.undo());
+    item('撤销本轮', () => void this.undo());
     if (this.openSettings) item('设置', () => this.openSettings?.());
 
     this.drawerEl = containerEl.createDiv({ cls: 'ark-sessions' });
@@ -230,6 +277,11 @@ export class ChatView extends ItemView {
       this.drawerEl.classList.add('ark-sessions-open');
       void this.fillDrawer();
     }
+
+    // Context bar: which note the next three commands would touch. Empty (and hidden) when no
+    // note is open, because "总结" with nothing to summarise is a button that can only fail.
+    this.ctxBarEl = containerEl.createDiv({ cls: 'ark-ctx-bar' });
+    this.refreshContextBar();
 
     // Message list. Messages the user has already seen do not animate again.
     const messagesEl = (this.messagesEl = containerEl.createDiv({ cls: 'ark-messages' }));
@@ -742,7 +794,17 @@ export class ChatView extends ItemView {
     drawer.empty();
     const problem = settingsProblem(this.settings);
     if (problem) {
-      drawer.createDiv({ cls: 'ark-empty-state', text: problem });
+      const empty = drawer.createDiv({ cls: 'ark-empty-state' });
+      empty.createDiv({ cls: 'ark-empty-title', text: '还连不上服务器' });
+      empty.createDiv({ cls: 'ark-empty-hint', text: problem });
+      if (this.openSettings) {
+        const action = empty.createEl('button', {
+          cls: 'ark-empty-action',
+          text: '打开设置',
+          attr: { type: 'button' },
+        });
+        action.onclick = () => this.openSettings?.();
+      }
       return;
     }
     drawer.createDiv({ cls: 'ark-sessions-note', text: '载入中…' });
@@ -756,7 +818,19 @@ export class ChatView extends ItemView {
     }
     drawer.empty();
     if (rows.length === 0) {
-      drawer.createDiv({ cls: 'ark-empty-state', text: '还没有会话。发一条消息就会存成会话。' });
+      const empty = drawer.createDiv({ cls: 'ark-empty-state' });
+      empty.createDiv({ cls: 'ark-empty-title', text: '还没有会话' });
+      empty.createDiv({ cls: 'ark-empty-hint', text: '发一条消息就会存成会话，下次可以接着聊。' });
+      const action = empty.createEl('button', {
+        cls: 'ark-empty-action',
+        text: '新建对话',
+        attr: { type: 'button' },
+      });
+      action.onclick = () => {
+        this.sessionsOpen = false;
+        this.drawerEl?.classList.remove('ark-sessions-open');
+        void this.newConversation();
+      };
       return;
     }
     rows.forEach((row) => drawer.appendChild(this.buildSessionRow(row)));
