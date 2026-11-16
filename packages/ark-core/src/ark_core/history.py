@@ -33,6 +33,7 @@ class OperationState:
     """Tracked state for an in-progress operation."""
     operation_id: str
     vault: Path
+    host: str = "ark-agent"  # Commit source: ark-agent turns, or plugin:<name> for plugin requests
     writes: list[OperationWrite] = field(default_factory=list)
     user_snapshots_saved: set[str] = field(default_factory=set)  # Paths already checked for pre-operation edits
 
@@ -44,13 +45,13 @@ _operations: dict[tuple[Path, str], OperationState] = {}
 
 
 @contextmanager
-def operation_scope(vault: Path, op_id: str | None):
+def operation_scope(vault: Path, op_id: str | None, host: str = "ark-agent"):
     """Bind ownership at trusted request dispatch; worker threads inherit this context."""
     if op_id:
         key = (vault.resolve(), op_id)
         with WRITE_LOCK:
             if key not in _operations:
-                _operations[key] = OperationState(operation_id=op_id, vault=key[0])
+                _operations[key] = OperationState(operation_id=op_id, vault=key[0], host=host)
     token = _current_operation_id.set(op_id)
     try:
         yield
@@ -67,6 +68,7 @@ def _persist_operation_state(vault: Path, state: OperationState) -> None:
     # Convert dataclass to dict, but writes need special handling
     record = {
         "operation_id": state.operation_id,
+        "host": state.host,
         "writes": [asdict(w) for w in state.writes],
         "user_snapshots_saved": list(state.user_snapshots_saved),
     }
@@ -112,7 +114,7 @@ def recover_incomplete_operations(vault: Path) -> None:
 
             # Commit valid writes as recovered snapshot
             if valid_writes:
-                message_lines = ["ark(ark-agent): Incomplete turn from last session", ""]
+                message_lines = [f"ark({record.get('host', 'ark-agent')}): Incomplete turn from last session", ""]
                 for write in valid_writes:
                     message_lines.append(f"{write['tool']} {write['label']}")
                 message = "\n".join(message_lines)
@@ -220,7 +222,7 @@ def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, 
 
         # Build commit message
         first_line = summary.split('\n')[0].strip()
-        message_lines = [f"ark(ark-agent): {first_line}", ""]
+        message_lines = [f"ark({state.host}): {first_line}", ""]
         for write in valid_writes:
             message_lines.append(f"{write.tool} {write.label}")
         message = "\n".join(message_lines)

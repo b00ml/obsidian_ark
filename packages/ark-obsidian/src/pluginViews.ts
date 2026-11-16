@@ -16,7 +16,7 @@ export interface PluginStatus {
 
 interface ViewContext {
   registerView(view: PluginView): () => void;
-  request(path: string): Promise<unknown>;
+  request(path: string, init?: RequestInit): Promise<unknown>;
   openNote(path: string): void;
 }
 
@@ -54,11 +54,14 @@ export class PluginViews {
 
   private changed(): void { this.listeners.forEach(listener => listener()); }
 
-  private async request(path: string): Promise<Response> {
+  private async request(path: string, init?: RequestInit): Promise<Response> {
     const settings = this.settings();
     const result = await this.fetcher(settings.serverUrl.replace(/\/+$/, '') + path,
-      { headers: { Authorization: `Bearer ${settings.token}` } });
-    if (!result.ok) throw Error(`Ark plugins: HTTP ${result.status}`);
+      { ...init, headers: { Authorization: `Bearer ${settings.token}`, ...init?.headers } });
+    if (!result.ok) {
+      const detail = await result.json().then(body => (body as { error?: string })?.error).catch(() => null);
+      throw Error(detail ? `${detail} (HTTP ${result.status})` : `Ark plugins: HTTP ${result.status}`);
+    }
     return result;
   }
 
@@ -111,9 +114,9 @@ export class PluginViews {
               retained.push(remove);
               return remove;
             },
-            request: async path => {
+            request: async (path, init) => {
               if (!path.startsWith('/') || path.split('/').includes('..')) throw Error('Invalid plugin path');
-              return (await this.request(`/v1/plugins/${plugin.name}${path}`)).json();
+              return (await this.request(`/v1/plugins/${plugin.name}${path}`, init)).json();
             },
             openNote: this.openNote,
           });

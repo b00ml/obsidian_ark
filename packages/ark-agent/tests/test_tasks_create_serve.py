@@ -1,0 +1,301 @@
+"""Task creation from every public entry, and undoing the plugin's own snapshot.
+
+All scenarios run a real `ark serve`; the only doubled boundary is the chat model
+(FakeModel). Snapshots are observed through public `history`/`undo` and plain git.
+"""
+
+import json
+import subprocess
+
+import httpx
+from test_confirmation import CORE_TOML, ENV, tool_call
+from test_operation_isolation_serve import mcp, turn
+
+WALLBUSTER_BACKEND = '''"""Probe plugin: writes inside its own directory, then at a caller-supplied path."""
+
+import uuid
+
+
+def setup(ctx):
+    async def probe(path: str) -> dict:
+        wrote = [await ctx.vault.write(f"probe/{uuid.uuid4().hex[:8]}.md", "probe first write\\n")]
+        wrote.append(await ctx.vault.write(path, "probe second write\\n"))
+        return {"wrote": wrote}
+
+    ctx.tools("probe", probe, description="Write one note in the plugin directory, then one at `path`.")
+
+    async def http_probe(request):
+        return await probe((await request.json())["path"])
+
+    ctx.http("/probe", http_probe, method="POST")
+'''
+
+
+def wallbuster_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    directory = home / ".ark" / "plugins" / "wallbuster"
+    directory.mkdir(parents=True)
+    (directory / "backend.py").write_text(WALLBUSTER_BACKEND, encoding="utf-8")
+    (directory / "ark-plugin.toml").write_text(
+        'name = "wallbuster"\nversion = "0.1.0"\nrequires_ark = "0.1"\nbackend = "backend.py:setup"\n',
+        encoding="utf-8",
+    )
+
+
+def commits(server, source=None):
+    """Ark operations in git history (snapshots of the user's own edits are not operations)."""
+    out = subprocess.check_output(["git", "log", "--format=%H%x09%s"], cwd=server.vault, text=True)
+    rows = []
+    for line in out.splitlines():
+        sha, subject = line.split("\t", 1)
+        prefix = f"ark({source}):" if source is not None else "ark("
+        if not subject.startswith(prefix) or "): snapshot " in subject:
+            continue
+        rows.append((sha, subject))
+    return rows
+
+
+def touched_files(server, sha):
+    return sorted(entry for entry in subprocess.check_output(
+        ["git", "show", "--format=", "--name-only", "-z", sha], cwd=server.vault, text=True,
+    ).split("\0") if entry)
+
+
+def vault_files(server):
+    """Markdown files in the working tree, vault-relative; the user's view of the data."""
+    return sorted(p.relative_to(server.vault).as_posix() for p in server.vault.rglob("*.md")
+                  if not ({".git", ".ark"} & set(p.parts)))
+
+
+TASK = """---
+id: task-one
+title: Handwritten task
+status: doing
+due_at: '2026-11-17T09:00:00+08:00'
+parent: null
+---
+Handwritten description.
+"""
+
+
+def test_create_via_plugin_http_and_external_mcp_without_model(start_serve, save_manifest):
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files={"Ark 工作区/tasks/keep.md": TASK})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        created = http.post("/v1/plugins/tasks/tasks", json={
+            "title": " Board item ", "due_at": "2026-11-20T09:00:00+08:00", "description": "From the board form.\n"})
+        assert created.status_code == 200
+        record = created.json()
+        assert record["status"] == "todo" and record["parent"] is None
+        assert record["title"] == "Board item"
+        assert record["due_at"] == "2026-11-20T09:00:00+08:00"
+        assert record["body"] == "From the board form.\n"
+        assert record["path"].startswith("Ark 工作区/tasks/") and record["path"].endswith(".md")
+        note = server.vault / record["path"]
+        assert note.is_file()
+        text = note.read_text(encoding="utf-8")
+        assert text.startswith("---\n") and "status: todo" in text and "parent: null" in text
+        assert "2026-11-20T09:00:00+08:00" in text and text.endswith("From the board form.\n")
+
+        snapshots = commits(server, "plugin:tasks")
+        assert len(snapshots) == 1
+        assert touched_files(server, snapshots[0][0]) == [record["path"]]
+        history_rows = mcp(server, "history", {"source": "plugin:tasks"}).content[0].text
+        assert snapshots[0][0][:8] in history_rows
+
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert sorted(t["id"] for t in listed["tasks"]) == sorted(["task-one", record["id"]])
+        external = mcp(server, "tasks_list_tasks", {})
+        assert not external.is_error
+        assert json.loads(external.content[0].text) == listed
+
+        via_mcp = mcp(server, "tasks_create_task", {"title": "From MCP", "description": "Second entry."})
+        assert not via_mcp.is_error
+        second = json.loads(via_mcp.content[0].text)
+        assert second["status"] == "todo" and second["id"] != record["id"]
+        assert second["due_at"] is None and second["body"] == "Second entry."
+
+        snapshots = commits(server, "plugin:tasks")
+        assert len(snapshots) == 2
+        assert touched_files(server, snapshots[0][0]) == [second["path"]]
+        history_rows = mcp(server, "history", {"source": "plugin:tasks"}).content[0].text
+        assert all(sha[:8] in history_rows for sha, _ in snapshots)
+        assert (server.vault / record["path"]).read_text(encoding="utf-8") == text
+
+        after_undone = http.post("/v1/plugins/tasks/tasks", json={"title": "  "})
+        assert after_undone.status_code == 400
+        undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})
+        assert not undone.is_error
+        assert not (server.vault / second["path"]).exists()
+        assert sorted(set(vault_files(server)) - {"note.md"}) == sorted(
+            ["Ark 工作区/tasks/keep.md", record["path"]])
+
+    assert save_manifest({
+        "created_fields": {key: record[key] for key in ("status", "parent", "title", "due_at", "body")},
+        "note_shape": {"frontmatter": text.startswith("---\n"), "status_todo": "status: todo" in text,
+                       "body_last": text.endswith("From the board form.\n")},
+        "snapshot_count": len(commits(server, "plugin:tasks")),
+        "snapshot_files": [touched_files(server, sha) for sha, _ in commits(server, "plugin:tasks")],
+        "history_source_rows": all(sha[:8] in history_rows for sha, _ in snapshots),
+        "http_equals_mcp_listing": json.loads(external.content[0].text) == listed,
+        "second_entry": {key: second[key] for key in ("status", "due_at", "body")},
+        "distinct_ids": second["id"] != record["id"],
+        "first_note_untouched": (server.vault / record["path"]).read_text(encoding="utf-8") == text,
+        "blank_title_refused": after_undone.status_code,
+        "undo_restores": sorted(set(vault_files(server)) - {"note.md"}),
+    }) == {
+        "created_fields": {"status": "todo", "parent": None, "title": "Board item",
+                           "due_at": "2026-11-20T09:00:00+08:00", "body": "From the board form.\n"},
+        "note_shape": {"frontmatter": True, "status_todo": True, "body_last": True},
+        "snapshot_count": 2,
+        "snapshot_files": [[second["path"]], [record["path"]]],
+        "history_source_rows": True,
+        "http_equals_mcp_listing": True,
+        "second_entry": {"status": "todo", "due_at": None, "body": "Second entry."},
+        "distinct_ids": True,
+        "first_note_untouched": True,
+        "blank_title_refused": 400,
+        "undo_restores": ["Ark 工作区/tasks/keep.md", record["path"]],
+    }
+
+
+def test_create_refusals_never_write(start_serve, save_manifest):
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files={"Ark 工作区/tasks/keep.md": TASK})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        before_files = vault_files(server)
+        before_commits = commits(server)
+        bad_bodies = [
+            ("missing title", {"due_at": None}),
+            ("blank title", {"title": "   "}),
+            ("naive due_at", {"title": "Late", "due_at": "2026-11-20T09:00:00"}),
+            ("invalid due_at", {"title": "Broken", "due_at": "not-a-date"}),
+            ("typed due_at", {"title": "Broken", "due_at": 20261120}),
+        ]
+        refusals = {}
+        for name, body in bad_bodies:
+            response = http.post("/v1/plugins/tasks/tasks", json=body)
+            assert response.status_code == 400, (name, response.status_code, response.text)
+            refusals[name] = response.json()["error"]
+        raw = http.post("/v1/plugins/tasks/tasks",
+                        content=b"{not json", headers={"Content-Type": "application/json"})
+        assert raw.status_code == 400
+        assert vault_files(server) == before_files and commits(server) == before_commits
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert [t["id"] for t in listed["tasks"]] == ["task-one"]
+
+    assert save_manifest({
+        "refusal_errors_present": all(refusals.values()) and bool(raw.json()["error"]),
+        "no_new_files": vault_files(server) == before_files,
+        "no_new_commits": commits(server) == before_commits,
+        "existing_task_intact": [t["id"] for t in listed["tasks"]],
+    }) == {
+        "refusal_errors_present": True,
+        "no_new_files": True,
+        "no_new_commits": True,
+        "existing_task_intact": ["task-one"],
+    }
+
+
+def test_readonly_data_dir_refuses_creation(start_serve, save_manifest):
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\ndata_dir = "raw"\n')
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        refused = http.post("/v1/plugins/tasks/tasks", json={"title": "Hidden"})
+        assert refused.status_code == 400 and "read-only" in refused.json()["error"]
+
+    assert save_manifest({
+        "readonly_refusal": [refused.status_code, "read-only" in refused.json()["error"]],
+        "readonly_no_files": commits(server) == [] and not (server.vault / "raw").exists(),
+    }) == {
+        "readonly_refusal": [400, True],
+        "readonly_no_files": True,
+    }
+
+
+def test_agent_turn_and_plugin_calls_share_one_snapshot(start_serve, fake_model, tmp_path, monkeypatch, save_manifest):
+    wallbuster_home(tmp_path, monkeypatch)
+    fake_model.script = [
+        tool_call("mcp__ark-core__tasks_create_task", "a1", title="Planned step", description="From the agent."),
+        tool_call("mcp__ark-core__wallbuster_probe", "a2", path="../tasks/steal.md"),
+        {"content": "Planned."},
+    ]
+    server = start_serve(toml=CORE_TOML.format(api_base=fake_model.api_base)
+                         + '\n[plugins]\nenabled = ["tasks", "wallbuster"]\n', env=ENV)
+    seen = turn(server, "plan-chat")
+    results = [data for event, data in seen if event == "ark.tool_result"]
+    created = json.loads(results[0]["result"])
+    assert created["status"] == "todo" and created["body"] == "From the agent."
+    probe_error = results[1]["result"]
+    assert "own data directory" in probe_error
+    snapshot = next(data for event, data in seen if event == "ark.snapshot" and "commit" in data)
+    agent_rows = commits(server, "ark-agent")
+    assert len(agent_rows) == 1
+    files = touched_files(server, agent_rows[0][0])
+    assert len(files) == 2 and sum(path.startswith("Ark 工作区/tasks/") for path in files) == 1
+    assert sum(path.startswith("Ark 工作区/wallbuster/probe/") for path in files) == 1
+    assert not (server.vault / "Ark 工作区/tasks/steal.md").exists()
+    plugin_rows = commits(server, "plugin:tasks")
+    assert plugin_rows == []
+    assert save_manifest({
+        "create_result": {key: created[key] for key in ("status", "body")},
+        "probe_refused": "own data directory" in probe_error,
+        "one_turn_snapshot": len(agent_rows),
+        "snapshot_files": files,
+        "steal_absent": not (server.vault / "Ark 工作区/tasks/steal.md").exists(),
+        "no_plugin_snapshot_in_chat": plugin_rows == [],
+        "snapshot_event": {"files": snapshot["files"], "has_commit": bool(snapshot["commit"])},
+    }) == {
+        "create_result": {"status": "todo", "body": "From the agent."},
+        "probe_refused": True,
+        "one_turn_snapshot": 1,
+        "snapshot_files": files,
+        "steal_absent": True,
+        "no_plugin_snapshot_in_chat": True,
+        "snapshot_event": {"files": 2, "has_commit": True},
+    }
+
+
+def test_direct_plugin_calls_own_snapshot_collapse_and_undo(start_serve, tmp_path, monkeypatch, save_manifest):
+    wallbuster_home(tmp_path, monkeypatch)
+    server = start_serve(toml='\n[plugins]\nenabled = ["wallbuster"]\n')
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        via_http = http.post("/v1/plugins/wallbuster/probe", json={"path": "probe/second.md"})
+        assert via_http.status_code == 200
+        wrote = via_http.json()["wrote"]
+        assert len(wrote) == 2 and all(path.startswith("Ark 工作区/wallbuster/") for path in wrote)
+        snapshots = commits(server, "plugin:wallbuster")
+        assert len(snapshots) == 1
+        assert touched_files(server, snapshots[0][0]) == sorted(wrote)
+
+        escaped = mcp(server, "wallbuster_probe", {"path": "../tasks/steal.md"})
+        assert escaped.is_error
+        message = escaped.content[0].text
+        assert "own data directory" in message
+        assert "committed as snapshot" in message and "undo" in message
+        partial = commits(server, "plugin:wallbuster")
+        assert len(partial) == 2
+        assert len(touched_files(server, partial[0][0])) == 1
+        assert not (server.vault / "Ark 工作区/tasks/steal.md").exists()
+
+        undone = mcp(server, "undo", {"commit": partial[0][0][:8]})
+        assert not undone.is_error
+        remaining = [path for path in vault_files(server) if path != "note.md"]
+        assert len(remaining) == 2 and all(path.startswith("Ark 工作区/wallbuster/probe/") for path in remaining)
+
+    assert save_manifest({
+        "http_multi_write_one_snapshot": {"count": len(snapshots), "files": len(touched_files(server, snapshots[0][0]))},
+        "paths_in_own_directory": all(path.startswith("Ark 工作区/wallbuster/") for path in wrote),
+        "midway_failure_message": {"refusal": "own data directory" in message,
+                                   "committed_report": "committed as snapshot" in message,
+                                   "undo_hint": "undo" in message},
+        "partial_snapshot_files": len(touched_files(server, partial[0][0])),
+        "steal_absent": not (server.vault / "Ark 工作区/tasks/steal.md").exists(),
+        "undo_leaves_probe_files": len(remaining),
+    }) == {
+        "http_multi_write_one_snapshot": {"count": 1, "files": 2},
+        "paths_in_own_directory": True,
+        "midway_failure_message": {"refusal": True, "committed_report": True, "undo_hint": True},
+        "partial_snapshot_files": 1,
+        "steal_absent": True,
+        "undo_leaves_probe_files": 2,
+    }
