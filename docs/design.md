@@ -609,6 +609,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 - **case loop（评测）**：一条真实轨迹可以 `evals/loop.py promote` 成 `evals/cases/<id>.json`，字段是 `turns` + `fixture` + `expected_behavior`（给人看）+ `rubric`（给机器判）。rubric 是二元检查：`no_error`、`called`、`not_called`、`no_write`、`file_exists`、`file_contains`、`commit_touches`；失败按归因表映射到规划与路由、工具执行、指令遵循、风险层。
 - **门禁**：统一入口是 `evals/gate.py`，跑手写用例 + 升格用例，退出码 0/1/2。pre-push 钩子（`scripts/hooks/pre-push`）跑升格用例，CI 的 `evals` job 跑全套。缺模型配置时默认跳过并在报告里标 `skipped`（CI 发 warning），`--strict` 下算失败。
 - **不做**：不自动判定「答得好不好」。一条轨迹要不要变成标准由人决定，机器只守已经人定的那几条 rubric；`expected_behavior` 只描述过程，不替代人评。
+- **已知边界**：trace 只在 ark-agent 的回环里写，所以 Claude Code、dsh 这类直接调 MCP 工具的宿主不产生轨迹，它们的证据只有 `ark/feedback.jsonl`（`via` 字段）和 commit 主体（`ark(<host>): …`）。要不要把记录点下沉到 ark-core 的工具调用层，见 §14 待定第 4 条。
 
 ## 13. 不做清单
 
@@ -735,4 +736,9 @@ M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次�
 1. **中文检索要不要分词？** 设计先让 1–2 个字的短查询走 `LIKE` 扫描。要不要加 jieba，看真实问题题集的结果。
 2. **记忆一条一个文件，数量多了会不会太乱？** 先在 Obsidian 里排除 `ark/` 目录（只含内部状态）。按 `kind` 合并成几个文件的代价是 git diff 变粗，条目过千再看。
 3. **常驻层 2k token 够不够？** 等 M1 跑起来后，用真实数据调整。
+4. **trace 的记录点要不要下沉到 ark-core 的工具调用层？** 现在 `TraceRecorder` 挂在 `ark-agent` 的 `run_turn` 上，因此只有 Obsidian 面板里的对话留轨迹；Claude Code、dsh、Codex 直连 MCP 工具的调用不产生 trace，也进不了 case loop——M2a 步骤 8 的实际情形就是"有 commit、有 feedback 行，但没有轨迹可回放"。两条路：
+   - 下沉：在 ark-core 的工具分发处记一条与 agent 无关的调用记录（`.ark/tool-calls.jsonl`，或按宿主会话分文件，再让 `promote` 认它）。代价是 ark-core 目前不知道"轮次/会话"是谁，要么引入这个概念，要么让调用方把边界传进来；而且这样只能覆盖"调了什么、返回什么"，**模型正文与推理仍不可见**（那些只在 agent 回环里）。
+   - 不下沉：外部宿主继续只留 `ark/feedback.jsonl` + commit 主体作为证据，接受"能证明做了什么，不能证明为什么"。
+   
+   **拍板的时机**：外部宿主真正常用起来（现在只有验收在用），或者出现一次"外部宿主答错、但现有证据无法归因"的实例。在那之前维持现状。
 
