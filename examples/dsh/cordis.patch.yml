@@ -7,6 +7,7 @@
 #
 # B 站、文章采集等扩展由 Core 自己拉起，工具经 ark-core 这一个入口发布，这里不用再配。
 # token 不写在这里。!!js 表达式在 dsh 进程里求值，读取启动 dsh 的环境里的 ARK_TOKEN。
+# reconnect：服务比 dsh 晚启动时自动重连，否则客户端会一直停在 "server is disconnected"。
 - insert:
     - id: mcp-ark-core
       name: '@deepseek-ai/dsh-mcp-client'
@@ -14,5 +15,6 @@
         serverName: ark-core
         transport: streamable-http
         url: http://127.0.0.1:8650/mcp
+        reconnect: true
         headers:
           Authorization: !!js '`Bearer ${process.env.ARK_TOKEN}`'
