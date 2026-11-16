@@ -393,6 +393,7 @@ CLI 对齐 trace 的做法：`ark sessions list | show <id> | rm <id> | prune --
 - **恢复的消息带轨迹计数、不带工具正文**：`restoreChatState` 把 `turns[].tools` 还原成「跑过几步、哪步失败」的轨迹（`result.result` 为空串），不还原参数与输出——那是 trace 的职责，也避免把过期的检索结果重新喂给模型。
 - **会话名本地即时可见**：收到 `ark.session` 时若本地还没有标题，就用第一条 user 消息前 24 字顶上，不等下一轮服务端回填。
 - **删除要两次点击**：第一次点垃圾桶把行内 meta 换成「再点一次删除；轨迹会保留」，避免误删。
+- **一轮的对话来自会话自己的历史，不来自这次请求**：`run_turn` 原来用请求里的 `messages` 拼 prompt，于是「重启后继续聊」只恢复了文件，模型其实什么都没看见——实测两轮的首步 prompt 只差 5 个 token。改成 `self._prepare_messages(self.messages)` 后才真的接上：重启后问「我上一个问题问的是什么」，答回原句。插件仍每轮重发历史，不会重复（后续轮只追加最后一条 user）。trace 的 `prompt.messages` 同步改成记录真正发出去的那份（含 system prompt）。
 - 端到端验证脚本 `.scratch/session_probe.py`：带固定 `ark.session_id` 真跑一轮 → `GET /v1/sessions` 出现该行（`turns: 1`、`tokens: 29803`）→ `GET /v1/sessions/{id}` 拿到 user/assistant/tools/usage → `PATCH` 改名成功；`.ark/sessions/<id>.json` 是 UTF-8、非 ASCII 转义、缩进 2。
 
 ---

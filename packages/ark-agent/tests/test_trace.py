@@ -163,7 +163,9 @@ daily_tokens = 100000
     doc = _doc(traces[0])
 
     assert doc["mode"] == "full"
-    assert doc["prompt"]["messages"][0]["content"] == "What is in note.md?"
+    # The trace stores the conversation as the model received it, system prompt included.
+    contents = [message["content"] for message in doc["prompt"]["messages"]]
+    assert "What is in note.md?" in contents
     assert len(doc["steps"]) == 2
     assert doc["steps"][0]["tool_calls"][0]["tool"] == "mcp__ark-core__read"
     assert "Hello world" in doc["steps"][0]["tool_calls"][0]["result"]

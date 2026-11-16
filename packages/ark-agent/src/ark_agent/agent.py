@@ -281,13 +281,19 @@ Respond with JSON only:
             turn_id=turn_id,
             op_id=str(uuid.uuid4()),
             summary=summary,
-            conversation=self._prepare_messages(messages),
+            # Built from the session's own history, not from the request: a hydrated
+            # session (restart, idle timeout) has turns the client never sent again.
+            conversation=self._prepare_messages(self.messages),
             totals={"input": 0, "output": 0, "error": None},
         )
         trace = TraceRecorder(self.vault, turn_id, self.session_id, mode=self.trace_mode)
         if trace.enabled:
             state.trace = trace
-            trace.begin(messages=messages, model_name=self.config.chat_model or "", max_steps=self.max_steps)
+            trace.begin(
+                messages=state.conversation,
+                model_name=self.config.chat_model or "",
+                max_steps=self.max_steps,
+            )
         async for event in self._drive(state):
             yield event
 

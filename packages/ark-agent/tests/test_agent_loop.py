@@ -358,6 +358,58 @@ daily_tokens = 100000
 
 
 @pytest.mark.anyio
+async def test_a_resumed_session_sends_its_history_to_the_model(tmp_path: Path, fake_model):
+    """Hydrating is only worth anything if the model actually sees the old turns.
+
+    The plugin resends its own history each turn, so a broken build could still look
+    fine there; a session resumed after a restart has nobody to resend for it.
+    """
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+    (vault / "note.md").write_text("# Test\nHello world", encoding="utf-8")
+
+    fake_model.script = [{"content": "记得，你问过负责人是谁。"}]
+    config = load_config(vault / "ark.toml")
+
+    agent = Agent(config=config, session_id="sess-3", vault=vault)
+    agent.resume_from(
+        {
+            "turns": [
+                {
+                    "turn_id": "t-1",
+                    "user": "方舟计划的负责人是谁？",
+                    "assistant": "是小林。",
+                    "tools": [],
+                    "usage": {"input": 100, "output": 20},
+                }
+            ],
+            "totals": {"turns": 1, "input": 100, "output": 20},
+        }
+    )
+
+    async for _ in agent.run_turn([{"role": "user", "content": "我上一个问题问的是什么？"}]):
+        pass
+
+    sent = [message.get("content") for message in fake_model.requests[0]["messages"]]
+    assert "方舟计划的负责人是谁？" in sent
+    assert "是小林。" in sent
+    assert "我上一个问题问的是什么？" in sent
+
+
+@pytest.mark.anyio
 async def test_a_session_that_lived_before_keeps_its_budget_spend(tmp_path: Path, fake_model):
     """A resumed session must not start its spend at zero, or it would get the whole budget again."""
     from ark_agent.usage import UsageTracker
