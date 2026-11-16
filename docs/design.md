@@ -582,7 +582,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 |---|---|---|
 | M0 | ark-core 的 vault 和 history，单个常驻 MCP HTTP 服务（含实例锁和 token），`ask` Skill；资料限 Markdown 正文及基础元数据 | 先在 Claude Code 接上真实 vault，普通问答只读且带出处、资料不足时说明；用户要求后能写笔记并撤销写入；完成真实问题验收，随后在 Codex、dsh 验证同一服务与 Skill |
 | M1 | context 和 memory，`ark-protocol` Skill；采集扩展 ark-bili、ark-article，`summarize` Skill，AstrBot 接入 | 在 QQ 里发一个 B 站链接或文章链接，生成笔记，然后在 Claude Code 里能检索到并接着讨论；A 设备保存话题断点后 B 设备能恢复；抽取失败不影响已保存断点；抽取全部为 `inferred`；模型修订不覆盖已确认记忆；过期并发更新待合并；普通检索不混入状态和日志 |
-| M2a | ark-agent 进入 `ark serve` 进程（loop、`/v1`、外部写动作确认流程），ark-obsidian 基础面板（聊天、命令、记忆面板、历史面板），`organize` `review-memory`，`summarize` 加总结当前笔记 | 在 Obsidian 里完成"总结当前笔记 → 不满意就撤销"，一轮对话的多次写入只产生一个快照；在记忆面板里确认或驳回推断；调用一个不在免确认名单里的工具时出现确认卡片，拒绝后不执行（已实现，待人工验收，清单见 `docs/acceptance-obsidian-m2a.md`） |
+| M2a | ark-agent 进入 `ark serve` 进程（loop、`/v1`、外部写动作确认流程），ark-obsidian 基础面板（聊天、命令、记忆面板、历史面板），`organize` `review-memory`，`summarize` 加总结当前笔记 | 在 Obsidian 里完成"总结当前笔记 → 不满意就撤销"，一轮对话的多次写入只产生一个快照；在记忆面板里确认或驳回推断；调用一个不在免确认名单里的工具时出现确认卡片，拒绝后不执行（2026-11-16 人工验收 8 步全部通过，清单和逐条记录见 `docs/acceptance-obsidian-m2a.md`、票 14 的 Comments） |
 | M2b | 调度器（含补跑）、插件宿主和 `ctx` 接口草案、插件发现和启用、ark-obsidian 插件视图加载；用第一个插件任务管理检验接口 | 在任务视图里加一个任务，到点收到提醒，关掉 `ark serve` 错过的提醒在启动后补发一次；在 Claude Code 里问"今天有什么任务"能查到；停用任务插件后 Ark 其余功能不受影响 |
 | M3 | 邮件 MCP；产出工坊插件（每日摘要作为第一个模板）；采集插件（信息源管理和定时轮询） | 在 Obsidian 里让 agent 把一篇笔记的摘要发到自己邮箱，确认后才发出；在工坊里启用每日摘要后按时收到邮件；添加一个 B 站 UP 主作为信息源，新视频自动进收件箱 |
 

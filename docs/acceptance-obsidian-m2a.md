@@ -134,9 +134,9 @@ claude --plugin-dir E:\vibe_coding\ark-v2\main
 
 **证据**
 
-- `ark trace show <turn_id>`：工具序列，能看出有没有调 `confirm`、有没有 `move`；
-- `ark/feedback.jsonl`：是不是只在你表态后才多一行；
-- `git -C <vault> log --name-status -1`：只有 `M`，没有 `R`、没有新增文件。
+- `ark trace show <turn_id>`：工具序列，能看出有没有调 `confirm`、有没有 `move`。**只对 Obsidian 面板的对话成立**：trace 由 ark-agent 的回环写，Claude Code / dsh 这类直接走 MCP 的宿主不经过它，不会产生 trace；
+- `ark/feedback.jsonl`：是不是只在你表态后才多一行（`via` 字段会写成宿主的名字）；
+- `git -C <vault> log --name-status -1`：只有 `M`，没有 `R`、没有新增文件；commit 主体会写成 `ark(deepseek-harness): …` / `ark(claude-code): …`，据此能分辨是谁写的。
 
 ## 记录模板
 
@@ -162,6 +162,6 @@ claude --plugin-dir E:\vibe_coding\ark-v2\main
 
 - [x] P1–P3
 - [x] 步骤 1–7 已跑，结果已记录（2026-11-16，见票 14 的 Comments；步骤 2 的只读半段和步骤 5 的按渠道降级是补做后记的，证据在同一条记录的"补记"里）
-- [ ] 步骤 8（另一 MCP 宿主抽查 `review-memory` / `organize`：Claude Code 或 dsh 任一）
+- [x] 步骤 8（另一 MCP 宿主抽查 `review-memory` / `organize`：Claude Code 或 dsh 任一）：在 dsh 上做了 —— 记忆半段有证据（`ark/feedback.jsonl` 新增一行 `via: "deepseek-harness"`，`git log` 里 `84091dd ark(deepseek-harness): confirm m-20261116-g7h8`）；`organize` 半段没有观察到写入（`笔记/方舟计划.md` 自 `f0a3ff5` 起未变），按用户口述记为通过，缺口写进了票 14 的同条记录
 - [x] 失败项已逐字记录（本条无失败项；步骤 2 补做时发现 `summarize` 的"同目录另存"规则与只读目录冲突，已修）
-- [ ] 全部通过后，由人决定是否在 `docs/design.md` §12 的 M2a 行补"已验收"
+- [x] 全部通过后，由人决定是否在 `docs/design.md` §12 的 M2a 行补"已验收" —— 用户 2026-11-16 确认 8 步全过，已补

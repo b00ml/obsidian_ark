@@ -27,7 +27,7 @@
                     └─► 失败 → 改 Skill 描述／提示词／工具 → 重跑 → 通过 → 留在用例集里
 ```
 
-- **trace loop 解决「看不见」**：每一次真实对话都留一条完整轨迹，包括用户原话、每轮模型的正文与推理、每次工具调用的参数与**返回正文**、确认决定、以及这轮最终落到 git 的状态。
+- **trace loop 解决「看不见」**：ark-agent 的每一次真实对话都留一条完整轨迹，包括用户原话、每轮模型的正文与推理、每次工具调用的参数与**返回正文**、确认决定、以及这轮最终落到 git 的状态。（外部 MCP 宿主直连的调用不在其中，见 §七。）
 - **case loop 解决「没守住」**：轨迹可以一键升格成用例，用例跑在一次性 vault 上，按二元 rubric 打分，失败自动归因到上面那张表。
 
 两个 loop 的接缝就是 `turn_id`：日志、轨迹文件名、SSE 事件、git commit 都能对上同一个值。
@@ -272,5 +272,6 @@ python scripts/install-git-hooks.py
 - `config` 只搬 `readonly` 和 `auto_approve` 两项；`[model]`、budget 等由 `evals/run.py` 统一给，不复用源 vault 的值。
 - 判分用的 `git` 输出必须带 `-c core.quotepath=false`，否则中文路径会变成 `"\345\217..."`，`commit_touches`／`commit_avoids` 永远匹配不上（真实踩过：整条用例假失败）。
 - 轨迹不记录 `ark-core` 内部（索引、检索打分、抽取过程）；排查检索质量还需要单独加日志。
+- **轨迹只覆盖 ark-agent 的回环**：Obsidian 面板那一轮会留下 trace，而 Claude Code、dsh、Codex 这类直接调 MCP 工具的宿主不经过 `run_turn`，**不产生 trace**。它们的证据只有 `ark/feedback.jsonl`（`via` 字段）和 git commit 主体（`ark(<host>): …`）。要覆盖这条链路得把记录点下沉到 `ark-core` 的工具调用层，现在没做。
 - 用例之间串行跑，每个用例起一个真 server，一条用例大约 10–40 秒。
 - trace 文件没有自动清理，`prune` 需要手动跑（或加进 cron）。
