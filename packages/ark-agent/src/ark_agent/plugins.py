@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import yaml
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from starlette.responses import FileResponse, JSONResponse
@@ -21,6 +22,8 @@ from ark_core.paths import PathGuardError, resolve_in_vault
 
 ARK_PLUGIN_VERSION = "0.1"
 TRUST_NOTICE = "Enabled plugins run with Ark's process permissions; only enable reviewed code."
+SETTINGS_NOTE = "settings.md"
+SETTING_TYPES = ("string", "number", "boolean")
 
 
 @dataclass
@@ -33,11 +36,13 @@ class Plugin:
     assets: tuple[str, ...] = ()
     state: str = "disabled"
     error: str | None = None
+    settings_declared: bool = False
     disposers: list[Callable] = field(default_factory=list)
 
     def status(self):
         return {"name": self.name, "version": self.version, "state": self.state, "error": self.error,
-                "trusted": True, "view": f"/v1/plugins/{self.name}/assets/{self.frontend}"
+                "trusted": True, "settings": self.settings_declared,
+                "view": f"/v1/plugins/{self.name}/assets/{self.frontend}"
                 if self.state == "enabled" and self.frontend else None}
 
 
@@ -46,6 +51,59 @@ def _declared_file(directory: Path, value: str) -> Path:
     if not target.is_relative_to(directory.resolve()) or not target.is_file():
         raise ValueError(f"missing or unsafe declared file: {value}")
     return target
+
+
+def _declaration(key, spec):
+    """Validate one declared setting: exactly a type, a matching default and a description."""
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", key):
+        raise ValueError(f"setting name must match [A-Za-z][A-Za-z0-9_-]*: {key!r}")
+    if not isinstance(spec, dict) or set(spec) != {"type", "default", "description"}:
+        raise ValueError(f"setting {key!r} declares exactly type, default and description")
+    if spec["type"] not in SETTING_TYPES:
+        raise ValueError(f"setting {key!r} type must be one of {', '.join(SETTING_TYPES)}")
+    if not isinstance(spec["description"], str) or not spec["description"].strip():
+        raise ValueError(f"setting {key!r} description must be nonempty text")
+    declaration = {"key": key, "type": spec["type"], "default": spec["default"],
+                   "description": spec["description"]}
+    try:
+        declaration["default"] = _typed(declaration, spec["default"])
+    except ValueError:
+        raise ValueError(f"setting {key!r} default does not match its type {spec['type']}") from None
+    return declaration
+
+
+def _typed(declaration, value):
+    """The value for a declared setting, refused unless it matches the declared type."""
+    if declaration["type"] == "boolean":
+        valid = isinstance(value, bool)
+    elif declaration["type"] == "number":
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+    else:
+        valid = isinstance(value, str)
+    if not valid:
+        raise ValueError(f"{declaration['key']} must be {declaration['type']}")
+    return value
+
+
+def _matches(declaration, value):
+    """Whether a note's stored value can be used for the declared setting as-is."""
+    try:
+        _typed(declaration, value)
+    except ValueError:
+        return False
+    return True
+
+
+def _frontmatter_props(text):
+    """Top-level frontmatter of a note as a dict; anything else reads as no properties."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+    if end is None:
+        return {}
+    props = yaml.safe_load("\n".join(lines[1:end]))
+    return props if isinstance(props, dict) else {}
 
 
 def discover(config) -> list[Plugin]:
@@ -125,20 +183,28 @@ class PluginVault:
             raise ValueError(result.content[0].text)
         return result.content[0].text
 
-    async def write(self, path, content):
-        """Create one Markdown note inside this plugin's directory, within the active operation."""
+    async def _commit(self, tool, path, arguments):
+        """Run one Core write tool on a path inside this plugin's directory, within the active operation."""
         op_id = history.get_operation_id()
         if not op_id:
             raise ValueError("plugin vault writes run inside a plugin operation, not bare")
         rel = self._own(path)
         async with connect_inprocess(self.server) as client:
             result = await client.call_tool(
-                "write", {"path": rel, "content": content, "mode": "create", "host": f"plugin:{self.name}"},
+                tool, {"host": f"plugin:{self.name}", **arguments, "path": rel},
                 meta={"ark/operation": op_id},
             )
         if result.is_error:
             raise ValueError(result.content[0].text)
         return rel
+
+    async def write(self, path, content):
+        """Create one Markdown note inside this plugin's directory, within the active operation."""
+        return await self._commit("write", path, {"content": content, "mode": "create"})
+
+    async def set_props(self, path, props):
+        """Set frontmatter keys of one note here; other keys and the body are kept."""
+        return await self._commit("set_props", path, {"props": props})
 
 
 class PluginContext:
@@ -209,6 +275,66 @@ class PluginContext:
         self.host.routes[key] = self._scoped(callback, f"{method.upper()} {path}")
         return self._retain(lambda: self.host.routes.pop(key, None))
 
+    def settings(self, declarations):
+        """Declare this plugin's settings once; the host serves GET/PUT /v1/plugins/<name>/settings.
+
+        Values live in the frontmatter of this plugin's own settings note, written through
+        Core inside the calling operation, so they are plain Markdown, attributed to
+        `plugin:<name>` and undoable like any other plugin write. Reading without the note
+        answers every declared key with its default; a note value of the wrong type reads
+        as the default too.
+        """
+        if self.plugin.settings_declared:
+            raise ValueError("settings can be declared once per plugin")
+        if not isinstance(declarations, dict) or not declarations:
+            raise ValueError("settings() takes a nonempty {name: declaration} object")
+        declared = {key: _declaration(key, spec) for key, spec in declarations.items()}
+        self.plugin.settings_declared = True
+        vault = self.vault
+        note_path = f"{vault.root}/{SETTINGS_NOTE}"
+        note_rel = vault._own(SETTINGS_NOTE)  # the settings note's vault-relative path
+
+        async def state():
+            note = None
+            props = {}
+            if resolve_in_vault(self.host.server.config.vault, note_path).is_file():
+                note = note_rel
+                props = _frontmatter_props(await vault.read(note_rel))
+            values = {d["key"]: props[d["key"]] if _matches(d, props.get(d["key"])) else d["default"]
+                      for d in declared.values()}
+            return {"settings": values, "declarations": list(declared.values()), "note": note}
+
+        async def read_settings(request):
+            return await state()
+
+        async def save_settings(request):
+            try:
+                data = await request.json()
+            except ValueError:
+                raise ValueError("request body must be JSON") from None
+            if not isinstance(data, dict):
+                raise ValueError("request body must be a JSON object")
+            updates = {}
+            for key, value in data.items():
+                if key not in declared:
+                    raise ValueError(f"unknown setting: {key}")
+                updates[key] = _typed(declared[key], value)
+            existing = None
+            if resolve_in_vault(self.host.server.config.vault, note_path).is_file():
+                existing = await vault.read(note_rel)
+            props = _frontmatter_props(existing) if existing is not None else {}
+            if all(props.get(key) == value for key, value in updates.items()):
+                return await state()  # nothing would change, so no write and no snapshot
+            if existing is None:
+                body = yaml.safe_dump(updates, sort_keys=False, allow_unicode=True)
+                await vault.write(SETTINGS_NOTE, f"---\n{body}---\n")
+            else:
+                await vault.set_props(SETTINGS_NOTE, updates)
+            return await state()
+
+        self.http("/settings", read_settings)
+        self.http("/settings", save_settings, method="PUT")
+
 
 class PluginHost:
     def __init__(self, server):
@@ -240,6 +366,7 @@ class PluginHost:
             except Exception as e:
                 plugin.state, plugin.error = "error", str(e)
                 await self._dispose(plugin)
+                plugin.settings_declared = False  # the failed setup's registration is undone
 
     async def _dispose(self, plugin):
         while plugin.disposers:
