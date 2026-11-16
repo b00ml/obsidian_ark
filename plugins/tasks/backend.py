@@ -297,6 +297,38 @@ async def split_task(vault, llm, task_id, requirements):
     return {"parent": parent, "tasks": records}
 
 
+def reminder_id(record):
+    """The stable reminder identity: the task ID plus its due time. Dedup and confirmation
+    key for one reminder of one task at one due time; a reschedule is a new reminder."""
+    return f"{record['id']}@{record['due_at']}"
+
+
+def due_tasks(records, now):
+    """Unfinished tasks whose due time has arrived - the absolute offset-aware comparison
+    `due <= now`, so the due moment itself reminds. No due time, no reminder; done, no
+    reminder. Sorted by absolute due time then ID, one reminder each."""
+    due = [record for record in records if record["status"] != "done"
+           and record["due_at"] is not None and parse_due_at(record["due_at"]) <= now]
+    return sorted(due, key=lambda record: (parse_due_at(record["due_at"]), record["id"]))
+
+
+def render_reminder(record):
+    """The reminder body: the task title and its due time with the explicit offset."""
+    return f"任务「{record['title']}」已到截止时间（{record['due_at']}）"
+
+
+def current_reminders(ctx):
+    """The producer callback for `ctx.notify`: the reminders owed to the user right now,
+    recomputed from the current task files at every delivery round and every fetch - the
+    file is the authority, so completion, deletion, hand edits and reschedules take effect
+    before anything is served."""
+    async def current():
+        records = (await list_tasks(ctx.vault))["tasks"]
+        return [{"id": reminder_id(record), "body": render_reminder(record), "path": record["path"]}
+                for record in due_tasks(records, ctx.clock())]
+    return current
+
+
 async def setup(ctx):
     async def query() -> dict:
         return await list_tasks(ctx.vault)
@@ -386,8 +418,15 @@ async def setup(ctx):
         "are never overwritten, the parent is never marked done, and no deadlines are inferred. "
         "Returns the parent record and each child's ID, note path and final fields."))
 
+    current = current_reminders(ctx)
+    try:
+        await ctx.notify(current)  # arm the channel; a task already due at startup reminds at once
+    except Exception as e:
+        LOG.warning("startup notification round failed: %s", e)
+
     async def scan():
         await sync_today(ctx)
+        await ctx.notify(current)
 
     ctx.schedule("scan", "* * * * *", scan)
 

@@ -69,8 +69,11 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         assert "## 已逾期" in startup and "上周就该读完" in startup and overdue_stamp in startup
         assert "下周才开工" not in startup and "已完成不占位" not in startup and "没有截止" not in startup
         startup_commits = commits(server, "plugin:tasks")
-        assert len(startup_commits) == 1
+        # the already-overdue unfinished fixture is reminded at startup: one context sync
+        # snapshot, then the reminder round's channel note
+        assert len(startup_commits) == 2
         assert touched_files(server, startup_commits[0][0]) == ["Ark 工作区/tasks/context.md"]
+        assert touched_files(server, startup_commits[1][0]) == ["Ark 工作区/tasks/notifications.md"]
 
         today = mcp(server, "tasks_today", {})
         assert not today.is_error
@@ -87,7 +90,7 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         created = http.post("/v1/plugins/tasks/tasks", json={
             "title": "今晚交付", "due_at": late_tonight.isoformat()}).json()
         snapshots = commits(server, "plugin:tasks")  # newest first
-        assert len(snapshots) == 2
+        assert len(snapshots) == 3  # startup context + reminder, then the create
         assert touched_files(server, snapshots[0][0]) == sorted(
             [created["path"], "Ark 工作区/tasks/context.md"])
         after_create = read_context(server)
@@ -122,7 +125,7 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
 
     assert save_manifest({
         "startup_sections": sorted(section for section in ("## 今日到期", "## 已逾期") if section in startup),
-        "startup_snapshot_files": touched_files(server, startup_commits[0][0]),
+        "startup_snapshot_files": [touched_files(server, row[0]) for row in startup_commits],
         "today_query": {key: [t["id"] for t in listed[key]] for key in ("today", "overdue")},
         "overdue_offset_shown": overdue_stamp in startup,
         "queries_write_nothing": queries_wrote_nothing,
@@ -134,7 +137,8 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         "unchanged_no_snapshot": unchanged_no_snapshot,
     }) == {
         "startup_sections": ["## 已逾期"],
-        "startup_snapshot_files": ["Ark 工作区/tasks/context.md"],
+        "startup_snapshot_files": [["Ark 工作区/tasks/context.md"],
+                                   ["Ark 工作区/tasks/notifications.md"]],
         "today_query": {"today": [], "overdue": ["overdue"]},
         "overdue_offset_shown": True,
         "queries_write_nothing": True,

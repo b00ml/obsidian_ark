@@ -13,7 +13,7 @@ TASK = """---
 id: task-one
 title: Read the contract
 status: doing
-due_at: '2026-11-17T09:00:00+08:00'
+due_at: '2099-01-02T09:00:00+08:00'
 parent: null
 custom: keep
 ---
@@ -43,7 +43,7 @@ def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restar
         assert [(t["id"], t["title"], t["status"], t["body"]) for t in records["tasks"]] == [
             ("task-one", "Read the contract", "doing", "Handwritten description.\n")
         ]
-        assert records["tasks"][0]["due_at"] == "2026-11-17T09:00:00+08:00"
+        assert records["tasks"][0]["due_at"] == "2099-01-02T09:00:00+08:00"
         assert [p["path"] for p in records["problems"]] == ["Ark 工作区/tasks/broken.md"]
         external = mcp(server, "tasks_list_tasks", {})
         assert not external.is_error
@@ -74,7 +74,7 @@ def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restar
         "enabled": {"state": "enabled", "view": "/v1/plugins/tasks/assets/view.js", "trusted": True},
         "http": {"catalog": 200, "sessions": 200, "asset": 200, "undeclared_asset": 404},
         "tasks": [{"id": "task-one", "title": "Read the contract", "status": "doing",
-                   "body": "Handwritten description.\n", "due_at": "2026-11-17T09:00:00+08:00"}],
+                   "body": "Handwritten description.\n", "due_at": "2099-01-02T09:00:00+08:00"}],
         "problem_paths": ["Ark 工作区/tasks/broken.md"], "mcp_matches_http": True,
         "history_unchanged": True, "source_unchanged": True,
         "disabled": {"state": "disabled", "view": None, "http": {"tasks": 404, "asset": 404}, "mcp_error": True},
@@ -84,7 +84,7 @@ def test_enabled_tasks_are_shared_readonly_without_model_and_disappear_on_restar
 def test_plugin_security_and_current_markdown_validation(start_serve, save_manifest):
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\ndata_dir = "Workspace"\n', files={
         "Workspace/tasks/one.md": TASK,
-        "Workspace/tasks/unquoted.md": TASK.replace("task-one", "unquoted").replace("'2026-11-17T09:00:00+08:00'", "2026-11-17T09:00:00+08:00"),
+        "Workspace/tasks/unquoted.md": TASK.replace("task-one", "unquoted").replace("'2099-01-02T09:00:00+08:00'", "2099-01-02T09:00:00+08:00"),
         "Workspace/tasks/offset.md": TASK.replace("task-one", "bad-offset").replace("+08:00", ""),
         "Workspace/tasks/parent.md": TASK.replace("task-one", "bad-parent").replace("parent: null", "parent: missing"),
         "Workspace/tasks/cycle.md": TASK.replace("task-one", "cycle").replace("parent: null", "parent: cycle"),

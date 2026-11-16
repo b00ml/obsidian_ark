@@ -4,16 +4,27 @@ import { type ArkSettings, mergeSettings } from './settings';
 import { generatePrompt } from './currentNoteCommands';
 import { ARK_MAIN_VIEW_TYPE, ArkMainView } from './mainView';
 import { PluginViews } from './pluginViews';
+import { notificationElement } from './notifications';
 
 export default class ArkPlugin extends Plugin {
   declare settings: ArkSettings;
   private client: ArkMcpClient | null = null;
   declare pluginViews: PluginViews;
 
+  private readonly openNote = (path: string): void => {
+    void this.app.workspace.openLinkText(path, '', false);
+  };
+
   async onload(): Promise<void> {
     this.settings = mergeSettings(await this.loadData());
-    this.pluginViews = new PluginViews(() => this.settings,
-      path => { void this.app.workspace.openLinkText(path, '', false); });
+    this.pluginViews = new PluginViews(() => this.settings, this.openNote);
+    // task reminders arrive through the plugin notification channel; each pending one is
+    // shown as an Obsidian notice whose location opens the note
+    this.pluginViews.onNotification = record => {
+      const fragment = document.createDocumentFragment();
+      fragment.append(notificationElement(record, this.openNote));
+      new Notice(fragment);
+    };
     this.registerInterval(window.setInterval(() => { void this.pluginViews.refresh(); }, 15000));
     void this.pluginViews.refresh();
     this.registerView(ARK_MAIN_VIEW_TYPE, (leaf) => new ArkMainView(leaf, this));
