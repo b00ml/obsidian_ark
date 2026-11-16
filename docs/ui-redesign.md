@@ -441,6 +441,7 @@ def describe_action(tool: str, arguments: dict) -> str
 - 批次 4 后端已落地并有单测（`session_store.py`、`agent.py` 的 `_save_session` / `resume_from`、`sessions.py` 的水合、`v1.py` 的四条路由、`ark sessions list|show|rm|prune`）；抽屉做在 `chatView.ts` 内部而不是独立的 `sessionPicker.ts`（一个 100 行的列表不值得再开一个模块，且它要直接改 `this.state`）。
 - 与计划的偏差：预算回填用 `UsageTracker.add_tokens`，没有新增 `seed_session`；`test_v1_sessions.py` 没写，路由由端到端脚本覆盖（见 §6.9）；`settings.lastSessionId` 只用来在抽屉里给上次的会话打一个「上次」标签，**不**自动恢复内容（自动恢复会让人以为对话还在继续）。
 - 上下文栏按 §5.1 落地为聊天页工具栏的一行：会话名 + 连接灯 + 「＋」+「⋯」菜单，原来那五个文字按钮收进菜单。
+- **还没做的**（都不影响使用，写在这里免得被当成已完成）：§5.2 导航栏的未确认记忆红点、§5.4 消息 hover 才出现的 meta（时间/快照 id/复制）、§5.11 记忆页按渠道筛选芯片。
 
 ### 批次 1 · A 组：纯样式
 
