@@ -177,6 +177,17 @@ class PluginVault:
         return [p.relative_to(self.server.config.vault).as_posix() for p in sorted(directory.rglob("*.md"))
                 if not any(part.startswith(".") for part in p.relative_to(directory).parts)]
 
+    def relative(self, path):
+        """This plugin's own path for a vault-relative `path` inside its directory."""
+        try:
+            resolved = resolve_in_vault(self.server.config.vault, path)
+        except PathGuardError as e:
+            raise ValueError(str(e)) from None
+        root = resolve_in_vault(self.server.config.vault, self.root)
+        if not resolved.is_relative_to(root):
+            raise ValueError(f"not inside this plugin's data directory: {path}")
+        return resolved.relative_to(root).as_posix()
+
     async def read(self, path):
         async with connect_inprocess(self.server) as client:
             result = await client.call_tool("read", {"path": path})
@@ -199,9 +210,9 @@ class PluginVault:
             raise ValueError(result.content[0].text)
         return rel
 
-    async def write(self, path, content):
-        """Create one Markdown note inside this plugin's directory, within the active operation."""
-        return await self._commit("write", path, {"content": content, "mode": "create"})
+    async def write(self, path, content, mode="create"):
+        """Create or overwrite one Markdown note here, within the active operation."""
+        return await self._commit("write", path, {"content": content, "mode": mode})
 
     async def set_props(self, path, props):
         """Set frontmatter keys of one note here; other keys and the body are kept."""

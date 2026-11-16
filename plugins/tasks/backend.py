@@ -7,6 +7,8 @@ from pathlib import PurePosixPath
 
 import yaml
 
+STATUSES = ("todo", "doing", "done")
+
 
 def parse_due_at(value):
     """A nullable offset-aware timestamp, refused rather than guessed."""
@@ -25,7 +27,8 @@ def parse_due_at(value):
     return due
 
 
-def parse_task(text, path):
+def _split(text):
+    """Raw frontmatter properties and body of a note; both sides of one contract."""
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].strip() != "---":
         raise ValueError("task requires frontmatter")
@@ -35,10 +38,15 @@ def parse_task(text, path):
     props = yaml.safe_load("".join(lines[1:end]))
     if not isinstance(props, dict):
         raise ValueError("task frontmatter must be a mapping")
+    return props, "".join(lines[end + 1:])
+
+
+def parse_task(text, path):
+    props, body = _split(text)
     for field in ("id", "title"):
         if not isinstance(props.get(field), str) or not props[field].strip():
             raise ValueError(f"{field} must be nonempty text")
-    if props.get("status") not in ("todo", "doing", "done"):
+    if props.get("status") not in STATUSES:
         raise ValueError("status must be todo, doing or done")
     due = parse_due_at(props.get("due_at"))
     parent = props.get("parent")
@@ -46,7 +54,7 @@ def parse_task(text, path):
         raise ValueError("parent must be a task ID or null")
     return {"id": props["id"], "title": props["title"], "status": props["status"],
             "due_at": None if due is None else due.isoformat(), "parent": parent,
-            "path": path, "body": "".join(lines[end + 1:])}
+            "path": path, "body": body}
 
 
 async def list_tasks(vault):
@@ -102,6 +110,63 @@ async def create_task(vault, title, due_at, description):
     note = f"---\n{yaml.safe_dump(record, sort_keys=False, allow_unicode=True)}---\n{body}"
     path = await vault.write(f"{record['id']}.md", note)
     return {**record, "path": path, "body": body}
+
+
+async def update_task(vault, task_id, changes):
+    """Apply the provided-field changes to one task note; the saved file is the answer.
+
+    Only the fields present in `changes` move; a null clears a nullable field. The note
+    is recomposed from the current file, so unknown frontmatter keys and the handwritten
+    body survive unless this update changes them.
+    """
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ValueError("id must be a task ID")
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("changes must be a nonempty object of fields to change")
+    unknown = sorted(set(changes) - {"title", "status", "due_at", "parent", "description"})
+    if unknown:
+        raise ValueError(f"unknown change fields: {unknown}")
+    tasks = (await list_tasks(vault))["tasks"]
+    current = next((t for t in tasks if t["id"] == task_id), None)
+    if current is None:
+        raise ValueError(f"task does not exist: {task_id}")
+    updates, body = {}, current["body"]
+    if "title" in changes:
+        if not isinstance(changes["title"], str) or not changes["title"].strip():
+            raise ValueError("title must be nonempty text")
+        updates["title"] = changes["title"].strip()
+    if "status" in changes:
+        if changes["status"] not in STATUSES:
+            raise ValueError("status must be todo, doing or done")
+        updates["status"] = changes["status"]
+    if "due_at" in changes:
+        due = parse_due_at(changes["due_at"])
+        updates["due_at"] = None if due is None else due.isoformat()
+    if "parent" in changes:
+        parent = changes["parent"]
+        if parent is not None:
+            if not isinstance(parent, str) or not parent.strip():
+                raise ValueError("parent must be a task ID or null")
+            parent = parent.strip()
+            if parent == task_id:
+                raise ValueError("a task cannot be its own parent")
+            if not any(t["id"] == parent for t in tasks):
+                raise ValueError(f"parent task does not exist: {parent}")
+            walker = parent
+            while walker is not None:
+                if walker == task_id:
+                    raise ValueError("parent would create a cycle")
+                walker = next((t["parent"] for t in tasks if t["id"] == walker), None)
+        updates["parent"] = parent
+    if "description" in changes:
+        if changes["description"] is not None and not isinstance(changes["description"], str):
+            raise ValueError("description must be text or null")
+        body = "" if changes["description"] is None else changes["description"]
+    text = await vault.read(current["path"])
+    props, _ = _split(text)
+    note = f"---\n{yaml.safe_dump({**props, **updates}, sort_keys=False, allow_unicode=True)}---\n{body}"
+    await vault.write(vault.relative(current["path"]), note, mode="overwrite")
+    return parse_task(await vault.read(current["path"]), current["path"])
 
 
 PLAN_SYSTEM = (
@@ -179,6 +244,27 @@ def setup(ctx):
         "The system generates the ID; the task starts as todo; `due_at` is optional and must carry "
         "an explicit UTC offset; the description becomes the note body."))
     ctx.http("/tasks", http_create, method="POST")
+
+    async def update(id: str, changes: dict) -> dict:
+        return await update_task(ctx.vault, id, changes)
+
+    async def http_update(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            raise ValueError("request body must be JSON") from None
+        if not isinstance(data, dict):
+            raise ValueError("request body must be a JSON object")
+        return await update_task(ctx.vault, data.get("id"),
+                                 {key: value for key, value in data.items() if key != "id"})
+
+    ctx.tools("update_task", update, description=(
+        "Update one Markdown task by `id`. `changes` holds only the fields to move: title, "
+        "status (todo/doing/done), due_at (offset ISO timestamp; null clears it), parent "
+        "(an existing task ID; null clears it), description (the note body; null clears it). "
+        "Unknown frontmatter and other parts of the note are kept. Returns the saved task "
+        "fields read back from the file."))
+    ctx.http("/tasks", http_update, method="PATCH")
 
     async def plan(goal, constraints=None) -> dict:
         return await plan_tasks(ctx.vault, ctx.llm, goal, constraints)
