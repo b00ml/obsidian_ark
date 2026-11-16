@@ -37,7 +37,7 @@ import { ChatPanel, isAssistantMessage, shouldAnimate } from './chatPanel';
 import { linkifyNotePaths } from './markdownRender';
 import { planStreamAction } from './streamUpdate';
 import { ACTION_LABELS, describeError, type ErrorAction } from './errorText';
-import { sessionMeta, sessionTitle } from './sessionText';
+import { sessionAge, sessionMeta, sessionTitle } from './sessionText';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -765,7 +765,10 @@ export class ChatView extends ItemView {
     item.className = 'ark-session-row';
     if (row.session_id === this.sessionId) item.classList.add('ark-session-row-active');
 
-    const main = item.createEl('button', { cls: 'ark-session-main', attr: { type: 'button' } });
+    const main = item.createEl('button', {
+      cls: 'ark-session-main',
+      attr: { type: 'button', title: sessionAge(row) },
+    });
     main.createDiv({ cls: 'ark-session-title', text: sessionTitle(row) });
     main.createDiv({ cls: 'ark-session-meta', text: sessionMeta(row) });
     main.onclick = () => void this.openSession(row.session_id);
@@ -799,7 +802,7 @@ export class ChatView extends ItemView {
     const input = document.createElement('input');
     input.className = 'ark-session-rename';
     input.type = 'text';
-    input.value = sessionTitle(row);
+    input.value = (row.title ?? '').trim();
     input.setAttribute('aria-label', '会话名称');
     titleEl.replaceWith(input);
     input.focus();
@@ -810,7 +813,9 @@ export class ChatView extends ItemView {
       if (done) return;
       done = true;
       const title = input.value.trim();
-      if (save && title !== '' && title !== sessionTitle(row)) {
+      // Compared against the stored title, not the displayed one: an untitled row shows
+      // 「未命名对话」, and typing that back should not freeze it as a user-written title.
+      if (save && title !== '' && title !== (row.title ?? '').trim()) {
         try {
           const saved = await renameSession(
             this.settings.serverUrl,

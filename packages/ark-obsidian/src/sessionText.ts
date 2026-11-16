@@ -21,11 +21,21 @@ export function shortTokens(tokens: number): string {
   return `${Math.round(thousands)}k`;
 }
 
-/** The secondary line of a session row: when it was last touched, how long, how much it cost. */
+/**
+ * The secondary line of a session row: how long the conversation is and what it cost.
+ *
+ * No clock. A date on the row competes with the title for the same glance and says nothing about
+ * what the conversation was about; it is still available as a tooltip (see `sessionAge`).
+ */
 export function sessionMeta(row: SessionSummary): string {
-  const parts = [formatWhen(row.updated_at), `${row.turns} 轮`];
+  const parts = [`${row.turns} 轮`];
   if (row.tokens > 0) parts.push(`${shortTokens(row.tokens)} tok`);
   return parts.join(' · ');
+}
+
+/** `上次更新 11-16 18:35`: for a tooltip, not for the row itself. */
+export function sessionAge(row: SessionSummary): string {
+  return `上次更新 ${formatWhen(row.updated_at)}`;
 }
 
 /** A conversation with no title of its own still needs something to click. */

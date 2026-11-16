@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatWhen, sessionMeta, sessionTitle, shortTokens } from '../sessionText';
+import { formatWhen, sessionAge, sessionMeta, sessionTitle, shortTokens } from '../sessionText';
 import type { SessionSummary } from '../chatClient';
 
 function row(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -30,12 +30,16 @@ describe('sessionText', () => {
     expect(shortTokens(999999)).toBe('1000k');
   });
 
-  it('summarises a row as when, how many turns, and what it cost', () => {
-    expect(sessionMeta(row())).toBe('11-16 18:35 · 3 轮 · 23.3k tok');
+  it('summarises a row as how many turns and what it cost, without a clock', () => {
+    expect(sessionMeta(row())).toBe('3 轮 · 23.3k tok');
   });
 
   it('leaves the cost out of a row that has not spent anything', () => {
-    expect(sessionMeta(row({ tokens: 0 }))).toBe('11-16 18:35 · 3 轮');
+    expect(sessionMeta(row({ tokens: 0 }))).toBe('3 轮');
+  });
+
+  it('keeps the date for a tooltip instead of the row', () => {
+    expect(sessionAge(row())).toBe('上次更新 11-16 18:35');
   });
 
   it('gives an untitled conversation something to click', () => {
