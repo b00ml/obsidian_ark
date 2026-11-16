@@ -1,0 +1,146 @@
+/** Service-declared trusted frontend modules; the shell owns their view lifecycle. */
+export interface PluginView {
+  id: string;
+  label: string;
+  icon: string;
+  mount(container: HTMLElement): void | (() => void);
+}
+
+export interface PluginStatus {
+  name: string;
+  version: string;
+  state: string;
+  error: string | null;
+  view: string | null;
+}
+
+interface ViewContext {
+  registerView(view: PluginView): () => void;
+  request(path: string): Promise<unknown>;
+  openNote(path: string): void;
+}
+
+interface FrontendModule {
+  setup(ctx: ViewContext): void | (() => void) | Promise<void | (() => void)>;
+}
+
+async function browserModule(source: string): Promise<FrontendModule> {
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  try { return await import(/* @vite-ignore */ url) as FrontendModule; }
+  finally { URL.revokeObjectURL(url); }
+}
+
+export class PluginViews {
+  readonly views: PluginView[] = [];
+  statuses: PluginStatus[] = [];
+  error = '';
+  private signature = '';
+  private generation = 0;
+  private refreshing = false;
+  private readonly disposers: Array<() => void> = [];
+  private readonly listeners = new Set<() => void>();
+
+  constructor(
+    private readonly settings: () => { serverUrl: string; token: string },
+    private readonly openNote: (path: string) => void,
+    private readonly fetcher: (url: string, options?: RequestInit) => Promise<Response> = fetch,
+    private readonly loadModule = browserModule,
+  ) {}
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed(): void { this.listeners.forEach(listener => listener()); }
+
+  private async request(path: string): Promise<Response> {
+    const settings = this.settings();
+    const result = await this.fetcher(settings.serverUrl.replace(/\/+$/, '') + path,
+      { headers: { Authorization: `Bearer ${settings.token}` } });
+    if (!result.ok) throw Error(`Ark plugins: HTTP ${result.status}`);
+    return result;
+  }
+
+  private clear(): void {
+    this.release(this.disposers);
+    this.views.splice(0);
+  }
+
+  private release(disposers: Array<() => void>, plugin?: PluginStatus): void {
+    while (disposers.length) {
+      try { disposers.pop()!(); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (plugin) plugin.error = message;
+        else this.error = message;
+      }
+    }
+  }
+
+  async refresh(): Promise<void> {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    const generation = this.generation;
+    try {
+      const catalog = await (await this.request('/v1/plugins')).json() as { plugins: PluginStatus[] };
+      if (generation !== this.generation) return;
+      const signature = JSON.stringify([this.settings(), catalog.plugins]);
+      if (signature === this.signature) return;
+      this.clear();
+      this.signature = signature;
+      this.statuses = catalog.plugins;
+      this.error = '';
+      for (const plugin of this.statuses) {
+        if (plugin.state !== 'enabled' || !plugin.view) continue;
+        const retained: Array<() => void> = [];
+        try {
+          const module = await this.loadModule(await (await this.request(plugin.view)).text());
+          if (generation !== this.generation) return;
+          const dispose = await module.setup({
+            registerView: view => {
+              if (!view.id || typeof view.mount !== 'function') throw Error('Invalid plugin view');
+              const qualified = { ...view, id: `plugin:${plugin.name}/${view.id}` };
+              if (this.views.some(v => v.id === qualified.id)) throw Error(`Duplicate view: ${qualified.id}`);
+              this.views.push(qualified);
+              const remove = () => {
+                const index = this.views.indexOf(qualified);
+                if (index >= 0) this.views.splice(index, 1);
+              };
+              retained.push(remove);
+              return remove;
+            },
+            request: async path => {
+              if (!path.startsWith('/') || path.split('/').includes('..')) throw Error('Invalid plugin path');
+              return (await this.request(`/v1/plugins/${plugin.name}${path}`)).json();
+            },
+            openNote: this.openNote,
+          });
+          if (dispose) retained.push(dispose);
+          if (generation !== this.generation) {
+            this.release(retained, plugin);
+            return;
+          }
+          this.disposers.push(() => this.release(retained, plugin));
+        } catch (error) {
+          this.release(retained, plugin);
+          plugin.error = error instanceof Error ? error.message : String(error);
+        }
+      }
+      this.changed();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.clear();
+      this.signature = '';
+      this.error = error instanceof Error ? error.message : String(error);
+      this.changed();
+    } finally { this.refreshing = false; }
+  }
+
+  dispose(): void {
+    this.generation++;
+    this.clear();
+    this.signature = '';
+    this.changed();
+  }
+}

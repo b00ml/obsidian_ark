@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ark_core.init import read_token
+from ark_core.paths import PathGuardError, resolve_in_vault
 
 DEFAULT_LISTEN = "127.0.0.1:8650"
 DEFAULT_TRACE = "summary"
@@ -29,6 +30,8 @@ class Config:
     agent_daily_tokens: int | None = None
     auto_approve: tuple[str, ...] = ()
     trace_mode: str = DEFAULT_TRACE
+    plugins_enabled: tuple[str, ...] = ()
+    data_dir: str = "Ark 工作区"
 
 
 class ConfigError(Exception):
@@ -74,6 +77,19 @@ def load_config(path: Path) -> Config:
     trace_mode = core.get("trace", DEFAULT_TRACE)
     if trace_mode not in TRACE_MODES:
         raise ConfigError(f"{path}: [core] trace must be one of {', '.join(TRACE_MODES)}, got {trace_mode!r}")
+    plugins = data.get("plugins", {})
+    if not isinstance(plugins, dict):
+        raise ConfigError(f"{path}: plugins must be a table")
+    enabled = plugins.get("enabled", [])
+    if not isinstance(enabled, list) or not all(isinstance(name, str) and name for name in enabled):
+        raise ConfigError(f"{path}: [plugins] enabled must be a list of plugin names")
+    data_dir = plugins.get("data_dir", "Ark 工作区")
+    try:
+        if not isinstance(data_dir, str) or not data_dir.strip():
+            raise PathGuardError("data_dir must be a nonempty vault directory")
+        resolve_in_vault(vault, data_dir)
+    except PathGuardError as e:
+        raise ConfigError(f"{path}: [plugins] data_dir: {e}") from e
     return Config(
         vault=vault,
         readonly=tuple(data.get("readonly", ["raw/"])),
@@ -91,4 +107,6 @@ def load_config(path: Path) -> Config:
         agent_daily_tokens=agent_daily,
         auto_approve=tuple(auto_approve),
         trace_mode=trace_mode,
+        plugins_enabled=tuple(dict.fromkeys(enabled)),
+        data_dir=data_dir,
     )

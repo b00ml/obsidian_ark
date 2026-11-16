@@ -3,13 +3,19 @@ import { ArkMcpClient } from './mcpClient';
 import { type ArkSettings, mergeSettings } from './settings';
 import { generatePrompt } from './currentNoteCommands';
 import { ARK_MAIN_VIEW_TYPE, ArkMainView } from './mainView';
+import { PluginViews } from './pluginViews';
 
 export default class ArkPlugin extends Plugin {
   declare settings: ArkSettings;
   private client: ArkMcpClient | null = null;
+  declare pluginViews: PluginViews;
 
   async onload(): Promise<void> {
     this.settings = mergeSettings(await this.loadData());
+    this.pluginViews = new PluginViews(() => this.settings,
+      path => { void this.app.workspace.openLinkText(path, '', false); });
+    this.registerInterval(window.setInterval(() => { void this.pluginViews.refresh(); }, 15000));
+    void this.pluginViews.refresh();
     this.registerView(ARK_MAIN_VIEW_TYPE, (leaf) => new ArkMainView(leaf, this));
     this.addRibbonIcon('sparkles', 'Open Ark', () => void this.openMainView());
     this.addCommand({ id: 'open-ark', name: 'Open Ark', callback: () => void this.openMainView() });
@@ -19,6 +25,7 @@ export default class ArkPlugin extends Plugin {
   }
 
   async onunload(): Promise<void> {
+    this.pluginViews.dispose();
     await this.client?.close();
   }
 
@@ -32,6 +39,8 @@ export default class ArkPlugin extends Plugin {
     await this.saveData(this.settings);
     await this.client?.close();
     this.client = null;
+    this.pluginViews.dispose();
+    void this.pluginViews.refresh();
   }
 
   /** Point the drawer at the conversation the user was last in. Saving per session, not per token. */

@@ -1,18 +1,23 @@
 """Session management for agent chat sessions."""
 
+from __future__ import annotations
+
 import asyncio
 import os
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ark_agent.agent import Agent
 from ark_agent.external_mcp import ExternalMCPManager
 from ark_agent.run_log import RunLog
 from ark_agent.usage import UsageTracker
 from ark_core import session_store
 from ark_core.config import Config
 from ark_core.server import ArkServer
+
+if TYPE_CHECKING:
+    from ark_agent.agent import Agent
 
 
 class SessionManager:
@@ -68,6 +73,8 @@ class SessionManager:
                 return agent
 
             # Create new session with shared external_mcp
+            from ark_agent.agent import Agent
+
             agent = Agent(
                 config=self.config,
                 session_id=session_id,

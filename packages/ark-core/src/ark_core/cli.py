@@ -65,6 +65,8 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     serve_parser = sub.add_parser("serve", help="run the Core in the foreground")
     serve_parser.add_argument("--config", type=Path, default=Path("ark.toml"))
+    plugins_parser = sub.add_parser("plugins", help="list discovered trusted Ark plugins")
+    plugins_parser.add_argument("--config", type=Path, default=Path("ark.toml"))
     sub.add_parser("init", help="prepare the current directory as a vault")
     trace_parser = sub.add_parser("trace", help="inspect the traces an agent turn left behind")
     trace_sub = trace_parser.add_subparsers(dest="trace_command", required=True)
@@ -102,6 +104,14 @@ def main(argv: list[str] | None = None) -> None:
         _sessions(args)
         return
     try:
+        if args.command == "plugins":
+            from ark_agent.plugins import TRUST_NOTICE, discover
+            config = load_config(args.config)
+            print(TRUST_NOTICE)
+            for plugin in discover(config):
+                state = plugin.state if plugin.error else ("configured (restart required)" if plugin.name in config.plugins_enabled else "disabled")
+                print(f"{plugin.name}\t{plugin.version}\t{state}\t{plugin.error or ''}")
+            return
         serve(load_config(args.config))
     except (ConfigError, InstanceLockedError) as e:
         sys.exit(f"ark: {e}")

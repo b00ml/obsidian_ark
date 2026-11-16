@@ -7,13 +7,15 @@ import { renderSettingsPanel } from './panels/settingsPanel';
 
 export const ARK_MAIN_VIEW_TYPE = 'ark-main-view';
 
-type TabId = 'chat' | 'history' | 'memory' | 'settings';
+type TabId = string;
 
 export class ArkMainView extends ItemView {
   private currentTab: TabId = 'chat';
   private readonly chat: ChatView;
   private readonly history: HistoryView;
   private readonly memory: MemoryView;
+  private disposePluginView?: () => void;
+  private unsubscribePlugins?: () => void;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -50,11 +52,21 @@ export class ArkMainView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.unsubscribePlugins = this.plugin.pluginViews.subscribe(() => {
+      if (this.currentTab.startsWith('plugin:') && !this.plugin.pluginViews.views.some(v => v.id === this.currentTab)) {
+        this.currentTab = 'chat';
+      }
+      this.render();
+    });
     this.render();
+    void this.plugin.pluginViews.refresh();
   }
 
   async onClose(): Promise<void> {
-    // Cleanup if needed
+    this.disposePluginView?.();
+    this.disposePluginView = undefined;
+    this.unsubscribePlugins?.();
+    this.unsubscribePlugins = undefined;
   }
 
   switchTab(tab: TabId): void {
@@ -63,6 +75,8 @@ export class ArkMainView extends ItemView {
   }
 
   private render(): void {
+    this.disposePluginView?.();
+    this.disposePluginView = undefined;
     const container = this.containerEl.children[1];
     container.empty();
     container.addClass('ark-main-container');
@@ -78,6 +92,7 @@ export class ArkMainView extends ItemView {
       { id: 'chat', icon: 'message-square', label: '对话' },
       { id: 'history', icon: 'history', label: '历史' },
       { id: 'memory', icon: 'brain', label: '记忆' },
+      ...this.plugin.pluginViews.views,
       { id: 'settings', icon: 'settings', label: '设置' },
     ];
 
@@ -114,6 +129,8 @@ export class ArkMainView extends ItemView {
       case 'settings':
         renderSettingsPanel(content, this.plugin);
         break;
+      default:
+        this.disposePluginView = this.plugin.pluginViews.views.find(v => v.id === this.currentTab)?.mount(content) || undefined;
     }
   }
 }

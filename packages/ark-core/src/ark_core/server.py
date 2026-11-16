@@ -8,6 +8,7 @@ from typing import Any
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecurityMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
@@ -89,7 +90,7 @@ class CORSMiddleware(BaseHTTPMiddleware):
                 status_code=200,
                 headers={
                     "Access-Control-Allow-Origin": origin,
-                    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+                    "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
                     "Access-Control-Allow-Headers": self.ALLOWED_HEADERS,
                     "Access-Control-Expose-Headers": self.EXPOSED_HEADERS,
                     "Access-Control-Max-Age": "3600",
@@ -105,6 +106,18 @@ class CORSMiddleware(BaseHTTPMiddleware):
             response.headers["Access-Control-Expose-Headers"] = self.EXPOSED_HEADERS
 
         return response
+
+
+class RequestSecurityMiddleware(BaseHTTPMiddleware):
+    """Apply the SDK's Host/Origin rules to every service route, including assets."""
+
+    def __init__(self, app, settings):
+        super().__init__(app)
+        self.security = TransportSecurityMiddleware(settings)
+
+    async def dispatch(self, request, call_next):
+        rejected = await self.security.validate_request(request)
+        return rejected if rejected is not None else await call_next(request)
 
 
 def create_server(config: Config, *, recover: bool = True) -> ArkServer:
@@ -136,40 +149,47 @@ def serve(config: Config) -> None:
     security_settings = transport_security(config.allowed_hosts)
     app = server.streamable_http_app(transport_security=security_settings, host=config.host)
 
-    # Mount /v1 routes if chat model configured
-    if config.chat_model:
-        try:
-            from ark_agent.sessions import SessionManager
-            from ark_agent.usage import UsageTracker
-            from ark_agent.v1 import create_router
+    # Deterministic panels and plugin routes do not require a chat model.
+    plugin_host = None
+    try:
+        from ark_agent.sessions import SessionManager
+        from ark_agent.usage import UsageTracker
+        from ark_agent.v1 import create_router
+        from ark_agent.plugins import PluginHost
 
-            usage_tracker = UsageTracker(config.vault)
-            session_manager = SessionManager(
-                config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker, core_server=server
-            )
-            from fastapi import FastAPI
+        usage_tracker = UsageTracker(config.vault)
+        session_manager = SessionManager(
+            config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker, core_server=server
+        )
+        from fastapi import FastAPI
 
-            v1_app = FastAPI()
-            v1_app.include_router(create_router(config, session_manager, usage_tracker))
-            app.mount("/", v1_app)  # the router already carries the /v1 prefix
-        except ImportError:
-            # ark-agent not installed, /v1/* will 404
-            pass
+        v1_app = FastAPI()
+        v1_app.include_router(create_router(config, session_manager, usage_tracker))
+        plugin_host = PluginHost(server)
+        v1_app.include_router(plugin_host.router())
+        app.mount("/", v1_app)  # the router already carries the /v1 prefix
+    except ImportError:
+        # ark-agent not installed, /v1/* will 404
+        pass
 
     # Middleware order: last added = outermost, so BearerAuth runs before CORS
     # We want CORS to handle OPTIONS preflight BEFORE bearer auth checks
     app.add_middleware(BearerAuthMiddleware, token=config.token)
     app.add_middleware(CORSMiddleware, allowed_origins=security_settings.allowed_origins)
+    app.add_middleware(RequestSecurityMiddleware, settings=security_settings)
     load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
     extract.preload(config)
     with instance_lock(config.vault, config.port):
         # Build the index only once this process owns the vault: a refused second Core must not touch `.ark/`.
         index.Index(config.vault).sync()
-        asyncio.run(_run(server, app, config))
+        asyncio.run(_run(server, app, config, plugin_host))
 
 
-async def _run(server: ArkServer, app, config: Config) -> None:
+async def _run(server: ArkServer, app, config: Config, plugin_host=None) -> None:
     async with AsyncExitStack() as stack:
         taken = {tool.name for tool in await MCPServer.list_tools(server)}
         await server.extensions.start(stack, config, taken)
+        if plugin_host is not None:
+            stack.push_async_callback(plugin_host.stop)
+            await plugin_host.start()
         await uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port, log_level="info")).serve()

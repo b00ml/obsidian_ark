@@ -12,6 +12,24 @@ export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void
   const header = panel.createDiv({ cls: 'ark-panel-header' });
   header.createEl('h2', { text: '设置' });
 
+  const pluginsSection = panel.createDiv({ cls: 'ark-settings-section' });
+  pluginsSection.createEl('h3', { text: '插件' });
+  pluginsSection.createEl('p', { text: '插件与 Ark 在同一进程运行，拥有相同权限。请仅启用已审查的代码。' });
+  pluginsSection.createEl('p', { text: '在 ark.toml 的 [plugins] enabled 列表中启用或停用插件，重启服务器后生效。' });
+  const pluginList = pluginsSection.createDiv();
+  const showPlugins = () => {
+    pluginList.empty();
+    if (plugin.pluginViews.error) pluginList.createEl('p', { text: plugin.pluginViews.error });
+    for (const status of plugin.pluginViews.statuses) {
+      pluginList.createEl('p', { text: `${status.name} ${status.version}: ${status.state}${status.error ? ' · ' + status.error : ''}` });
+    }
+  };
+  showPlugins();
+  pluginsSection.createEl('button', { text: '刷新插件状态' }).onclick = async () => {
+    await plugin.pluginViews.refresh();
+    showPlugins();
+  };
+
   // Server section
   const serverSection = panel.createDiv({ cls: 'ark-settings-section' });
   serverSection.createEl('h3', { text: '服务器控制' });

@@ -1,0 +1,73 @@
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { PluginViews } from '../pluginViews';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>');
+vi.stubGlobal('document', dom.window.document);
+afterEach(() => dom.window.document.body.replaceChildren());
+
+it('loads the real tasks asset, renders Markdown records, opens notes and removes disabled views', async () => {
+  let enabled = true;
+  let title = 'Read handwritten task';
+  const openNote = vi.fn();
+  const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer secret');
+    if (url.endsWith('/v1/plugins')) return new Response(JSON.stringify({ plugins: [
+      { name: 'tasks', state: enabled ? 'enabled' : 'disabled', version: '0.1.0', error: null,
+        trusted: true, view: enabled ? '/v1/plugins/tasks/assets/view.js' : null },
+    ], trust_notice: 'trusted code' }));
+    if (url.endsWith('/assets/view.js')) return new Response(asset);
+    if (url.endsWith('/tasks/tasks')) return new Response(JSON.stringify({ tasks: [
+      { id: 'one', title, status: 'doing', due_at: null, path: 'Ark 工作区/tasks/one.md' },
+    ], problems: [] }));
+    throw Error(url);
+  });
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), openNote,
+    fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  await views.refresh();
+  expect(views.views.map(v => v.id)).toEqual(['plugin:tasks/board']);
+  const container = dom.window.document.createElement('div');
+  dom.window.document.body.append(container);
+  const dispose = views.views[0]!.mount(container);
+  await vi.waitFor(() => expect(container.textContent).toContain(title));
+  expect(container.textContent).toContain('待办');
+  expect(container.textContent).toContain('已完成');
+  const card = [...container.querySelectorAll('button')].find(b => b.textContent === title)!;
+  card.click();
+  expect(openNote).toHaveBeenCalledWith('Ark 工作区/tasks/one.md');
+  title = 'Edited in Markdown';
+  container.querySelector('button')!.click();
+  await vi.waitFor(() => expect(container.textContent).toContain(title));
+  enabled = false;
+  await views.refresh();
+  expect(views.views).toEqual([]);
+  dispose?.();
+  views.dispose();
+});
+
+it('rolls back views registered before a frontend setup failure', async () => {
+  const fetcher = vi.fn(async (url: string) => new Response(url.endsWith('/v1/plugins')
+    ? JSON.stringify({ plugins: [{ name: 'bad', state: 'enabled', view: '/v1/plugins/bad/assets/view.js' }] })
+    : `export function setup(ctx) {ctx.registerView({id:'leak',label:'Bad',icon:'x',mount(){}});throw Error('setup failed');}`));
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+    fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  await views.refresh();
+  expect(views.views).toEqual([]);
+  expect(views.statuses[0]?.error).toContain('setup failed');
+});
+
+it('removes every registered view even when a plugin cleanup throws', async () => {
+  const fetcher = vi.fn(async (url: string) => new Response(url.endsWith('/v1/plugins')
+    ? JSON.stringify({ plugins: ['healthy', 'bad'].map(name =>
+      ({ name, state: 'enabled', view: `/v1/plugins/${name}/assets/view.js` })) })
+    : `export function setup(ctx) {ctx.registerView({id:'board',label:'Board',icon:'x',mount(){}});
+      return () => {${url.includes('/bad/') ? "throw Error('cleanup failed')" : ''}};}`));
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+    fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  await views.refresh();
+  expect(views.views).toHaveLength(2);
+  expect(() => views.dispose()).not.toThrow();
+  expect(views.views).toEqual([]);
+});
