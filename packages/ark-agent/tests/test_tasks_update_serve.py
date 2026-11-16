@@ -1,0 +1,253 @@
+"""Board transitions, rescheduling and parent editing through the public entries.
+
+All scenarios run a real `ark serve`; the only doubled boundary is the chat model
+(FakeModel). The current Markdown file is authoritative: every observation comes
+from HTTP/MCP responses, the note text itself, public `undo` and plain git.
+"""
+
+import json
+
+import httpx
+from test_confirmation import CORE_TOML, ENV, tool_call
+from test_operation_isolation_serve import mcp, turn
+from test_tasks_create_serve import commits, touched_files, vault_files
+
+PARENT_TASK = """---
+id: parent-one
+title: Handwritten parent
+status: todo
+due_at: null
+parent: null
+custom: keep
+---
+Handwritten parent body.
+"""
+
+
+def patch(http, task_id, **changes):
+    return http.patch("/v1/plugins/tasks/tasks", json={"id": task_id, **changes})
+
+
+def task_by_id(records, task_id):
+    return next(t for t in records["tasks"] if t["id"] == task_id)
+
+
+def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_manifest):
+    """Create, reschedule, reparent, move status, then undo — one snapshot per call."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files={"Ark 工作区/tasks/parent.md": PARENT_TASK})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        child = http.post("/v1/plugins/tasks/tasks", json={"title": "Child", "description": "Child body.\n"}).json()
+        grandchild = http.post("/v1/plugins/tasks/tasks", json={"title": "Grandchild"}).json()
+        assert len(commits(server, "plugin:tasks")) == 2
+
+        saved = patch(http, "parent-one", due_at="2026-11-25T18:00:00+08:00",
+                      description="Edited parent body.\n")
+        assert saved.status_code == 200, saved.text
+        record = saved.json()
+        assert record["id"] == "parent-one" and record["title"] == "Handwritten parent"
+        assert record["status"] == "todo" and record["parent"] is None
+        assert record["due_at"] == "2026-11-25T18:00:00+08:00" and record["body"] == "Edited parent body.\n"
+        assert record["path"].startswith("Ark 工作区/tasks/")
+        text = (server.vault / record["path"]).read_text(encoding="utf-8")
+        assert "status: todo" in text and "2026-11-25T18:00:00+08:00" in text
+        assert "custom: keep" in text  # unknown frontmatter survives the update
+        assert text.endswith("Edited parent body.\n")
+
+        moved = patch(http, child["id"], parent="parent-one", status="doing")
+        assert moved.status_code == 200
+        assert moved.json()["parent"] == "parent-one" and moved.json()["status"] == "doing"
+        done = patch(http, child["id"], status="done")
+        assert done.status_code == 200 and done.json()["status"] == "done"
+        assert "status: done" in (server.vault / done.json()["path"]).read_text(encoding="utf-8")
+        renamed = patch(http, grandchild["id"], title="Renamed grandchild")
+        assert renamed.status_code == 200 and renamed.json()["title"] == "Renamed grandchild"
+
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert task_by_id(listed, child["id"])["status"] == "done"
+        external = mcp(server, "tasks_list_tasks", {})
+        assert not external.is_error
+        assert json.loads(external.content[0].text) == listed
+
+        via_mcp = mcp(server, "tasks_update_task", {
+            "id": grandchild["id"], "changes": {"due_at": "2026-11-26T09:30:00+05:00"}})
+        assert not via_mcp.is_error
+        mcp_record = json.loads(via_mcp.content[0].text)
+        assert mcp_record["due_at"] == "2026-11-26T09:30:00+05:00"
+        assert "2026-11-26T09:30:00+05:00" in (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
+
+        noop = patch(http, child["id"], status="done")
+        assert noop.status_code == 400 and "nothing to change" in noop.json()["error"]
+
+        snapshots = commits(server, "plugin:tasks")
+        assert len(snapshots) == 7  # two creates + five updates; the no-op left none
+        chronological = [touched_files(server, sha) for sha, _ in reversed(snapshots[:5])]
+        assert chronological == [
+            [record["path"]], [child["path"]], [child["path"]], [grandchild["path"]], [grandchild["path"]]]
+        history_rows = mcp(server, "history", {"source": "plugin:tasks"}).content[0].text
+        assert all(sha[:8] in history_rows for sha, _ in snapshots)
+
+        undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})  # the newest snapshot: the MCP reschedule
+        assert not undone.is_error
+        assert "2026-11-26T09:30:00+05:00" not in (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
+
+        note = server.vault / child["path"]
+        note.write_text(note.read_text(encoding="utf-8").replace("status: done", "status: doing"), encoding="utf-8")
+        after_hand_edit = http.get("/v1/plugins/tasks/tasks").json()
+        assert task_by_id(after_hand_edit, child["id"])["status"] == "doing"
+
+    assert save_manifest({
+        "reschedule_kept_body": {"status": record["status"], "parent": record["parent"],
+                                 "due_at": record["due_at"], "body": record["body"]},
+        "unknown_frontmatter_kept": "custom: keep" in text,
+        "snapshot_files_per_update": chronological,
+        "reparent_and_status": [moved.json()["parent"], moved.json()["status"], done.json()["status"]],
+        "renamed": renamed.json()["title"],
+        "http_equals_mcp_listing": json.loads(external.content[0].text) == listed,
+        "mcp_reschedule": mcp_record["due_at"],
+        "noop_refused": [noop.status_code, "nothing to change" in noop.json()["error"]],
+        "snapshot_count": len(snapshots),
+        "history_source_rows": all(sha[:8] in history_rows for sha, _ in snapshots),
+        "undo_restores_due": "2026-11-26T09:30:00+05:00" not in
+                             (server.vault / mcp_record["path"]).read_text(encoding="utf-8"),
+        "hand_edit_authoritative": task_by_id(after_hand_edit, child["id"])["status"],
+    }) == {
+        "reschedule_kept_body": {"status": "todo", "parent": None,
+                                 "due_at": "2026-11-25T18:00:00+08:00", "body": "Edited parent body.\n"},
+        "unknown_frontmatter_kept": True,
+        "snapshot_files_per_update": [[record["path"]], [child["path"]], [child["path"]],
+                                      [grandchild["path"]], [grandchild["path"]]],
+        "reparent_and_status": ["parent-one", "doing", "done"],
+        "renamed": "Renamed grandchild",
+        "http_equals_mcp_listing": True,
+        "mcp_reschedule": "2026-11-26T09:30:00+05:00",
+        "noop_refused": [400, True],
+        "snapshot_count": 7,
+        "history_source_rows": True,
+        "undo_restores_due": True,
+        "hand_edit_authoritative": "doing",
+    }
+
+
+def test_update_refusals_parent_rules_and_no_cascade(start_serve, save_manifest):
+    """Invalid fields and parents are refused with zero writes; completion never cascades."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files={"Ark 工作区/tasks/parent.md": PARENT_TASK})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        child = http.post("/v1/plugins/tasks/tasks", json={"title": "Child"}).json()
+        grandchild = http.post("/v1/plugins/tasks/tasks", json={"title": "Grandchild"}).json()
+        assert patch(http, child["id"], parent="parent-one").status_code == 200
+        assert patch(http, grandchild["id"], parent=child["id"]).status_code == 200
+        before_files, before_commits = vault_files(server), commits(server)
+
+        refusals = {}
+        bad_updates = [
+            ("invalid status", child["id"], {"status": "waiting"}),
+            ("null status", child["id"], {"status": None}),
+            ("naive due_at", child["id"], {"due_at": "2026-11-25T18:00:00"}),
+            ("invalid due_at", child["id"], {"due_at": "soon"}),
+            ("typed due_at", child["id"], {"due_at": 20261125}),
+            ("blank title", child["id"], {"title": "   "}),
+            ("typed title", child["id"], {"title": 7}),
+            ("typed description", child["id"], {"description": 5}),
+            ("unknown field", child["id"], {"priority": "high"}),
+            ("empty changes", child["id"], {}),
+            ("missing task", "missing", {"title": "Ghost"}),
+            ("self parent", child["id"], {"parent": child["id"]}),
+            ("missing parent", child["id"], {"parent": "ghost"}),
+            ("cycle parent", child["id"], {"parent": grandchild["id"]}),
+        ]
+        for name, task_id, changes in bad_updates:
+            response = patch(http, task_id, **changes)
+            assert response.status_code == 400, (name, response.status_code, response.text)
+            refusals[name] = response.json()["error"]
+        raw = http.patch("/v1/plugins/tasks/tasks", content=b"{not json",
+                         headers={"Content-Type": "application/json"})
+        assert raw.status_code == 400
+        no_writes = [vault_files(server) == before_files, commits(server) == before_commits]
+        assert all(no_writes)
+
+        cleared = patch(http, grandchild["id"], parent=None, due_at=None)
+        assert cleared.status_code == 200
+        record = cleared.json()
+        assert record["parent"] is None and record["due_at"] is None
+        assert "parent: null" in (server.vault / record["path"]).read_text(encoding="utf-8")
+
+        done_child = patch(http, child["id"], status="done")
+        assert done_child.status_code == 200
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert task_by_id(listed, "parent-one")["status"] == "todo"  # no cascade up
+        assert task_by_id(listed, grandchild["id"])["status"] == "todo"
+        parent_note = (server.vault / "Ark 工作区/tasks/parent.md").read_text(encoding="utf-8")
+        assert "status: todo" in parent_note
+
+        (server.vault / "Ark 工作区/tasks/broken.md").write_text(
+            "---\nid: broken\ntitle: Invalid\nstatus: waiting\n---\n", encoding="utf-8")
+        invalid = patch(http, "broken", status="done")
+        assert invalid.status_code == 400
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert [p["path"] for p in listed["problems"]] == ["Ark 工作区/tasks/broken.md"]
+        assert all(t["id"] != "broken" for t in listed["tasks"])
+
+        (server.vault / task_by_id(listed, child["id"])["path"]).unlink()
+        after_delete = http.get("/v1/plugins/tasks/tasks").json()
+        assert all(t["id"] != child["id"] for t in after_delete["tasks"])
+
+    assert save_manifest({
+        "refusals_reported": {name: bool(error) for name, error in refusals.items()},
+        "raw_body_refused": raw.status_code,
+        "no_writes_from_refusals": no_writes,
+        "nullable_clear": {"parent": record["parent"], "due_at": record["due_at"]},
+        "no_cascade": {"child_done": done_child.json()["status"],
+                       "parent_status": task_by_id(listed, "parent-one")["status"],
+                       "parent_file_todo": "status: todo" in parent_note,
+                       "grandchild_status": task_by_id(listed, grandchild["id"])["status"]},
+        "invalid_hand_edit": {"update": invalid.status_code,
+                              "problem_paths": [p["path"] for p in listed["problems"]]},
+        "deleted_task_hidden": all(t["id"] != child["id"] for t in after_delete["tasks"]),
+    }) == {
+        "refusals_reported": {name: True for name, _, _ in bad_updates},
+        "raw_body_refused": 400,
+        "no_writes_from_refusals": [True, True],
+        "nullable_clear": {"parent": None, "due_at": None},
+        "no_cascade": {"child_done": "done", "parent_status": "todo", "parent_file_todo": True,
+                       "grandchild_status": "todo"},
+        "invalid_hand_edit": {"update": 400, "problem_paths": ["Ark 工作区/tasks/broken.md"]},
+        "deleted_task_hidden": True,
+    }
+
+
+def test_chat_turn_updates_inherit_agent_operation(start_serve, fake_model, save_manifest):
+    """Updates inside a chat turn join the turn's single ark-agent snapshot."""
+    fake_model.script = [
+        tool_call("mcp__ark-core__tasks_update_task", "a1", id="parent-one",
+                  changes={"due_at": "2026-12-01T10:00:00+08:00"}),
+        tool_call("mcp__ark-core__tasks_update_task", "a2", id="parent-one", changes={"status": "waiting"}),
+        {"content": "Rescheduled."},
+    ]
+    server = start_serve(toml=CORE_TOML.format(api_base=fake_model.api_base) + '\n[plugins]\nenabled = ["tasks"]\n',
+                         env=ENV, files={"Ark 工作区/tasks/parent.md": PARENT_TASK})
+    seen = turn(server, "update-chat")
+    results = [data for event, data in seen if event == "ark.tool_result"]
+    updated = json.loads(results[0]["result"])
+    assert updated["due_at"] == "2026-12-01T10:00:00+08:00"
+    assert "status must be todo, doing or done" in results[1]["result"]
+    agent_rows = commits(server, "ark-agent")
+    assert len(agent_rows) == 1
+    assert touched_files(server, agent_rows[0][0]) == [updated["path"]]
+    assert commits(server, "plugin:tasks") == []
+    note = (server.vault / updated["path"]).read_text(encoding="utf-8")
+    assert "2026-12-01T10:00:00+08:00" in note and "status: todo" in note
+    assert save_manifest({
+        "update_result": {"due_at": updated["due_at"], "status": updated["status"]},
+        "refusal_visible": "status must be todo, doing or done" in results[1]["result"],
+        "one_turn_snapshot": len(agent_rows),
+        "snapshot_files": touched_files(server, agent_rows[0][0]),
+        "no_plugin_snapshot_in_chat": commits(server, "plugin:tasks") == [],
+        "file_matches": "2026-12-01T10:00:00+08:00" in note,
+    }) == {
+        "update_result": {"due_at": "2026-12-01T10:00:00+08:00", "status": "todo"},
+        "refusal_visible": True,
+        "one_turn_snapshot": 1,
+        "snapshot_files": [updated["path"]],
+        "no_plugin_snapshot_in_chat": True,
+        "file_matches": True,
+    }
