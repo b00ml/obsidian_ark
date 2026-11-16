@@ -33,7 +33,7 @@ class ConfirmModal extends Modal {
       this.close();
       this.onConfirm();
     };
-    buttons.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+    buttons.createEl('button', { text: '取消' }).onclick = () => this.close();
   }
 }
 
@@ -52,11 +52,11 @@ class EditModal extends Modal {
     area.rows = 6;
     area.style.width = '100%';
     const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' });
-    buttons.createEl('button', { text: 'Save', cls: 'mod-cta' }).onclick = () => {
+    buttons.createEl('button', { text: '保存', cls: 'mod-cta' }).onclick = () => {
       this.close();
       this.onSave(area.value);
     };
-    buttons.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+    buttons.createEl('button', { text: '取消' }).onclick = () => this.close();
   }
 }
 
@@ -189,7 +189,17 @@ export class MemoryView extends ItemView {
     }
 
     if (this.problem) root.createEl('p', { text: this.problem, cls: 'mod-warning' });
-    if (!this.problem && shown.length === 0) root.createEl('p', { text: '没有匹配的记忆。' });
+    if (!this.problem && shown.length === 0) {
+      const empty = root.createDiv({ cls: 'ark-empty-state' });
+      empty.createDiv({ cls: 'ark-empty-title', text: '没有匹配的记忆' });
+      empty.createDiv({
+        cls: 'ark-empty-hint',
+        text: this.channel || this.keyword
+          ? '换个关键词或渠道看看。'
+          : '对话里出现值得记住的偏好或事实时，Ark 会写进这里等你确认。',
+      });
+      return;
+    }
 
     const pairs = pairReplacements(this.entries);
     const groups = groupByStatus(shown);
@@ -200,21 +210,38 @@ export class MemoryView extends ItemView {
   private renderGroup(root: HTMLElement, title: string, entries: MemoryEntry[], pairs: Map<string, MemoryEntry>): void {
     if (entries.length === 0) return;
     const titleMap: Record<string, string> = { Inferred: '推断', Confirmed: '已确认' };
-    root.createEl('h4', { text: `${titleMap[title] || title} (${entries.length})` });
+    const group = root.createDiv({ cls: 'ark-memory-group' });
+    const heading = group.createDiv({ cls: 'ark-memory-group-title' });
+    heading.createSpan({ text: titleMap[title] ?? title });
+    heading.createSpan({ cls: 'ark-memory-group-count', text: String(entries.length) });
+
     for (const entry of entries) {
-      const card = root.createDiv({ cls: 'ark-memory-row' });
-      const head = `${entry.kind} · ${entry.id}`;
-      card.createEl('div', { text: head }).style.opacity = '0.7';
-      card.createEl('div', { text: entry.text });
-      if (entry.quote) card.createEl('div', { text: `引用: ${entry.quote}` });
-      card.createEl('div', { text: `来源: ${entry.source || '无'}` });
-      if (entry.status === 'confirmed') card.createEl('div', { text: `确认方式: ${entry.confirmedVia ?? UNKNOWN_VIA}` });
+      // The status class drives the accent bar; it was styled but never applied before.
+      const card = group.createDiv({ cls: `ark-memory-row ark-memory-row-${entry.status}` });
+      card.setAttribute('data-status', entry.status);
+
+      const chips = card.createDiv({ cls: 'ark-memory-chips' });
+      if (entry.kind !== '') chips.createSpan({ cls: 'ark-memory-chip', text: entry.kind });
+      const statusChip = chips.createSpan({
+        cls: `ark-memory-chip ark-memory-chip-status ark-memory-chip-${entry.status}`,
+        text: statusLabel(entry.status),
+      });
+      // The id is what `ark trace` and the tools take, so keep it on hover rather than in the text.
+      statusChip.title = entry.id;
+      if (entry.status === 'confirmed') {
+        chips.createSpan({ cls: 'ark-memory-chip', text: entry.confirmedVia ?? UNKNOWN_VIA });
+      }
+
+      card.createDiv({ cls: 'ark-memory-text', text: entry.text });
+      if (entry.quote) card.createDiv({ cls: 'ark-memory-meta', text: `引用：${entry.quote}` });
+      card.createDiv({ cls: 'ark-memory-meta', text: `来源：${entry.source || '无'}` });
+
       if (entry.supersedes) {
         const old = pairs.get(entry.id);
         const note = card.createDiv({ cls: 'ark-memory-replaces' });
         note.createEl('div', { text: `替换 ${entry.supersedes}；确认后将删除旧条目。` });
         if (old) note.createEl('blockquote', { text: old.text });
-        else note.createEl('div', { text: '(旧条目不在此列表中)' });
+        else note.createEl('div', { text: '（旧条目不在此列表中）' });
       }
 
       const buttons = card.createDiv({ cls: 'ark-memory-buttons' });
@@ -229,5 +256,18 @@ export class MemoryView extends ItemView {
         }).open();
       buttons.createEl('button', { text: '删除', cls: 'mod-warning' }).onclick = () => this.askForget(entry);
     }
+  }
+}
+
+function statusLabel(status: string): string {
+  switch (status) {
+    case 'confirmed':
+      return '已确认';
+    case 'rejected':
+      return '已驳回';
+    case 'forgotten':
+      return '已删除';
+    default:
+      return '推断';
   }
 }

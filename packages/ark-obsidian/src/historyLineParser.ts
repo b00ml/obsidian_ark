@@ -7,6 +7,13 @@ export interface HistoryEntry {
   diff?: string;
 }
 
+export type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'context';
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  text: string;
+}
+
 // Row format of Core's `history` tool: SHA[:8]\tYYYY-MM-DD\tsubject, optionally followed by the diff.
 const ROW = /^([0-9a-f]{8})\t(\d{4}-\d{2}-\d{2})\t(.*)$/;
 const SUBJECT = /^ark\(([^)]*)\):\s*(.*)$/;
@@ -43,4 +50,33 @@ export function parseHistory(text: string): HistoryEntry[] {
   }
   closeDiff();
   return entries;
+}
+
+/**
+ * Split a unified diff into typed lines, so added and removed lines can be coloured.
+ *
+ * Order matters: the `---`/`+++` file headers start with the same characters as a removed or added
+ * line, so they are matched first.
+ */
+export function parseDiffLines(diff: string | undefined): DiffLine[] {
+  if (diff === undefined || diff === '') return [];
+
+  return diff.split('\n').map((line) => {
+    if (
+      line.startsWith('diff --git') ||
+      line.startsWith('index ') ||
+      line.startsWith('--- ') ||
+      line.startsWith('+++ ') ||
+      line.startsWith('new file') ||
+      line.startsWith('deleted file') ||
+      line.startsWith('similarity index') ||
+      line.startsWith('rename ')
+    ) {
+      return { kind: 'meta', text: line };
+    }
+    if (line.startsWith('@@')) return { kind: 'hunk', text: line };
+    if (line.startsWith('+')) return { kind: 'add', text: line };
+    if (line.startsWith('-')) return { kind: 'del', text: line };
+    return { kind: 'context', text: line };
+  });
 }

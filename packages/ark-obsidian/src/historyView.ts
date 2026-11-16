@@ -1,6 +1,6 @@
 import { ItemView, Modal, Notice, type WorkspaceLeaf } from 'obsidian';
 import { type HistoryFilter, emptyFilter, historyArgs, sourceOptions, undoArgs } from './historyFilter';
-import { type HistoryEntry, parseHistory } from './historyLineParser';
+import { type HistoryEntry, parseDiffLines, parseHistory } from './historyLineParser';
 import type { ArkMcpClient } from './mcpClient';
 import { connectionProblem } from './settings';
 import type { ArkSettings } from './settings';
@@ -20,11 +20,11 @@ class ConfirmModal extends Modal {
   onOpen(): void {
     this.contentEl.createEl('p', { text: this.message });
     const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' });
-    buttons.createEl('button', { text: 'Undo', cls: 'mod-warning' }).onclick = () => {
+    buttons.createEl('button', { text: '撤销', cls: 'mod-warning' }).onclick = () => {
       this.close();
       this.onConfirm();
     };
-    buttons.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+    buttons.createEl('button', { text: '取消' }).onclick = () => this.close();
   }
 }
 
@@ -110,11 +110,11 @@ export class HistoryView extends ItemView {
   private askUndo(): void {
     const args = undoArgs(this.entries, [...this.selected], this.filter);
     if (!args) {
-      new Notice('Select one snapshot, or a run of neighbouring snapshots with no filter set.');
+      new Notice('选一个快照，或在不设筛选时选一段连续的快照。');
       return;
     }
     const count = 'commit' in args ? 1 : this.selected.size;
-    new ConfirmModal(this.app, `Undo ${count} snapshot${count === 1 ? '' : 's'}? The undo is a new snapshot and can itself be undone.`, () =>
+    new ConfirmModal(this.app, `撤销这 ${count} 个快照？撤销本身也是一次快照，可以再撤销。`, () =>
       void this.runUndo(args),
     ).open();
   }
@@ -124,14 +124,14 @@ export class HistoryView extends ItemView {
     try {
       const outcome = parseUndoResult(await this.getClient().undo(args));
       if (outcome.kind === 'ok') {
-        new Notice(`Undid ${outcome.undone.length} snapshot${outcome.undone.length === 1 ? '' : 's'}.`);
+        new Notice(`已撤销 ${outcome.undone.length} 个快照。`);
         this.selected.clear();
         this.diffs.clear();
       } else if (outcome.kind === 'conflict') {
         this.conflicts = outcome.files;
-        new Notice('Undo conflicts with later edits. See the history panel.');
+        new Notice('撤销与后续改动冲突，详见面板里的文件列表。');
       } else {
-        new Notice(`Undo failed: ${outcome.message}`);
+        new Notice(`撤销失败：${outcome.message}`);
       }
     } catch (error) {
       new Notice(connectionProblem(error, this.getSettings()));
@@ -169,26 +169,55 @@ export class HistoryView extends ItemView {
     if (this.problem) root.createEl('p', { text: this.problem, cls: 'mod-warning' });
     if (this.conflicts.length > 0) {
       const box = root.createDiv({ cls: 'ark-conflicts' });
-      box.createEl('strong', { text: '撤销时在这些文件中遇到冲突:' });
+      box.createEl('strong', { text: '撤销时在这些文件中遇到冲突：' });
       const list = box.createEl('ul');
       for (const file of this.conflicts) list.createEl('li', { text: file });
     }
-    if (!this.problem && this.entries.length === 0) root.createEl('p', { text: '没有匹配的 Ark 快照。' });
+    if (!this.problem && this.entries.length === 0) {
+      const empty = root.createDiv({ cls: 'ark-empty-state' });
+      empty.createDiv({ cls: 'ark-empty-title', text: '没有匹配的 Ark 快照' });
+      empty.createDiv({ cls: 'ark-empty-hint', text: '每轮写入都会留一个快照。换个筛选条件，或先在对话里让 Ark 改一篇笔记。' });
+      return;
+    }
 
+    // One timeline, newest first: the date is the rail's tick, the badge says who wrote it.
+    const list = root.createDiv({ cls: 'ark-history-list' });
     for (const entry of this.entries) {
-      const row = root.createDiv({ cls: 'ark-history-row' });
-      const box = row.createEl('input', { type: 'checkbox' });
+      const row = list.createDiv({ cls: 'ark-history-entry' });
+      const box = row.createEl('input', { type: 'checkbox', cls: 'ark-history-check' });
       box.checked = this.selected.has(entry.sha);
+      box.setAttribute('aria-label', `选择 ${entry.date} 的快照`);
       box.onchange = () => {
         if (box.checked) this.selected.add(entry.sha);
         else this.selected.delete(entry.sha);
         this.render();
       };
-      const label = row.createEl('span', { text: ` ${entry.date}  [${entry.source}]  ${entry.summary} ` });
-      label.onclick = () => void this.expand(entry);
-      label.style.cursor = 'pointer';
-      if (this.expanded.has(entry.sha)) {
-        row.createEl('pre', { text: this.diffs.get(entry.sha) ?? 'Loading…' });
+
+      const body = row.createDiv({ cls: 'ark-history-body' });
+      const head = body.createDiv({ cls: 'ark-history-head' });
+      head.onclick = () => void this.expand(entry);
+      head.createSpan({ cls: 'ark-history-when', text: entry.date });
+      if (entry.source !== '') {
+        const badge = head.createSpan({ cls: 'ark-history-badge', text: entry.source });
+        badge.dataset.source = entry.source;
+      }
+      head.createSpan({ cls: 'ark-history-summary', text: entry.summary });
+
+      if (!this.expanded.has(entry.sha)) continue;
+      const diff = this.diffs.get(entry.sha);
+      if (diff === undefined) {
+        body.createDiv({ cls: 'ark-history-diff ark-history-diff-pending', text: '载入中…' });
+        continue;
+      }
+      const pre = body.createEl('pre', { cls: 'ark-history-diff' });
+      const lines = parseDiffLines(diff);
+      if (lines.length === 0) {
+        pre.createSpan({ cls: 'ark-history-diff-empty', text: diff });
+        continue;
+      }
+      for (const line of lines) {
+        // One block element per line, so each can carry its own colour and background.
+        pre.createSpan({ cls: `ark-history-line ark-history-line-${line.kind}`, text: line.text === '' ? ' ' : line.text });
       }
     }
   }

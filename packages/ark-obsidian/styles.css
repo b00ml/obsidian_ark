@@ -718,36 +718,149 @@ body {
   font-size: var(--ark-text-sm);
 }
 
-.ark-history-row {
+/* One timeline, newest first. The rail lives on the container so every row stays flat. */
+.ark-history-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding-left: var(--ark-space-4);
+}
+
+.ark-history-list::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--ark-border-soft);
+}
+
+.ark-history-entry {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: var(--ark-space-2);
   padding: var(--ark-space-2) 0;
-  border-bottom: 1px solid var(--ark-border-soft);
   font-size: var(--ark-text-sm);
 }
 
-.ark-history-row > input[type="checkbox"] {
-  margin-top: 3px;
-  flex: none;
+/* The rail's tick — a dot, not a bullet: the date next to it carries the meaning. */
+.ark-history-entry::before {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--ark-space-4) + 2px);
+  top: 12px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ark-bg);
+  border: 1px solid var(--ark-border);
 }
 
-.ark-history-row > span {
+.ark-history-check {
+  flex: none;
+  margin-top: 2px;
+}
+
+.ark-history-body {
   flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.ark-history-row pre {
+.ark-history-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ark-space-2);
+  cursor: pointer;
+}
+
+.ark-history-when {
+  flex: none;
+  font-family: var(--ark-font-mono);
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-faint);
+}
+
+.ark-history-badge {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--ark-border-soft);
+  border-radius: 999px;
+  background: var(--ark-bg-sunken);
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-muted);
+}
+
+/* Who wrote the snapshot: the panel itself, the server's agent, or an external host. */
+.ark-history-badge[data-source='obsidian'] {
+  color: var(--ark-accent);
+  border-color: color-mix(in srgb, var(--ark-accent) 40%, var(--ark-border-soft));
+}
+
+.ark-history-badge[data-source='ark-agent'] {
+  color: var(--ark-text-muted);
+}
+
+.ark-history-badge[data-source='deepseek-harness'],
+.ark-history-badge[data-source='claude'] {
+  color: var(--ark-ok);
+  border-color: color-mix(in srgb, var(--ark-ok) 40%, var(--ark-border-soft));
+}
+
+.ark-history-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ark-history-diff {
   margin: 4px 0 0;
-  padding: var(--ark-space-2);
+  padding: var(--ark-space-2) var(--ark-space-3);
   border-radius: var(--ark-radius-sm);
   background: var(--ark-bg-sunken);
   font-family: var(--ark-font-mono);
   font-size: var(--ark-text-xs);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  line-height: 1.5;
+  white-space: pre;
+  max-height: 260px;
+  overflow: auto;
   color: var(--ark-text-muted);
+}
+
+.ark-history-diff-pending,
+.ark-history-diff-empty {
+  color: var(--ark-text-faint);
+  white-space: pre-wrap;
+}
+
+/* Block, so a line's tint spans the full width of the box. */
+.ark-history-line {
+  display: block;
+  padding: 0 var(--ark-space-1);
+}
+
+.ark-history-line-add {
+  color: var(--ark-ok);
+  background: color-mix(in srgb, var(--ark-ok) 12%, transparent);
+}
+
+.ark-history-line-del {
+  color: var(--ark-danger);
+  background: color-mix(in srgb, var(--ark-danger) 12%, transparent);
+}
+
+.ark-history-line-hunk {
+  color: var(--ark-accent);
+}
+
+.ark-history-line-meta {
+  color: var(--ark-text-faint);
 }
 
 .ark-conflicts {
@@ -760,6 +873,70 @@ body {
 }
 
 /* ----------------------------------------------------------------- memory -- */
+
+.ark-memory-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+  margin-bottom: var(--ark-space-4);
+}
+
+.ark-memory-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ark-space-2);
+  font-size: var(--ark-text-sm);
+  font-weight: 600;
+  color: var(--ark-text-muted);
+}
+
+.ark-memory-group-count {
+  font-family: var(--ark-font-mono);
+  font-size: var(--ark-text-xs);
+  font-weight: 400;
+  color: var(--ark-text-faint);
+}
+
+.ark-memory-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ark-space-1);
+}
+
+.ark-memory-chip {
+  padding: 0 6px;
+  border: 1px solid var(--ark-border-soft);
+  border-radius: 999px;
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1.75;
+}
+
+.ark-memory-chip-confirmed {
+  color: var(--ark-ok);
+  border-color: color-mix(in srgb, var(--ark-ok) 40%, var(--ark-border-soft));
+}
+
+.ark-memory-chip-inferred {
+  color: var(--ark-warn);
+  border-color: color-mix(in srgb, var(--ark-warn) 40%, var(--ark-border-soft));
+}
+
+.ark-memory-chip-rejected,
+.ark-memory-chip-forgotten {
+  color: var(--ark-text-faint);
+}
+
+.ark-memory-text {
+  line-height: 1.6;
+  color: var(--ark-text);
+}
+
+.ark-memory-meta {
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-faint);
+}
 
 .ark-memory-row {
   position: relative;
@@ -883,10 +1060,24 @@ body {
 /* ------------------------------------------------------------------ misc -- */
 
 .ark-empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
   padding: var(--ark-space-8) var(--ark-space-4);
   text-align: center;
   color: var(--ark-text-faint);
   font-size: var(--ark-text-sm);
+}
+
+.ark-empty-title {
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-base);
+}
+
+.ark-empty-hint {
+  max-width: 42ch;
+  margin: 0 auto;
+  line-height: 1.6;
 }
 
 .ark-settings-panel .setting-item {
