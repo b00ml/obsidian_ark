@@ -17,6 +17,7 @@ from ark_core.config import Config
 from ark_core.paths import resolve_for_write
 
 _current_operation_id: ContextVar[str | None] = ContextVar("ark_operation_id", default=None)
+_current_session_id: ContextVar[str | None] = ContextVar("ark_session_id", default=None)
 
 
 @dataclass
@@ -45,18 +46,24 @@ _operations: dict[tuple[Path, str], OperationState] = {}
 
 
 @contextmanager
-def operation_scope(vault: Path, op_id: str | None, host: str = "ark-agent"):
-    """Bind ownership at trusted request dispatch; worker threads inherit this context."""
+def operation_scope(vault: Path, op_id: str | None, host: str = "ark-agent", session: str | None = None):
+    """Bind ownership at trusted request dispatch; worker threads inherit this context.
+
+    `session` is the chat session a trusted in-process call belongs to (for model budget
+    attribution); external callers cannot set it and plugin-owned requests leave it empty.
+    """
     if op_id:
         key = (vault.resolve(), op_id)
         with WRITE_LOCK:
             if key not in _operations:
                 _operations[key] = OperationState(operation_id=op_id, vault=key[0], host=host)
     token = _current_operation_id.set(op_id)
+    session_token = _current_session_id.set(session)
     try:
         yield
     finally:
         _current_operation_id.reset(token)
+        _current_session_id.reset(session_token)
 
 
 def _persist_operation_state(vault: Path, state: OperationState) -> None:
@@ -134,6 +141,11 @@ def recover_incomplete_operations(vault: Path) -> None:
 def get_operation_id() -> str | None:
     """Get the current operation ID, if any."""
     return _current_operation_id.get()
+
+
+def get_session_id() -> str | None:
+    """Get the chat session this trusted in-process call belongs to, if any."""
+    return _current_session_id.get()
 
 
 def pause_operation(operation_id: str) -> bool:

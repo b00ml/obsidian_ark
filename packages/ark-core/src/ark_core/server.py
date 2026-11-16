@@ -35,13 +35,17 @@ class ArkServer(MCPServer):
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
         # Metadata carries ownership only inside a server runner we created. A
         # client's ContextVar cannot cross the MCP streams; bind it here instead.
-        op_id = None
+        op_id = session_id = None
         if _trusted_inprocess.get() and context is not None:
             meta = context.request_context.meta
-            value = meta.get("ark/operation") if meta else None
-            if isinstance(value, str):
-                op_id = value
-        with history.operation_scope(self.config.vault, op_id):
+            if meta:
+                value = meta.get("ark/operation")
+                if isinstance(value, str):
+                    op_id = value
+                value = meta.get("ark/session")
+                if isinstance(value, str):
+                    session_id = value
+        with history.operation_scope(self.config.vault, op_id, session=session_id):
             if self.extensions.owns(name):
                 return await self.extensions.call(name, arguments)
             return await super().call_tool(name, arguments, context)
@@ -165,7 +169,7 @@ def serve(config: Config) -> None:
 
         v1_app = FastAPI()
         v1_app.include_router(create_router(config, session_manager, usage_tracker))
-        plugin_host = PluginHost(server)
+        plugin_host = PluginHost(server, usage_tracker)
         v1_app.include_router(plugin_host.router())
         app.mount("/", v1_app)  # the router already carries the /v1 prefix
     except ImportError:

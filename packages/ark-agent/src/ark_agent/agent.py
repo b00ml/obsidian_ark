@@ -693,8 +693,11 @@ Respond with JSON only:
             if client:
                 result = await client.call_tool(mcp_tool_name, arguments)
             else:
-                # ark-core writes of one turn share an operation, committed as one snapshot
-                result = await session.call_tool(mcp_tool_name, arguments, meta={"ark/operation": state.op_id})
+                # ark-core writes of one turn share an operation, committed as one snapshot;
+                # the session rides along so plugin model calls count into this session's budget
+                result = await session.call_tool(
+                    mcp_tool_name, arguments, meta={"ark/operation": state.op_id, "ark/session": self.session_id}
+                )
             return self._format_tool_result(result), not getattr(result, "isError", False)
         except Exception as e:
             return f"Error: {str(e)}", False
