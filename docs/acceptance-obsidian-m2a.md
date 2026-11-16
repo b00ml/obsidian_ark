@@ -18,6 +18,7 @@
 
 - 一个干净的验收 vault（`ark init`，git 仓库），例如 `E:\vibe_coding\ark-v2\accept-vault`，并已用 Obsidian 打开。
 - vault 的 `ark.toml` 配了 `[model] chat`（可选 `chat_api_base`）和 `[model] extract`，对应的 API key 在 `.env`。
+- 同一个 `ark.toml` 还要配预算：`[budget.agent] session_tokens`（或 `daily_tokens`）和 `[budget.extract] daily_tokens`。缺 agent 预算时 `/v1/*` 直接返回 `403 No agent budget configured`，缺 extract 预算时 `checkpoint` 的抽取会静默跳过——两者都不会报错到面板上，只会在步骤里表现为"没反应"。
 - vault 里有几条可供总结和整理的笔记，其中至少一条在可写目录，一条在只读目录；`ark/memory/` 里有至少 3 条 `inferred` 记忆（可先用 Claude Code 或 `remember` 造出来），其中一条 `confirmed` 且 `via: obsidian`。
 - 启动 Core：
 
@@ -41,7 +42,7 @@ npm run build
 
 ## 预检（任何一项失败就停）
 
-- P1：`ark serve` 正常启动，日志里能看到 agent 已加载；`GET /v1/models` 返回聊天模型。
+- P1：`ark serve` 正常启动，`GET /v1/models`（带 token）返回聊天模型，不带 token 时返回 401。ark 没有单独的 `/health`，也没有"agent 已加载"的日志行；`/v1/models` 能返回 `data[0].id` 就是 agent 挂上了（`ark-agent` 装不上时这个路由会 404）。
 - P2：Obsidian 里 Ark 插件已启用，四个视图（聊天、记忆、历史、设置）都能打开，没有控制台报错。
 - P3：记录起点：`git -C <vault> log --format="%h %s" -3` 和 `ls <vault>\ark`。
 
