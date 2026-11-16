@@ -2,6 +2,7 @@ import { Notice, Setting, requestUrl } from 'obsidian';
 import type ArkPlugin from '../main';
 import { applyModelConfig, testConnection, type ModelProfile } from '../modelConfig';
 import { isServeRunning, serveHealthy, startServe, stopServe } from '../serverControl';
+import { renderPluginSettings } from './pluginSettingsPanel';
 
 // Obsidian plugin environment — must use require() for Node.js built-ins
 declare const require: (id: string) => any;
@@ -25,9 +26,15 @@ export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void
     }
   };
   showPlugins();
+  // Plugin-declared settings, one block per declaring plugin; the catalog refresh also
+  // refreshes these because enabling/disabling changes which blocks exist.
+  const pluginSettingsSection = panel.createDiv({ cls: 'ark-settings-section' });
+  const renderDeclaredSettings = () => { void renderPluginSettings(pluginSettingsSection, plugin.pluginViews); };
+  renderDeclaredSettings();
   pluginsSection.createEl('button', { text: '刷新插件状态' }).onclick = async () => {
     await plugin.pluginViews.refresh();
     showPlugins();
+    renderDeclaredSettings();
   };
 
   // Server section

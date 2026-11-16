@@ -12,6 +12,8 @@ export interface PluginStatus {
   state: string;
   error: string | null;
   view: string | null;
+  /** The plugin declared settings, so `/v1/plugins/<name>/settings` exists. */
+  settings: boolean;
 }
 
 interface ViewContext {
@@ -63,6 +65,11 @@ export class PluginViews {
       throw Error(detail ? `${detail} (HTTP ${result.status})` : `Ark plugins: HTTP ${result.status}`);
     }
     return result;
+  }
+
+  /** Authenticated plugin JSON request for the base panels; rejects with the server's error detail. */
+  async fetchJson(path: string, init?: RequestInit): Promise<unknown> {
+    return (await this.request(path, init)).json();
   }
 
   private clear(): void {
