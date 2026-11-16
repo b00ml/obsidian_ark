@@ -9,6 +9,7 @@ import sys
 import tomllib
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -27,6 +28,7 @@ TRUST_NOTICE = "Enabled plugins run with Ark's process permissions; only enable 
 SETTINGS_NOTE = "settings.md"
 CONTEXT_NOTE = "context.md"
 NOTIFICATIONS_NOTE = "notifications.md"
+SCHEDULE_NOTE = "scheduler.md"
 SETTING_TYPES = ("string", "number", "boolean")
 
 
@@ -339,6 +341,55 @@ class PluginLLM:
         return content
 
 
+class _ScheduleProgress:
+    """One registration's handled-through moment, kept in the plugin's own `scheduler.md`.
+
+    The note's frontmatter maps the schedule id to the latest moment whose trigger the
+    plugin has handled, read and written through the serving clock. This is the
+    authoritative catch-up state: plain Markdown under the normal vault writes and undo
+    rules, never a private database - and a hand edit or deletion that loses it reads as a
+    fresh registration, which re-anchors instead of replaying history.
+    """
+
+    def __init__(self, ctx, id):
+        self.ctx, self.id = ctx, id
+
+    def _path(self):
+        return resolve_in_vault(self.ctx.host.server.config.vault,
+                                f"{self.ctx.vault.root}/{SCHEDULE_NOTE}")
+
+    async def load(self):
+        """The stored handled-through moment, or None when this registration is fresh."""
+        if not self._path().is_file():
+            return None
+        note = self.ctx.vault._own(SCHEDULE_NOTE)  # the note's vault-relative path
+        value = _frontmatter_props(await self.ctx.vault.read(note)).get(self.id)
+        if isinstance(value, datetime):
+            return value if value.tzinfo else None
+        if isinstance(value, str):
+            try:
+                stored = datetime.fromisoformat(value)
+            except ValueError:
+                return None
+            return stored if stored.tzinfo else None
+        return None
+
+    async def save(self, moment):
+        """Record the handled-through moment inside the calling operation, or a fresh one.
+
+        A run's save joins that run's `plugin:<name>` operation, so the progress lands in
+        the same snapshot as the work it settles; the startup anchor opens its own.
+        """
+        async def write():
+            if self._path().is_file():
+                await self.ctx.vault.set_props(SCHEDULE_NOTE, {self.id: moment.isoformat()})
+            else:
+                body = yaml.safe_dump({self.id: moment.isoformat()}, sort_keys=False, allow_unicode=True)
+                await self.ctx.vault.write(SCHEDULE_NOTE, f"---\n{body}---\n", mode="overwrite")
+
+        await self.ctx._scoped(write, f"scheduled {self.id} progress")()
+
+
 class PluginContext:
     def __init__(self, host, plugin):
         self.host, self.plugin = host, plugin
@@ -409,7 +460,7 @@ class PluginContext:
         self.host.routes[key] = self._scoped(callback, f"{method.upper()} {path}")
         return self._retain(lambda: self.host.routes.pop(key, None))
 
-    def schedule(self, id, expression, callback, *, timezone="UTC"):
+    def schedule(self, id, expression, callback, *, timezone="UTC", catch_up=False):
         """Register one cron job for this plugin; the returned disposer stops it.
 
         The job runs inside its own `plugin:<name>` operation unless a chat turn owns one.
@@ -417,12 +468,28 @@ class PluginContext:
         flight is skipped, not queued - and the first fire is the next matching time after
         registration, never a replay. A failed run is reported in the service log and the
         next trigger still runs.
+
+        With `catch_up` the job also survives downtime: the handled-through moment lives in
+        this plugin's `scheduler.md`, a fresh registration anchors it at registration time,
+        and after a restart one run merges every trigger missed since - a completed trigger
+        is never repeated. Each completed run records its moment in the same operation, so a
+        run killed mid-flight stays unhandled and the next start catches it up once; killed
+        external side effects are therefore at-least-once, never claimed exactly-once.
         """
         if not callable(callback):
             raise ValueError("schedule callback must be callable")
+        progress = _ScheduleProgress(self, id) if catch_up else None
+
+        async def managed():
+            result = callback()  # sync and coroutine callbacks register alike (ticket 06 contract)
+            if inspect.isawaitable(result):
+                await result
+            if progress is not None:
+                await progress.save(self.clock())  # handled through this run, in its operation
+
         return self._retain(self.host.scheduler.register(
-            f"{self.plugin.name}:{id}", expression, self._scoped(callback, f"scheduled {id}"),
-            timezone=timezone))
+            f"{self.plugin.name}:{id}", expression, self._scoped(managed, f"scheduled {id}"),
+            timezone=timezone, progress=progress))
 
     async def context(self, content):
         """Publish this plugin's `context.md` in its own data directory; Core's `resume`

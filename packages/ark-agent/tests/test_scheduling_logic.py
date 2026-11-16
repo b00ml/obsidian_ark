@@ -1,8 +1,9 @@
 """Scheduling time computation and the per-job run rules, as pure logic.
 
-These supplement the real-service scenarios (`test_schedule_serve.py`): timezone offsets,
-critical moments, overlapping triggers and registration validation are choreographed here
-against an injected clock, because real time cannot cross a boundary on demand.
+These supplement the real-service scenarios (`test_schedule_serve.py`,
+`test_restart_catchup_serve.py`): timezone offsets, critical moments, restart windows,
+folded catch-ups and registration validation are choreographed here against an injected
+clock, because real time cannot cross a boundary on demand.
 """
 
 import asyncio
@@ -11,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ark_agent.scheduling import Scheduler, next_fire
+from ark_agent.scheduling import Scheduler, missed_a_trigger, next_fire
 
 T0 = datetime(2026, 11, 17, 10, 0, 20, tzinfo=timezone.utc)  # 20s past a minute boundary
 
@@ -154,5 +155,151 @@ def test_disposer_stops_the_job_and_registration_never_replays_the_past():
         await disposer()
         await step(clock, stepper, 60)
         assert fired == [datetime(2026, 11, 17, 10, 1, tzinfo=timezone.utc)]  # the loop is gone
+
+    asyncio.run(scenario())
+
+
+class FakeProgress:
+    """A progress store the test answers by hand; every save call is recorded."""
+
+    def __init__(self, handled):
+        self.handled = handled
+        self.saved = []
+
+    async def load(self):
+        return self.handled
+
+    async def save(self, moment):
+        self.saved.append(moment)
+
+
+def test_a_trigger_missed_in_the_restart_window_and_the_moments_that_do_not_count():
+    """The whole catch-up decision: one boolean - was a due moment left unhandled.
+
+    A moment at the window's start (`after`) is the handled trigger itself and does not
+    count; a moment at its end (`before`) does, so a boundary landing exactly on the
+    restart decision is caught up; every missed moment inside folds into that one boolean
+    and therefore into one run.
+    """
+    utc = timezone.utc
+    handled = datetime(2026, 11, 17, 10, 0, 30, tzinfo=utc)
+    assert missed_a_trigger("* * * * *", utc, handled, datetime(2026, 11, 17, 10, 1, 20, tzinfo=utc))
+    assert missed_a_trigger("* * * * *", utc, handled, datetime(2026, 11, 17, 10, 1, 0, tzinfo=utc))
+    assert missed_a_trigger("* * * * *", utc, handled, datetime(2026, 11, 17, 12, 0, tzinfo=utc))
+    assert not missed_a_trigger("* * * * *", utc, handled, datetime(2026, 11, 17, 10, 0, 40, tzinfo=utc))
+    assert not missed_a_trigger("* * * * *", utc, handled, handled)
+
+    hourly = "0 * * * *"
+    assert missed_a_trigger(hourly, utc, datetime(2026, 11, 17, 9, 30, tzinfo=utc),
+                            datetime(2026, 11, 17, 11, 0, tzinfo=utc))
+    assert not missed_a_trigger(hourly, utc, datetime(2026, 11, 17, 10, 0, 30, tzinfo=utc),
+                                datetime(2026, 11, 17, 10, 50, tzinfo=utc))
+
+
+def test_the_restart_window_is_judged_in_the_schedule_timezone_and_across_a_dst_switch():
+    shanghai = ZoneInfo("Asia/Shanghai")
+    daily = "30 9 * * *"  # 09:30 Shanghai = 01:30 UTC
+    handled = datetime(2026, 11, 17, 0, 30, tzinfo=timezone.utc)
+    assert not missed_a_trigger(daily, shanghai, handled, datetime(2026, 11, 17, 1, 0, tzinfo=timezone.utc))
+    assert missed_a_trigger(daily, shanghai, handled, datetime(2026, 11, 17, 2, 0, tzinfo=timezone.utc))
+
+    berlin = ZoneInfo("Europe/Berlin")  # 2026-03-29 switches CET to CEST at 02:00 local
+    handled = datetime(2026, 3, 29, 6, 15, tzinfo=timezone.utc)  # 08:15 local, before that day's 09:00
+    assert not missed_a_trigger("0 9 * * *", berlin, handled, datetime(2026, 3, 29, 6, 45, tzinfo=timezone.utc))
+    assert missed_a_trigger("0 9 * * *", berlin, handled, datetime(2026, 3, 29, 7, 30, tzinfo=timezone.utc))
+    # the 09:00 fire holds local wall time across the switch: 07:00 UTC on the CEST day
+
+
+def test_the_window_judgment_reads_the_registration_current_expression():
+    """A plan changed between restarts judges the downtime with its new expression."""
+    handled = datetime(2026, 11, 17, 10, 0, tzinfo=timezone.utc)
+    restart = datetime(2026, 11, 17, 10, 5, tzinfo=timezone.utc)
+    assert missed_a_trigger("* * * * *", timezone.utc, handled, restart)
+    assert not missed_a_trigger("0 * * * *", timezone.utc, handled, restart)
+
+
+def test_startup_anchors_a_fresh_registration_and_catches_up_a_missed_window_once():
+    async def scenario():
+        clock = FakeClock(T0)
+        stepper = Stepper()
+        scheduler = Scheduler(clock=clock.now, sleep=stepper.sleep)
+        runs = []
+
+        def recorder(name):
+            async def tick():
+                runs.append((name, clock.now()))
+            return tick
+
+        fresh = FakeProgress(None)  # a first registration: no stored moment
+        stale = FakeProgress(datetime(2026, 11, 17, 9, 58, tzinfo=timezone.utc))  # 09:59 and 10:00 missed
+        current = FakeProgress(datetime(2026, 11, 17, 10, 0, 30, tzinfo=timezone.utc))  # nothing missed yet
+        disposers = [scheduler.register(name, "* * * * *", recorder(name), progress=store)
+                     for name, store in (("fresh", fresh), ("stale", stale), ("current", current))]
+        await asyncio.sleep(0.02)
+
+        assert fresh.saved == [T0]  # the anchor is the registration moment: no history replay
+        assert stale.saved == [] and current.saved == []
+        assert runs == [("stale", T0)]  # one catch-up run started at once, before any boundary
+
+        await step(clock, stepper, 40)  # 10:01:00 — every job fires its regular trigger
+        boundary = datetime(2026, 11, 17, 10, 1, tzinfo=timezone.utc)
+        assert runs == [("stale", T0), ("fresh", boundary), ("stale", boundary), ("current", boundary)]
+        for disposer in disposers:
+            await disposer()
+
+    asyncio.run(scenario())
+
+
+def test_the_catch_up_run_blocks_triggers_and_a_stop_lets_it_finish():
+    async def scenario():
+        clock = FakeClock(T0)
+        stepper = Stepper()
+        scheduler = Scheduler(clock=clock.now, sleep=stepper.sleep)
+        gate = asyncio.Event()
+        held = []
+
+        async def hold():
+            held.append(clock.now())
+            await gate.wait()
+
+        stale = FakeProgress(datetime(2026, 11, 17, 9, 58, tzinfo=timezone.utc))
+        scheduler.register("hold", "* * * * *", hold, progress=stale)
+        await asyncio.sleep(0.02)  # the catch-up run is in flight and holds the only slot
+        assert held == [T0] and stale.saved == []
+
+        draining = asyncio.create_task(scheduler.drain())  # no further triggers, then the run
+        await asyncio.sleep(0.02)
+        await step(clock, stepper, 40)  # 10:01:00 arrives mid-run: skipped, the loop is already gone
+        gate.set()  # the run finishes and settles its writes before the stop returns
+        await draining
+        assert held == [T0]  # completed, not cancelled
+
+    asyncio.run(scenario())
+
+
+def test_a_broken_progress_store_is_survived_and_the_job_still_fires():
+    async def scenario():
+        clock = FakeClock(T0)
+        stepper = Stepper()
+        scheduler = Scheduler(clock=clock.now, sleep=stepper.sleep)
+        fired = []
+
+        async def tick():
+            fired.append(clock.now())
+
+        class Broken:
+            async def load(self):
+                raise RuntimeError("unreadable")
+
+            async def save(self, moment):
+                raise RuntimeError("unwritable")
+
+        disposer = scheduler.register("tick", "* * * * *", tick, progress=Broken())
+        await asyncio.sleep(0.02)
+        assert fired == []  # no catch-up: the decision failed and was reported, not fatal
+
+        await step(clock, stepper, 40)  # 10:01:00 — the loop lives on
+        assert fired == [datetime(2026, 11, 17, 10, 1, tzinfo=timezone.utc)]
+        await disposer()
 
     asyncio.run(scenario())
