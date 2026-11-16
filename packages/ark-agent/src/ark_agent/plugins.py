@@ -1,19 +1,23 @@
 """One service-owned Ark plugin host. Disabled plugins are declaration-only."""
 
+import functools
 import importlib.util
 import inspect
 import re
 import sys
 import tomllib
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from starlette.responses import FileResponse, JSONResponse
 
+from ark_core import history
 from ark_core.inprocess import connect_inprocess
-from ark_core.paths import resolve_in_vault
+from ark_core.paths import PathGuardError, resolve_in_vault
 
 ARK_PLUGIN_VERSION = "0.1"
 TRUST_NOTICE = "Enabled plugins run with Ark's process permissions; only enable reviewed code."
@@ -91,11 +95,23 @@ def discover(config) -> list[Plugin]:
 
 
 class PluginVault:
-    """Guarded enumeration and MCP reads; writes arrive in the next task slice."""
+    """Guarded reads and writes inside this plugin's own data directory."""
 
     def __init__(self, server, name):
         self.server = server
+        self.name = name
         self.root = f"{server.config.data_dir}/{name}"
+
+    def _own(self, path: str) -> str:
+        """Vault-relative target for `path`; it must stay inside this plugin's directory."""
+        root = resolve_in_vault(self.server.config.vault, self.root)
+        try:
+            target = resolve_in_vault(self.server.config.vault, f"{self.root}/{path}")
+        except PathGuardError as e:
+            raise ValueError(str(e)) from None
+        if not target.is_relative_to(root):
+            raise ValueError(f"plugins may only write inside their own data directory: {path}")
+        return target.relative_to(self.server.config.vault.resolve()).as_posix()
 
     def paths(self):
         directory = resolve_in_vault(self.server.config.vault, self.root)
@@ -109,6 +125,21 @@ class PluginVault:
             raise ValueError(result.content[0].text)
         return result.content[0].text
 
+    async def write(self, path, content):
+        """Create one Markdown note inside this plugin's directory, within the active operation."""
+        op_id = history.get_operation_id()
+        if not op_id:
+            raise ValueError("plugin vault writes run inside a plugin operation, not bare")
+        rel = self._own(path)
+        async with connect_inprocess(self.server) as client:
+            result = await client.call_tool(
+                "write", {"path": rel, "content": content, "mode": "create", "host": f"plugin:{self.name}"},
+                meta={"ark/operation": op_id},
+            )
+        if result.is_error:
+            raise ValueError(result.content[0].text)
+        return rel
+
 
 class PluginContext:
     def __init__(self, host, plugin):
@@ -119,11 +150,47 @@ class PluginContext:
         self.plugin.disposers.append(disposer)
         return disposer
 
+    def _scoped(self, callback, summary):
+        """Run one plugin entry as its own `plugin:<name>` operation unless a chat turn owns one.
+
+        In a chat turn the writes join the turn's existing operation and the turn commits them.
+        A direct call (plugin HTTP or an external MCP tool call) commits its writes as one
+        snapshot when the call ends; a refusal keeps what was already written and says so.
+        """
+        @functools.wraps(callback)
+        async def scoped(*arguments, **keywords):
+            if history.get_operation_id() is not None:
+                try:
+                    result = callback(*arguments, **keywords)
+                    return await result if inspect.isawaitable(result) else result
+                except ValueError as error:
+                    raise ToolError(str(error)) from error
+            vault = self.host.server.config.vault
+            op_id = str(uuid.uuid4())
+            with history.operation_scope(vault, op_id, host=f"plugin:{self.plugin.name}"):
+                try:
+                    result = callback(*arguments, **keywords)
+                    result = await result if inspect.isawaitable(result) else result
+                except ValueError as error:
+                    finished = history.finish_operation(vault, op_id, summary)
+                    if finished["commit"]:
+                        raise ToolError(
+                            f"{error}; {finished['files']} file(s) written before the failure were committed "
+                            f"as snapshot {finished['commit'][:8]} and can be undone, not rolled back"
+                        ) from error
+                    raise ToolError(str(error)) from error
+                except Exception:
+                    history.finish_operation(vault, op_id, summary)  # a crash still keeps its writes for undo
+                    raise
+                history.finish_operation(vault, op_id, summary)
+                return result
+        return scoped
+
     def tools(self, name, callback, *, description, readonly=False):
         tool_name = f"{self.plugin.name}_{name}"
         if tool_name in self.host.taken:
             raise ValueError(f"tool name conflict: {tool_name}")
-        self.host.server.add_tool(callback, name=tool_name, description=description,
+        self.host.server.add_tool(self._scoped(callback, tool_name), name=tool_name, description=description,
                                   annotations=ToolAnnotations(read_only_hint=readonly))
         self.host.taken.add(tool_name)
 
@@ -139,7 +206,7 @@ class PluginContext:
         key = (self.plugin.name, method.upper(), path)
         if key in self.host.routes:
             raise ValueError(f"HTTP route conflict: {path}")
-        self.host.routes[key] = callback
+        self.host.routes[key] = self._scoped(callback, f"{method.upper()} {path}")
         return self._retain(lambda: self.host.routes.pop(key, None))
 
 
@@ -214,6 +281,6 @@ class PluginHost:
             try:
                 result = callback(request)
                 return await result if inspect.isawaitable(result) else result
-            except ValueError as e:
+            except (ValueError, ToolError) as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
         return router
