@@ -23,7 +23,7 @@ def _sessions(args) -> None:
             return
         for row in rows:
             print(f"{row['session_id'][:8]}  {row['updated_at'][:16]}  {row['turns']:>2} 轮  "
-                  f"{row['tokens']:>7} tok  {row['title']}")
+                  f"{row['tokens']:>7} tok  {row['title'] or '（未命名）'}")
         return
     if args.session_command == "show":
         record = load(args.vault, args.session_id)

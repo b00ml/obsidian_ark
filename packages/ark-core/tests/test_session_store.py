@@ -48,9 +48,14 @@ def test_a_long_first_message_is_shortened(tmp_path: Path) -> None:
     assert record["title"].endswith("…")
 
 
-def test_no_user_text_falls_back_to_the_time(tmp_path: Path) -> None:
+def test_no_user_text_leaves_the_title_empty_instead_of_a_timestamp(tmp_path: Path) -> None:
     record = session_store.append_turn(tmp_path, "s1", _turn(""))
-    assert record["title"].endswith("的对话")
+    assert record["title"] == ""
+    assert record["title_source"] == "auto"
+
+    # The next turn that says something names it; the empty one never becomes a date.
+    record = session_store.append_turn(tmp_path, "s1", _turn("第二个问题"))
+    assert record["title"] == "第二个问题"
 
 
 def test_a_title_the_user_chose_survives_later_turns(tmp_path: Path) -> None:

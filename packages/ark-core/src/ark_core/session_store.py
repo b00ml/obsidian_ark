@@ -33,14 +33,19 @@ def _now() -> str:
 
 
 def auto_title(turns: list[dict]) -> str:
-    """The first thing the user said, shortened; a timestamp when they said nothing."""
+    """The first thing the user said, shortened. Never a timestamp.
+
+    A date says nothing about what the conversation was about, and two conversations in the same
+    minute would look identical in the drawer. When there is nothing to quote yet the title stays
+    deliberately empty, so the caller (and the panel) can show its own "unnamed" wording.
+    """
     for turn in turns:
         text = str(turn.get("user") or "").strip()
         if text == "":
             continue
         flat = " ".join(text.split())
         return flat if len(flat) <= TITLE_CHARS else f"{flat[:TITLE_CHARS]}…"
-    return f"{datetime.now().strftime('%Y-%m-%d %H:%M')} 的对话"
+    return ""
 
 
 def _session_id_from(path: Path) -> str:
