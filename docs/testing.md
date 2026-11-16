@@ -33,6 +33,7 @@ python -m uv run --all-packages --group dev ruff check packages evals
 - 记忆抽取的测试用 `fake_model` 夹具：测试进程里的假 OpenAI 兼容端点（`FakeModel`）。把 `extract_api_base` 指向它的 `.api_base`；`.content` 是模型的回复（`.reply_with(候选列表)` 按抽取格式 `{text, kind, quote}` 生成），`.status` 设成 HTTP 错误码时返回错误，`.hang` 为真时一直不回答，`.tokens` 是它报告的用量，`.requests` 记录 Core 发来的每次请求（`headers`、`body`）。
 - 环境变量 `ARK_EXTRACT_TIMEOUT_SECONDS` 仅用于测试：缩短抽取调用的超时（默认 30 秒），让假模型挂起的用例不必等满。通过 `start_ark(env=...)` 传入。
 - 环境变量 `ARK_AGENT_PENDING_EXPIRY_SECONDS` 仅用于测试：缩短待确认写操作的过期时间（默认 900 秒，即 15 分钟），让过期用例不必等满。在 `start_serve(env=...)` 里传入；过期后该操作里已有的写入会被提交成一个快照，再决定该 id 返回 409。
+- 环境变量 `ARK_PLUGIN_LLM_TIMEOUT_SECONDS` 仅用于测试：缩短插件 `ctx.llm` 模型调用的超时（默认 60 秒），让插件模型挂起的用例不必等满。在 `start_serve(env=...)` 里传入，见 `packages/ark-agent/tests/test_tasks_plan_serve.py`。
 - `test_path_guard_all_tools.py` 对服务器发布的每个工具的每个路径参数（`path`、`src`、`dst`）尝试隐藏路径。新增带路径参数的工具会被自动覆盖；新增没有路径参数的工具要把名字加进该文件的 `NO_PATH_PARAMS`，否则测试失败。
 
 ## 扩展包：stdio 子进程 + 假上游

@@ -31,9 +31,9 @@ def turn(server, session):
         return list(events(stream))
 
 
-def mcp(server, tool, arguments, meta=None):
+def mcp(server, tool, arguments, meta=None, timeout=None):
     async def run():
-        async with httpx2.AsyncClient(headers=server.headers) as http:
+        async with httpx2.AsyncClient(headers=server.headers, timeout=timeout) as http:
             async with Client(streamable_http_client(server.base + "/mcp", http_client=http)) as client:
                 return await client.call_tool(tool, arguments, meta=meta)
 

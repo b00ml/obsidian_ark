@@ -3,6 +3,7 @@
 import functools
 import importlib.util
 import inspect
+import os
 import re
 import sys
 import tomllib
@@ -218,10 +219,62 @@ class PluginVault:
         return await self._commit("set_props", path, {"props": props})
 
 
+class PluginLLM:
+    """One budget-managed model call for plugins, on the service-wide usage tracker.
+
+    It shares the chat model configuration and the serve-composed `UsageTracker` without
+    running the Agent loop: the caller gets the reply text and the spend is recorded here.
+    """
+
+    def __init__(self, config, tracker, plugin_name):
+        self.config, self.tracker, self.plugin_name = config, tracker, plugin_name
+
+    def _session(self) -> str:
+        """A standalone plugin request counts as its own session scope; chat turns join theirs."""
+        chat = history.get_session_id()
+        if chat:
+            return chat
+        operation = history.get_operation_id() or ""
+        return f"plugin:{self.plugin_name}:{operation[:8]}"
+
+    async def complete(self, system: str, prompt: str) -> str:
+        session = self._session()
+        if not self.config.chat_model:
+            raise ValueError("no chat model configured: plugin model calls are refused")
+        if self.config.agent_session_tokens is None and self.config.agent_daily_tokens is None:
+            raise ValueError("no [budget.agent] configured: plugin model calls are refused")
+        allowed, reason = self.tracker.check_budget(
+            session, self.config.agent_session_tokens, self.config.agent_daily_tokens
+        )
+        if not allowed:
+            raise ValueError(reason)
+        import litellm  # keeps no-model startup free of LiteLLM's remote model-price fetch
+
+        try:
+            response = await litellm.acompletion(
+                model=self.config.chat_model,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                stream=False,
+                api_base=self.config.chat_api_base,
+                api_key=None,
+                # Only tests shorten the timeout, to avoid waiting 60 seconds for a hung fake model.
+                timeout=float(os.environ.get("ARK_PLUGIN_LLM_TIMEOUT_SECONDS", "60")),
+            )
+        except Exception as e:
+            raise ValueError(f"model error: {e}") from e
+        usage = response.get("usage") or {}
+        self.tracker.add_tokens(session, (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0))
+        content = response.choices[0].message.content
+        if not content:
+            raise ValueError("model error: empty response")
+        return content
+
+
 class PluginContext:
     def __init__(self, host, plugin):
         self.host, self.plugin = host, plugin
         self.vault = PluginVault(host.server, plugin.name)
+        self.llm = PluginLLM(host.server.config, host.usage_tracker, plugin.name)
 
     def _retain(self, disposer):
         self.plugin.disposers.append(disposer)
@@ -348,8 +401,9 @@ class PluginContext:
 
 
 class PluginHost:
-    def __init__(self, server):
+    def __init__(self, server, usage_tracker):
         self.server = server
+        self.usage_tracker = usage_tracker
         self.plugins = discover(server.config)
         self.routes = {}
         self.taken = set()
