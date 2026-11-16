@@ -16,8 +16,9 @@ from mcp.types import Tool
 
 from ark_agent.confirmation import needs_confirmation, PendingAction
 from ark_agent.skills import discover_skills, load_skill
-from ark_core import history
+from ark_core import history, session_store
 from ark_core.config import Config
+from ark_core.describe import describe_action
 from ark_core.inprocess import connect_inprocess
 
 from .external_mcp import ExternalMCPManager
@@ -70,6 +71,8 @@ class TurnState:
     closed: bool = False
     trace: "TraceRecorder | None" = None  # full trajectory of this turn, if tracing is on
     trace_step: dict | None = None  # the step record the queued tool calls belong to
+    last_step: dict = field(default_factory=dict)  # {step, duration_ms, usage} of the model call just made
+    tools: list[dict] = field(default_factory=list)  # {tool, ok} of the calls this turn ran, for the session file
 
 
 class Agent:
@@ -95,6 +98,7 @@ class Agent:
         self.vault = vault
         self.max_steps = max_steps
         self.messages: list[dict] = []  # Conversation history for checkpoint
+        self._current_user = ""  # the user message this turn answers, for the session file
 
         # Discover skills from installation, vault, and user home
         if install_dir is None:
@@ -271,6 +275,7 @@ Respond with JSON only:
 
         turn_id = self.run_log.start_turn(self.session_id, messages)
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+        self._current_user = last_user
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
@@ -342,7 +347,47 @@ Respond with JSON only:
                 }
             )
             state.trace.end(error=state.totals["error"])
+        self._save_session(state, commit)
         return commit
+
+    def _save_session(self, state: TurnState, commit: dict | None) -> None:
+        """Append this turn to the session file, so the conversation survives a restart.
+
+        Best-effort: a vault that cannot be written must not fail the turn that just answered.
+        """
+        turn = {
+            "turn_id": state.turn_id,
+            "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "user": self._current_user,
+            "assistant": self._last_assistant_text(),
+            "tools": state.tools,
+            "commit": commit["commit"] if commit else None,
+            "files": commit["files"] if commit else 0,
+            "usage": {"input": state.totals["input"], "output": state.totals["output"]},
+            "error": state.totals["error"],
+        }
+        try:
+            session_store.append_turn(self.vault, self.session_id, turn)
+        except (OSError, ValueError):
+            pass
+
+    def _last_assistant_text(self) -> str:
+        for message in reversed(self.messages):
+            if message.get("role") == "assistant" and message.get("content"):
+                return str(message["content"])
+        return ""
+
+    def resume_from(self, record: dict) -> None:
+        """Hydrate this agent from a stored session, so an old conversation can be continued.
+
+        The spend comes along too: a restored session that started counting at zero would hand out
+        the whole budget again.
+        """
+        self.messages = session_store.flatten(record)
+        totals = record.get("totals") or {}
+        spent = int(totals.get("input") or 0) + int(totals.get("output") or 0)
+        if spent > 0:
+            self.usage_tracker.add_tokens(self.session_id, spent)
 
     async def _drive(self, state: TurnState) -> AsyncIterator[dict]:
         """Run (or resume) a turn until it ends or pauses for confirmation."""
@@ -356,7 +401,17 @@ Respond with JSON only:
             if not state.paused:
                 commit = self._close(state)
                 if commit:
-                    yield {"type": "ark.snapshot", "data": {"commit": commit["commit"], "files": commit["files"]}}
+                    yield {
+                        "type": "ark.snapshot",
+                        "data": {
+                            "commit": commit["commit"],
+                            "files": commit["files"],
+                            "totals": {
+                                "input": state.totals["input"],
+                                "output": state.totals["output"],
+                            },
+                        },
+                    }
         finally:
             if not state.paused:
                 self._close(state)
@@ -399,7 +454,10 @@ Respond with JSON only:
                         return
                     conversation.extend(state.results)
                     state.results = []
-                    yield {"type": "ark.snapshot", "data": {"step": state.step, "session_id": self.session_id}}
+                    yield {
+                        "type": "ark.snapshot",
+                        "data": {"session_id": self.session_id, **state.last_step},
+                    }
 
                 if state.step >= self.max_steps:
                     break
@@ -471,15 +529,24 @@ Respond with JSON only:
 
                     prompt = (step_usage.prompt_tokens or 0) if step_usage else 0
                     completion = (step_usage.completion_tokens or 0) if step_usage else 0
+                    step_duration = int((perf_counter() - call_started) * 1000)
                     if step_usage:
                         state.totals["input"] += prompt
                         state.totals["output"] += completion
                         self.usage_tracker.add_tokens(self.session_id, prompt + completion)
 
+                    # The panel shows "4 步 · 5.2s · 23.3k/426" while the turn is still running, so the
+                    # numbers have to travel with the step, not only in the closing snapshot.
+                    state.last_step = {
+                        "step": state.step,
+                        "duration_ms": step_duration,
+                        "usage": {"prompt": prompt, "completion": completion},
+                    }
+
                     if state.trace is not None:
                         state.trace_step = state.trace.model_call(
                             round=state.step,
-                            duration_ms=int((perf_counter() - call_started) * 1000),
+                            duration_ms=step_duration,
                             prompt_tokens=prompt,
                             completion_tokens=completion,
                             text=assistant_message["content"],
@@ -505,7 +572,20 @@ Respond with JSON only:
                     return
 
                 if not tool_calls:
-                    yield {"type": "ark.snapshot", "data": {"step": state.step, "session_id": self.session_id}}
+                    # Final snapshot of a turn that ends here: the step that just answered, plus the
+                    # whole turn's spend, so the panel can label the trace without waiting for ark.snapshot
+                    # from _drive (which carries the commit).
+                    yield {
+                        "type": "ark.snapshot",
+                        "data": {
+                            "session_id": self.session_id,
+                            **state.last_step,
+                            "totals": {
+                                "input": state.totals["input"],
+                                "output": state.totals["output"],
+                            },
+                        },
+                    }
                     return
 
                 # Copy: _run_queue pops drained calls off the queue, and `tool_calls` is already
@@ -537,7 +617,13 @@ Respond with JSON only:
                     state.paused = True
                     yield {
                         "type": "ark.pending_action",
-                        "data": {"action_id": pending.action_id, "tool": tool_name, "arguments": arguments},
+                        "data": {
+                            "action_id": pending.action_id,
+                            "tool": tool_name,
+                            "arguments": arguments,
+                            # The card leads with this sentence; the raw arguments stay folded.
+                            "summary": describe_action(tool_name, arguments),
+                        },
                     }
                     return
 
@@ -547,7 +633,9 @@ Respond with JSON only:
                 result_text, success = REJECTED_TEXT, False
             else:
                 result_text, success = await self._execute_tool(state, session, tool_name, arguments)
+            tool_duration = int((perf_counter() - call_started) * 1000)
             self.run_log.record_tool_call(state.turn_id, tool_name, arguments, success)
+            state.tools.append({"tool": tool_name, "ok": success})
             if state.trace is not None:
                 state.trace.tool_result(
                     state.trace_step,
@@ -556,10 +644,18 @@ Respond with JSON only:
                     arguments=arguments,
                     result=result_text,
                     success=success,
-                    duration_ms=int((perf_counter() - call_started) * 1000),
+                    duration_ms=tool_duration,
                 )
 
-            yield {"type": "ark.tool_result", "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text}}
+            yield {
+                "type": "ark.tool_result",
+                "data": {
+                    "tool": tool_name,
+                    "call_id": tool_call["id"],
+                    "result": result_text,
+                    "duration_ms": tool_duration,
+                },
+            }
 
             tool_result = {"role": "tool", "tool_call_id": tool_call["id"], "content": result_text}
             state.results.append(tool_result)

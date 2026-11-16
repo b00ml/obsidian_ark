@@ -8,6 +8,7 @@ import {
   applyEvent,
   initialChatState,
   resetChatState,
+  restoreChatState,
   setUndoResult,
   startStreaming,
   stopStreaming,
@@ -16,8 +17,13 @@ import {
 } from './chatModel';
 import {
   type SSEEvent,
+  type SessionSummary,
+  deleteSession,
   endSession,
+  listSessions,
+  loadSession,
   parseSSE,
+  renameSession,
   sendActionDecision,
   sendChatRequest,
 } from './chatClient';
@@ -29,6 +35,7 @@ import { ChatPanel, isAssistantMessage, shouldAnimate } from './chatPanel';
 import { linkifyNotePaths } from './markdownRender';
 import { planStreamAction } from './streamUpdate';
 import { ACTION_LABELS, describeError, type ErrorAction } from './errorText';
+import { sessionMeta, sessionTitle } from './sessionText';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -44,7 +51,12 @@ export const CHAT_VIEW_TYPE = 'ark-chat';
 export class ChatView extends ItemView {
   private state: ChatState;
   private sessionId: string | null = null;
+  /** The open conversation's title, shown on the session button. */
+  private sessionTitle = '';
   private abortController: AbortController | null = null;
+
+  private drawerEl: HTMLElement | null = null;
+  private sessionsOpen = false;
 
   private messagesEl: HTMLElement | null = null;
   private inputEl: HTMLTextAreaElement | null = null;
@@ -138,11 +150,27 @@ export class ChatView extends ItemView {
       button.onclick = onClick;
       return button;
     };
+    // Which conversation this is, and the way back to the others. The list sits under the bar
+    // rather than over the messages: an overlay would need its own scroll and focus handling.
+    const sessionBtn = toolbar.createEl('button', {
+      cls: 'ark-session-btn',
+      attr: { type: 'button', 'aria-label': '会话列表', title: '会话列表' },
+    });
+    setIcon(sessionBtn.createSpan({ cls: 'ark-session-btn-icon' }), 'messages-square');
+    sessionBtn.createSpan({ cls: 'ark-session-btn-title', text: this.sessionTitle || '新对话' });
+    sessionBtn.onclick = () => void this.toggleSessions();
+
     chip('总结这篇笔记', () => this.executeCurrentNoteCommand('summarize'));
     chip('整理这篇笔记', () => this.executeCurrentNoteCommand('organize'));
     chip('询问这篇笔记', () => this.promptAskAboutNote());
     this.undoBtnEl = chip('撤销本轮', () => void this.undo());
-    chip('新对话', () => this.newConversation());
+    chip('新对话', () => void this.newConversation());
+
+    this.drawerEl = containerEl.createDiv({ cls: 'ark-sessions' });
+    if (this.sessionsOpen) {
+      this.drawerEl.classList.add('ark-sessions-open');
+      void this.fillDrawer();
+    }
 
     // Message list. Messages the user has already seen do not animate again.
     const messagesEl = (this.messagesEl = containerEl.createDiv({ cls: 'ark-messages' }));
@@ -289,8 +317,18 @@ export class ChatView extends ItemView {
 
   private renderPendingAction(container: HTMLElement, action: PendingAction): void {
     const card = container.createDiv({ cls: `ark-pending-action ark-pending-action-${action.state}` });
-    card.createDiv({ cls: 'ark-pending-action-tool', text: `确认：${action.tool}` });
-    card.createDiv({ cls: 'ark-pending-action-args', text: action.arguments });
+    // The sentence the server composed is what the reader decides on; the tool id is the footnote.
+    const summary = action.summary?.trim();
+    card.createDiv({
+      cls: 'ark-pending-action-title',
+      text: summary !== undefined && summary !== '' ? summary : `确认：${action.tool}`,
+    });
+    card.createDiv({ cls: 'ark-pending-action-tool', text: action.tool });
+    if (action.arguments.trim() !== '' && action.arguments.trim() !== '{}') {
+      const details = card.createEl('details', { cls: 'ark-pending-action-details' });
+      details.createEl('summary', { text: '查看参数' });
+      details.createEl('pre', { cls: 'ark-pending-action-args', text: action.arguments });
+    }
 
     if (action.state === 'pending') {
       const buttons = card.createDiv({ cls: 'ark-pending-action-buttons' });
@@ -411,6 +449,12 @@ export class ChatView extends ItemView {
     for await (const event of parseSSE(stream)) {
       if ('type' in event && event.type === 'ark.session') {
         this.sessionId = event.session_id;
+        // The server names the conversation after its first user message; the bar should not keep
+        // saying 新对话 once there is a name to show.
+        if (this.sessionTitle === '') {
+          const first = this.state.messages.find((message) => message.role === 'user');
+          if (first) this.sessionTitle = first.content.trim().split('\n')[0].slice(0, 24);
+        }
       }
       const before = this.state;
       this.state = applyEvent(this.state, event);
@@ -469,9 +513,18 @@ export class ChatView extends ItemView {
       }
 
       case 'ark.snapshot':
-        // The snapshot is the only event that says how many model steps a turn has taken, so the
-        // trace header can count them without a separate event type.
-        if (typeof event.step === 'number') this.panel.setStep(event.step);
+        // The snapshot is the only event that says how many model steps a turn has taken and what
+        // each one cost, so the trace header can count them without a separate event type.
+        if (typeof event.step === 'number') {
+          this.panel.setStep(event.step, {
+            durationMs: event.duration_ms,
+            inputTokens: event.usage?.prompt,
+            outputTokens: event.usage?.completion,
+          });
+        }
+        if (event.totals !== undefined) {
+          this.panel.setTurnTotals(event.totals.input, event.totals.output);
+        }
         this.syncToolbar();
         return;
 
@@ -581,10 +634,160 @@ export class ChatView extends ItemView {
     }
 
     this.sessionId = null;
+    this.sessionTitle = '';
     this.state = resetChatState();
     // A new conversation's first reply is new to the user, so it may animate again.
     this.panel.reset();
     this.render();
+  }
+
+  private async toggleSessions(): Promise<void> {
+    this.sessionsOpen = !this.sessionsOpen;
+    if (!this.drawerEl) return;
+    this.drawerEl.classList.toggle('ark-sessions-open', this.sessionsOpen);
+    if (this.sessionsOpen) await this.fillDrawer();
+    else this.drawerEl.empty();
+  }
+
+  private async fillDrawer(): Promise<void> {
+    const drawer = this.drawerEl;
+    if (!drawer) return;
+    drawer.empty();
+    const problem = settingsProblem(this.settings);
+    if (problem) {
+      drawer.createDiv({ cls: 'ark-empty-state', text: problem });
+      return;
+    }
+    drawer.createDiv({ cls: 'ark-sessions-note', text: '载入中…' });
+    let rows: SessionSummary[];
+    try {
+      rows = await listSessions(this.settings.serverUrl, this.settings.token, 20);
+    } catch (err: any) {
+      drawer.empty();
+      drawer.createDiv({ cls: 'ark-error-message', text: `读取会话失败：${err.message}` });
+      return;
+    }
+    drawer.empty();
+    if (rows.length === 0) {
+      drawer.createDiv({ cls: 'ark-empty-state', text: '还没有会话。发一条消息就会存成会话。' });
+      return;
+    }
+    rows.forEach((row) => drawer.appendChild(this.buildSessionRow(row)));
+  }
+
+  private buildSessionRow(row: SessionSummary): HTMLElement {
+    const item = document.createElement('div');
+    item.className = 'ark-session-row';
+    if (row.session_id === this.sessionId) item.classList.add('ark-session-row-active');
+
+    const main = item.createEl('button', { cls: 'ark-session-main', attr: { type: 'button' } });
+    main.createDiv({ cls: 'ark-session-title', text: sessionTitle(row) });
+    main.createDiv({ cls: 'ark-session-meta', text: sessionMeta(row) });
+    main.onclick = () => void this.openSession(row.session_id);
+
+    const actions = item.createDiv({ cls: 'ark-session-actions' });
+    const rename = actions.createEl('button', {
+      cls: 'ark-icon-btn',
+      attr: { type: 'button', 'aria-label': '重命名', title: '重命名' },
+    });
+    setIcon(rename, 'pencil');
+    rename.onclick = () => this.startRename(item, row);
+
+    const remove = actions.createEl('button', {
+      cls: 'ark-icon-btn ark-icon-btn-danger',
+      attr: { type: 'button', 'aria-label': '删除', title: '删除' },
+    });
+    setIcon(remove, 'trash-2');
+    remove.onclick = () => void this.confirmDelete(item, row);
+    return item;
+  }
+
+  private startRename(item: HTMLElement, row: SessionSummary): void {
+    const titleEl = item.querySelector<HTMLElement>('.ark-session-title');
+    if (!titleEl) return;
+    const input = document.createElement('input');
+    input.className = 'ark-session-rename';
+    input.type = 'text';
+    input.value = sessionTitle(row);
+    input.setAttribute('aria-label', '会话名称');
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let done = false;
+    const commit = async (save: boolean): Promise<void> => {
+      if (done) return;
+      done = true;
+      const title = input.value.trim();
+      if (save && title !== '' && title !== sessionTitle(row)) {
+        try {
+          const saved = await renameSession(
+            this.settings.serverUrl,
+            this.settings.token,
+            row.session_id,
+            title,
+          );
+          if (row.session_id === this.sessionId) {
+            this.sessionTitle = saved;
+            this.render();
+            return;
+          }
+        } catch (err: any) {
+          new Notice(`重命名失败：${err.message}`);
+        }
+      }
+      await this.fillDrawer();
+    };
+    input.onkeydown = (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void commit(true);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        void commit(false);
+      }
+    };
+    input.onblur = () => void commit(true);
+  }
+
+  private async confirmDelete(item: HTMLElement, row: SessionSummary): Promise<void> {
+    // Two clicks: deleting a conversation is one misclick away from a lost afternoon otherwise.
+    if (item.dataset.confirmDelete !== '1') {
+      item.dataset.confirmDelete = '1';
+      const meta = item.querySelector<HTMLElement>('.ark-session-meta');
+      if (meta) meta.setText('再点一次删除；轨迹会保留');
+      return;
+    }
+    try {
+      await deleteSession(this.settings.serverUrl, this.settings.token, row.session_id);
+      if (row.session_id === this.sessionId) {
+        this.sessionId = null;
+        this.sessionTitle = '';
+        this.state = resetChatState();
+        this.panel.reset();
+        this.sessionsOpen = false;
+        this.render();
+      } else {
+        await this.fillDrawer();
+      }
+      new Notice('已删除会话（轨迹保留）');
+    } catch (err: any) {
+      new Notice(`删除失败：${err.message}`);
+    }
+  }
+
+  private async openSession(sessionId: string): Promise<void> {
+    try {
+      const record = await loadSession(this.settings.serverUrl, this.settings.token, sessionId);
+      this.sessionId = record.session_id;
+      this.sessionTitle = record.title;
+      this.state = restoreChatState(record);
+      this.panel.reset();
+      this.sessionsOpen = false;
+      this.render();
+    } catch (err: any) {
+      new Notice(`打开会话失败：${err.message}`);
+    }
   }
 
   private executeCurrentNoteCommand(command: CurrentNoteCommand): void {

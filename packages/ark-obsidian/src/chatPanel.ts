@@ -16,7 +16,14 @@
 
 import type { ChatMessage } from './chatClient';
 import type { AssistantMessage, ToolCall } from './chatModel';
-import { formatDuration, splitTool, summariseArguments, toolLabel, traceSummary } from './traceText';
+import {
+  formatDuration,
+  splitTool,
+  summariseArguments,
+  toolLabel,
+  traceSummary,
+  type TraceTotals,
+} from './traceText';
 
 export type PanelMessage = ChatMessage | AssistantMessage;
 
@@ -58,6 +65,11 @@ interface Trace {
   failures: number;
   /** Model steps this turn has taken; 0 until the first snapshot arrives. */
   steps: number;
+  /** Wall time the model calls have taken so far, summed from the snapshots. */
+  durationMs: number;
+  /** Tokens the turn has spent so far. */
+  inputTokens: number;
+  outputTokens: number;
 }
 
 export class ChatPanel {
@@ -71,6 +83,10 @@ export class ChatPanel {
   private liveTrace: Trace | null = null;
   /** Latest step number reported for this turn, kept before the trace exists. */
   private lastStep = 0;
+  /** Totals reported so far, also kept before the trace exists. */
+  private turnDurationMs = 0;
+  private turnInputTokens = 0;
+  private turnOutputTokens = 0;
   private readonly stepEls = new Map<string, HTMLElement>();
   private readonly calls = new Map<string, ToolCall>();
   /**
@@ -90,6 +106,9 @@ export class ChatPanel {
     this.liveTextNode = null;
     this.liveTrace = null;
     this.lastStep = 0;
+    this.turnDurationMs = 0;
+    this.turnInputTokens = 0;
+    this.turnOutputTokens = 0;
     this.stepEls.clear();
     this.calls.clear();
   }
@@ -199,14 +218,32 @@ export class ChatPanel {
     this.liveTextNode?.appendData(delta);
   }
 
-  /** How many model steps the running turn has taken, from its snapshots. */
-  setStep(step: number): void {
+  /** How many model steps the running turn has taken, and what it has spent so far. */
+  setStep(step: number, totals: TraceTotals = {}): void {
     // Remembered even before a trace exists: a turn often starts with a snapshot and its first
     // tool call, in that order, and the header must not start at zero.
     this.lastStep = Math.max(this.lastStep, step);
+    this.addTotals(totals);
+  }
+
+  /** Record what the turn spent, so the header can say "5.2s · 23.3k/426" while it runs. */
+  addTotals(totals: TraceTotals): void {
+    this.turnDurationMs += totals.durationMs ?? 0;
+    this.turnInputTokens += totals.inputTokens ?? 0;
+    this.turnOutputTokens += totals.outputTokens ?? 0;
     const trace = this.liveTrace;
     if (trace === null) return;
-    trace.steps = this.lastStep;
+    this.syncTotals(trace);
+    this.refreshTraceHeader(trace);
+  }
+
+  /** Overwrite the token counts with the turn's own totals, which are authoritative. */
+  setTurnTotals(inputTokens: number, outputTokens: number): void {
+    this.turnInputTokens = inputTokens;
+    this.turnOutputTokens = outputTokens;
+    const trace = this.liveTrace;
+    if (trace === null) return;
+    this.syncTotals(trace);
     this.refreshTraceHeader(trace);
   }
 
@@ -245,6 +282,9 @@ export class ChatPanel {
     this.liveTextNode = null;
     this.liveTrace = null;
     this.lastStep = 0;
+    this.turnDurationMs = 0;
+    this.turnInputTokens = 0;
+    this.turnOutputTokens = 0;
 
     if (trace !== null) {
       // Fold the trace once the turn is over — unless something failed, which is exactly the
@@ -313,7 +353,18 @@ export class ChatPanel {
     root.appendChild(header);
     root.appendChild(body);
 
-    const trace: Trace = { root, summary, toggle, body, total: 0, failures: 0, steps: this.lastStep };
+    const trace: Trace = {
+      root,
+      summary,
+      toggle,
+      body,
+      total: 0,
+      failures: 0,
+      steps: this.lastStep,
+      durationMs: this.turnDurationMs,
+      inputTokens: this.turnInputTokens,
+      outputTokens: this.turnOutputTokens,
+    };
     this.setTraceOpen(trace, open);
     header.addEventListener('click', () => {
       this.setTraceOpen(trace, !root.classList.contains('ark-trace-open'));
@@ -327,8 +378,20 @@ export class ChatPanel {
     trace.toggle.textContent = open ? '▾' : '▸';
   }
 
+  /** Copy the turn's running totals onto one trace. */
+  private syncTotals(trace: Trace): void {
+    trace.steps = this.lastStep;
+    trace.durationMs = this.turnDurationMs;
+    trace.inputTokens = this.turnInputTokens;
+    trace.outputTokens = this.turnOutputTokens;
+  }
+
   private refreshTraceHeader(trace: Trace): void {
-    trace.summary.textContent = traceSummary(trace.steps, trace.total, trace.failures);
+    trace.summary.textContent = traceSummary(trace.steps, trace.total, trace.failures, {
+      durationMs: trace.durationMs,
+      inputTokens: trace.inputTokens,
+      outputTokens: trace.outputTokens,
+    });
     trace.root.classList.toggle('ark-trace-failed', trace.failures > 0);
   }
 

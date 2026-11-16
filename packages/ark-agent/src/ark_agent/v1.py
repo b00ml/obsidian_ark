@@ -4,12 +4,13 @@ import json
 import uuid
 from typing import AsyncIterator, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
+from ark_core import session_store
 from ark_core.config import Config
 
 
@@ -57,6 +58,12 @@ class ActionDecision(BaseModel):
     """Body of POST /v1/actions/<id>."""
 
     decision: Literal["approve", "reject"]
+
+
+class SessionTitle(BaseModel):
+    """Body of PATCH /v1/sessions/<id>."""
+
+    title: str
 
 
 class Model(BaseModel):
@@ -137,6 +144,8 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
     async def end_session(session_id: str) -> dict:
         """End a session and save checkpoint.
 
+        The session file stays: "end" means "this stretch of chatting is over", not "forget it".
+
         Returns:
             dict with keys:
                 - session_id
@@ -155,5 +164,34 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         session_manager.remove(session_id)
 
         return {"session_id": session_id, **result}
+
+    @router.get("/sessions")
+    async def list_sessions(limit: int = 20) -> dict:
+        """Recent conversations in this vault, newest first."""
+        return {"data": session_store.list_sessions(config.vault, limit)}
+
+    @router.get("/sessions/{session_id}")
+    async def get_session(session_id: str) -> dict:
+        """One conversation, whole, so a client can render it again."""
+        record = session_store.load(config.vault, session_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return record
+
+    @router.patch("/sessions/{session_id}")
+    async def rename_session(session_id: str, body: SessionTitle) -> dict:
+        """Rename a conversation; a name the user chose is never overwritten by a later turn."""
+        record = session_store.rename(config.vault, session_id, body.title)
+        if record is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return {"session_id": session_id, "title": record["title"]}
+
+    @router.delete("/sessions/{session_id}", status_code=204)
+    async def delete_session(session_id: str) -> Response:
+        """Forget a conversation. Its traces stay: they are the evidence, not the transcript."""
+        if not session_store.delete(config.vault, session_id):
+            raise HTTPException(status_code=404, detail="session not found")
+        session_manager.remove(session_id)
+        return Response(status_code=204)
 
     return router

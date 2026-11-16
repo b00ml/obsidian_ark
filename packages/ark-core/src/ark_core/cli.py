@@ -8,7 +8,40 @@ from ark_core.config import ConfigError, load_config
 from ark_core.init import init_vault
 from ark_core.lock import InstanceLockedError
 from ark_core.server import serve
+from ark_core.session_store import delete as delete_session
+from ark_core.session_store import list_sessions, load
+from ark_core.session_store import prune as prune_sessions
 from ark_core.trace_view import find_trace, list_lines, load_trace, prune, render_trace
+
+
+def _sessions(args) -> None:
+    """`ark sessions list | show | rm | prune` against the vault's .ark/sessions."""
+    if args.session_command == "list":
+        rows = list_sessions(args.vault, args.limit)
+        if not rows:
+            print("no sessions yet")
+            return
+        for row in rows:
+            print(f"{row['session_id'][:8]}  {row['updated_at'][:16]}  {row['turns']:>2} 轮  "
+                  f"{row['tokens']:>7} tok  {row['title']}")
+        return
+    if args.session_command == "show":
+        record = load(args.vault, args.session_id)
+        if record is None:
+            sys.exit(f"ark sessions: no session {args.session_id!r} in {args.vault}")
+        for turn in record.get("turns") or []:
+            print(f"── {turn.get('at', '')}  {turn.get('turn_id', '')[:8]}")
+            print(f"用户：{turn.get('user', '')}")
+            answer = turn.get("assistant") or "（没有回答）"
+            print(f"回答：{answer}")
+        return
+    if args.session_command == "rm":
+        if not delete_session(args.vault, args.session_id):
+            sys.exit(f"ark sessions: no session {args.session_id!r} in {args.vault}")
+        print(f"removed session {args.session_id}")
+        return
+    removed = prune_sessions(args.vault, args.keep)
+    print(f"pruned {removed} session(s), kept {args.keep}")
 
 
 def _trace(args) -> None:
@@ -44,12 +77,29 @@ def main(argv: list[str] | None = None) -> None:
     prune_parser = trace_sub.add_parser("prune", help="delete all but the newest traces")
     prune_parser.add_argument("--keep", type=int, default=200)
     prune_parser.add_argument("--vault", type=Path, default=Path("."))
+    sessions_parser = sub.add_parser("sessions", help="inspect the conversations saved in this vault")
+    sessions_sub = sessions_parser.add_subparsers(dest="session_command", required=True)
+    sessions_list = sessions_sub.add_parser("list", help="recent sessions, newest first")
+    sessions_list.add_argument("--vault", type=Path, default=Path("."))
+    sessions_list.add_argument("--limit", type=int, default=20)
+    sessions_show = sessions_sub.add_parser("show", help="what was said in one session")
+    sessions_show.add_argument("session_id")
+    sessions_show.add_argument("--vault", type=Path, default=Path("."))
+    sessions_rm = sessions_sub.add_parser("rm", help="delete a session file, keeping its traces")
+    sessions_rm.add_argument("session_id")
+    sessions_rm.add_argument("--vault", type=Path, default=Path("."))
+    sessions_prune = sessions_sub.add_parser("prune", help="delete all but the newest sessions")
+    sessions_prune.add_argument("--keep", type=int, default=200)
+    sessions_prune.add_argument("--vault", type=Path, default=Path("."))
     args = parser.parse_args(argv)
     if args.command == "init":
         init_vault(Path.cwd())
         return
     if args.command == "trace":
         _trace(args)
+        return
+    if args.command == "sessions":
+        _sessions(args)
         return
     try:
         serve(load_config(args.config))

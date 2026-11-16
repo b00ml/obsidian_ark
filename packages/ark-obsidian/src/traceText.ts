@@ -92,18 +92,48 @@ export function summariseArguments(raw: string, maxEntries = 2, maxValue = 32): 
     .join(' · ');
 }
 
+/** What a turn spent and how long it took, as far as the snapshots have said so far. */
+export interface TraceTotals {
+  durationMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
 /** The header line of a trace: how much work the turn did. */
-export function traceSummary(step: number, toolCount: number, failures = 0): string {
+export function traceSummary(
+  step: number,
+  toolCount: number,
+  failures = 0,
+  totals: TraceTotals = {}
+): string {
   const parts = ['运行轨迹'];
   if (step > 0) parts.push(`${step} 步`);
   if (toolCount > 0) parts.push(`${toolCount} 次工具`);
   if (failures > 0) parts.push(`${failures} 次失败`);
+  const duration = formatDuration(totals.durationMs);
+  if (duration) parts.push(duration);
+  const tokens = formatTokens(totals.inputTokens, totals.outputTokens);
+  if (tokens) parts.push(tokens);
   return parts.join(' · ');
 }
 
-/** `420ms` / `1.4s` / `2m04s`, or '' when the duration is unknown. */
+/** `426` / `23.3k`, or `23.3k/426` when both sides are known. */
+export function formatTokens(input: number | undefined, output: number | undefined): string {
+  const count = (value: number | undefined): string => {
+    if (value === undefined || Number.isNaN(value) || value <= 0) return '';
+    if (value < 1000) return String(Math.round(value));
+    return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  };
+  const left = count(input);
+  const right = count(output);
+  if (left && right) return `${left}/${right} tok`;
+  if (left) return `${left} tok`;
+  return '';
+}
+
+/** `420ms` / `1.4s` / `2m04s`, or '' when the duration is unknown or nothing has been timed yet. */
 export function formatDuration(ms: number | undefined): string {
-  if (ms === undefined || Number.isNaN(ms)) return '';
+  if (ms === undefined || Number.isNaN(ms) || ms <= 0) return '';
   if (ms < 1000) return `${Math.round(ms)}ms`;
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
   const minutes = Math.floor(ms / 60000);

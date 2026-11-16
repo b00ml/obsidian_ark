@@ -2,7 +2,7 @@
  * Chat state: messages, streaming, tool calls, confirmations, snapshots, errors.
  */
 
-import type { ArkSnapshotEvent, ChatMessage, SSEEvent } from './chatClient';
+import type { ArkSnapshotEvent, ChatMessage, SSEEvent, SessionRecord } from './chatClient';
 
 export interface ToolResult {
   ok: boolean;
@@ -23,6 +23,8 @@ export interface PendingAction {
   action_id: string;
   tool: string;
   arguments: string;
+  /** What the call will do, in one sentence, when the server sends it. */
+  summary?: string;
   state: 'pending' | 'approved' | 'rejected' | 'expired';
 }
 
@@ -122,7 +124,7 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
       if (last && last.role === 'assistant' && 'toolCalls' in last) {
         const toolCalls = last.toolCalls.map((tc) =>
           tc.call_id === event.call_id
-            ? { ...tc, result: { ok: event.ok, result: event.result } }
+            ? { ...tc, result: { ok: event.ok, result: event.result, durationMs: event.duration_ms } }
             : tc
         );
         return {
@@ -144,6 +146,7 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
           action_id: event.action_id,
           tool: event.tool,
           arguments: event.arguments,
+          summary: event.summary,
           state: 'pending',
         },
       };
@@ -249,4 +252,36 @@ export function clearError(state: ChatState): ChatState {
  */
 export function resetChatState(): ChatState {
   return initialChatState();
+}
+
+/**
+ * Rebuild the panel's state from a saved session.
+ *
+ * A saved turn keeps who said what and which tools ran, not their arguments or output: replaying a
+ * stale search result into a later turn would mislead the model, and the full body is in the trace
+ * under the same `turn_id`. So a restored trace shows the steps it took, not what they returned.
+ */
+export function restoreChatState(record: SessionRecord): ChatState {
+  const messages: (ChatMessage | AssistantMessage)[] = [];
+  for (const turn of record.turns) {
+    const user = turn.user ?? '';
+    if (user.trim() !== '') {
+      messages.push({ role: 'user', content: user });
+    }
+    const tools = turn.tools ?? [];
+    const answer = turn.assistant ?? '';
+    if (answer === '' && tools.length === 0) continue;
+    messages.push({
+      role: 'assistant',
+      content: answer,
+      toolCalls: tools.map((tool, index) => ({
+        call_id: `${turn.turn_id ?? record.session_id}-${index}`,
+        tool: tool.tool,
+        arguments: '',
+        result: { ok: tool.ok, result: '' },
+        expanded: false,
+      })),
+    });
+  }
+  return { ...initialChatState(), messages };
 }

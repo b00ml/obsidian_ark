@@ -384,6 +384,17 @@ CLI 对齐 trace 的做法：`ark sessions list | show <id> | rm <id> | prune --
 - 恢复后的第一条新消息：请求体带 `session_id` 与**完整本地历史**（服务端忽略后者的重复内容，只取最后一条 user 消息；这个契约现状已如此，`agent.run_turn` 只在第一轮吃 `messages`）。
 - 当前会话 id 存进 `settings`（`lastSessionId`），下次打开面板自动恢复列表高亮但不自动重放消息（避免误以为在续聊）。
 
+### 6.9 实际实现（2026-11-16）
+
+与上面写法的差别，都是落地时才看清的：
+
+- **抽屉在 `chatView.ts` 内部**：`.ark-sessions` 挂在工具栏下方、消息列表上方，不是浮层，所以没有自己的滚动与焦点接管问题；高度上限 44%，超出自己滚。标题栏左侧的 `.ark-session-btn`（图标 + 会话名）就是开关，面板永远能回答「我在哪个会话里」。
+- **切到流式中的会话不拦**：切换直接停掉当前流（`abort`）再换，比弹一句「先停止」少一次点击。已知取舍：正在跑的那轮会被打断，它的会话文件仍会由服务端在结束时写盘。
+- **恢复的消息带轨迹计数、不带工具正文**：`restoreChatState` 把 `turns[].tools` 还原成「跑过几步、哪步失败」的轨迹（`result.result` 为空串），不还原参数与输出——那是 trace 的职责，也避免把过期的检索结果重新喂给模型。
+- **会话名本地即时可见**：收到 `ark.session` 时若本地还没有标题，就用第一条 user 消息前 24 字顶上，不等下一轮服务端回填。
+- **删除要两次点击**：第一次点垃圾桶把行内 meta 换成「再点一次删除；轨迹会保留」，避免误删。
+- 端到端验证脚本 `.scratch/session_probe.py`：带固定 `ark.session_id` 真跑一轮 → `GET /v1/sessions` 出现该行（`turns: 1`、`tokens: 29803`）→ `GET /v1/sessions/{id}` 拿到 user/assistant/tools/usage → `PATCH` 改名成功；`.ark/sessions/<id>.json` 是 UTF-8、非 ASCII 转义、缩进 2。
+
 ---
 
 ## 7. 后端要补的字段（C 组）
@@ -420,6 +431,12 @@ def describe_action(tool: str, arguments: dict) -> str
 ## 8. 实施计划
 
 四批，每批可独立合并、独立验收。**A 组不做数据改动，先上；会话管理放最后，因为它依赖 7.x 的字段和抽屉 UI。**
+
+### 状态（2026-11-16）
+
+- 批次 1、2、3 已实现、已测、已部署：`6714143`（样式/导航/输入区/错误条）、`ae3df6d`（轨迹）、`b5a7d3f`（历史时间线 + 记忆卡片）、批次 3 见后端字段那一批的提交。
+- 批次 4 后端已落地并有单测（`session_store.py`、`agent.py` 的 `_save_session` / `resume_from`、`sessions.py` 的水合、`v1.py` 的四条路由、`ark sessions list|show|rm|prune`）；抽屉做在 `chatView.ts` 内部而不是独立的 `sessionPicker.ts`（一个 100 行的列表不值得再开一个模块，且它要直接改 `this.state`）。
+- 与计划的偏差：预算回填用 `UsageTracker.add_tokens`，没有新增 `seed_session`；`test_v1_sessions.py` 没写，路由由端到端脚本覆盖（见 §6.9）；`settings.lastSessionId` 未实现——面板打开时不自动恢复上次会话，从抽屉里选。
 
 ### 批次 1 · A 组：纯样式
 

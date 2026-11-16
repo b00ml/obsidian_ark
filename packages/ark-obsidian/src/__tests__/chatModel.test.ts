@@ -5,6 +5,7 @@ import {
   applyEvent,
   initialChatState,
   resetChatState,
+  restoreChatState,
   setUndoResult,
   startStreaming,
   stopStreaming,
@@ -175,5 +176,72 @@ describe('resetChatState', () => {
     const next = resetChatState();
     expect(next).toEqual(initialChatState());
     expect(next.messages).toEqual([]);
+  });
+});
+
+describe('restoreChatState', () => {
+  it('replays who said what, in order', () => {
+    const state = restoreChatState({
+      session_id: 's1',
+      title: '整理收件箱',
+      turns: [
+        { turn_id: 't1', user: '你好', assistant: '你好，需要什么？' },
+        { turn_id: 't2', user: '整理一下', assistant: '整理好了' },
+      ],
+    });
+
+    expect(state.messages).toEqual([
+      { role: 'user', content: '你好' },
+      { role: 'assistant', content: '你好，需要什么？', toolCalls: [] },
+      { role: 'user', content: '整理一下' },
+      { role: 'assistant', content: '整理好了', toolCalls: [] },
+    ]);
+    expect(state.streaming).toBe(false);
+    expect(state.pendingAction).toBeNull();
+  });
+
+  it('shows the steps a saved turn took, without their bodies', () => {
+    const state = restoreChatState({
+      session_id: 's1',
+      title: '',
+      turns: [
+        {
+          turn_id: 't1',
+          user: '三体讲了什么',
+          assistant: '关于三体……',
+          tools: [
+            { tool: 'mcp__ark-core__search', ok: true },
+            { tool: 'mcp__ark-core__write', ok: false },
+          ],
+        },
+      ],
+    });
+
+    const answer = state.messages[1];
+    expect(answer.role).toBe('assistant');
+    // `role` alone cannot tell the two message shapes apart: both may be an assistant.
+    if (!('toolCalls' in answer)) throw new Error('expected an assistant message with tool calls');
+    expect(answer.toolCalls).toHaveLength(2);
+    expect(answer.toolCalls[0].call_id).toBe('t1-0');
+    expect(answer.toolCalls[0].result).toEqual({ ok: true, result: '' });
+    expect(answer.toolCalls[1].result?.ok).toBe(false);
+  });
+
+  it('keeps a question whose answer never arrived', () => {
+    const state = restoreChatState({
+      session_id: 's1',
+      title: '',
+      turns: [{ turn_id: 't1', user: '还在吗', assistant: '', error: 'model error' }],
+    });
+    expect(state.messages).toEqual([{ role: 'user', content: '还在吗' }]);
+  });
+
+  it('drops a turn that said nothing at all', () => {
+    const state = restoreChatState({
+      session_id: 's1',
+      title: '',
+      turns: [{ turn_id: 't1', user: '   ', assistant: '' }],
+    });
+    expect(state.messages).toEqual([]);
   });
 });

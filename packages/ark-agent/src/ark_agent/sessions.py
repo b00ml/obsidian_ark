@@ -10,6 +10,7 @@ from ark_agent.agent import Agent
 from ark_agent.external_mcp import ExternalMCPManager
 from ark_agent.run_log import RunLog
 from ark_agent.usage import UsageTracker
+from ark_core import session_store
 from ark_core.config import Config
 
 
@@ -71,6 +72,11 @@ class SessionManager:
                 run_log=self.run_log,
                 external_mcp=self.external_mcp,
             )
+            # A saved session whose in-memory copy is gone (restart, or the idle timeout) is hydrated
+            # from disk, so continuing an old conversation does not silently start a new one.
+            record = session_store.load(self.vault, session_id)
+            if record is not None:
+                agent.resume_from(record)
             self._sessions[session_id] = (agent, datetime.now())
             return agent
 

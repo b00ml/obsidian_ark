@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, splitTool, summariseArguments, toolLabel, traceSummary } from '../traceText';
+import { formatDuration, formatTokens, splitTool, summariseArguments, toolLabel, traceSummary } from '../traceText';
 
 describe('splitTool', () => {
   it('splits an MCP tool id into server and tool', () => {
@@ -65,6 +65,33 @@ describe('traceSummary', () => {
 
   it('omits a count it does not have yet', () => {
     expect(traceSummary(0, 1)).toBe('运行轨迹 · 1 次工具');
+  });
+
+  it('adds what the turn cost once the snapshots report it', () => {
+    expect(traceSummary(4, 5, 0, { durationMs: 5200, inputTokens: 23304, outputTokens: 426 })).toBe(
+      '运行轨迹 · 4 步 · 5 次工具 · 5.2s · 23.3k/426 tok'
+    );
+  });
+
+  it('leaves out a total that is still zero', () => {
+    expect(traceSummary(1, 0, 0, { durationMs: 0, inputTokens: 0, outputTokens: 0 })).toBe(
+      '运行轨迹 · 1 步'
+    );
+  });
+});
+
+describe('formatTokens', () => {
+  it('keeps small numbers exact and shortens thousands', () => {
+    expect(formatTokens(23304, 426)).toBe('23.3k/426 tok');
+    expect(formatTokens(999, 12)).toBe('999/12 tok');
+  });
+
+  it('drops a zero side rather than printing 0k', () => {
+    expect(formatTokens(23000, 0)).toBe('23k tok');
+  });
+
+  it('says nothing when neither side is known', () => {
+    expect(formatTokens(undefined, undefined)).toBe('');
   });
 });
 

@@ -36,6 +36,8 @@ export interface ArkToolResultEvent {
   call_id: string;
   ok: boolean;
   result: string;
+  /** How long the tool ran; the server reports it once it knows. */
+  duration_ms?: number;
 }
 
 export interface ArkPendingActionEvent {
@@ -43,6 +45,8 @@ export interface ArkPendingActionEvent {
   action_id: string;
   tool: string;
   arguments: string;
+  /** One sentence describing what the call will do, when the server sends one. */
+  summary?: string;
 }
 
 export interface ArkSnapshotEvent {
@@ -50,6 +54,12 @@ export interface ArkSnapshotEvent {
   /** Which model step this snapshot closes; absent on the turn's final snapshot. */
   step?: number;
   session_id?: string;
+  /** How long that step's model call took. */
+  duration_ms?: number;
+  /** Tokens that step spent. */
+  usage?: { prompt: number; completion: number };
+  /** The whole turn's spend, on the final snapshot. */
+  totals?: { input: number; output: number };
   commit: string;
   files: number;
 }
@@ -252,4 +262,102 @@ export async function endSession(
   }
 
   return res.json();
+}
+
+/** A row in the session list: enough to pick one, without its turns. */
+export interface SessionSummary {
+  session_id: string;
+  title: string;
+  updated_at: string;
+  turns: number;
+  tokens: number;
+}
+
+/** One turn as the server saved it. Tool results are not stored — the trace has those. */
+export interface SessionTurn {
+  turn_id?: string;
+  at?: string;
+  user?: string;
+  assistant?: string;
+  tools?: { tool: string; ok: boolean }[];
+  commit?: string | null;
+  error?: string | null;
+}
+
+/** A whole conversation, so a panel can render it again. */
+export interface SessionRecord {
+  session_id: string;
+  title: string;
+  created_at?: string;
+  updated_at?: string;
+  turns: SessionTurn[];
+}
+
+function authHeaders(token: string): Record<string, string> {
+  return { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+}
+
+/** Recent conversations in this vault, newest first. */
+export async function listSessions(
+  baseUrl: string,
+  token: string,
+  limit = 20
+): Promise<SessionSummary[]> {
+  const res = await fetch(`${baseUrl}/v1/sessions?limit=${limit}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
+  const body = (await res.json()) as { data?: SessionSummary[] };
+  return body.data ?? [];
+}
+
+/** One conversation, whole. */
+export async function loadSession(
+  baseUrl: string,
+  token: string,
+  sessionId: string
+): Promise<SessionRecord> {
+  const res = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
+  return res.json();
+}
+
+/** Rename a conversation; later turns will not overwrite the name. */
+export async function renameSession(
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  title: string
+): Promise<string> {
+  const res = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
+  const body = (await res.json()) as { title?: string };
+  return body.title ?? title;
+}
+
+/** Forget a conversation. Its traces stay. */
+export async function deleteSession(
+  baseUrl: string,
+  token: string,
+  sessionId: string
+): Promise<void> {
+  const res = await fetch(`${baseUrl}/v1/sessions/${sessionId}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+  if (!res.ok && res.status !== 204) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
 }

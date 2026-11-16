@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ark_agent.agent import Agent
+from ark_core import session_store
 from ark_core.config import load_config
 
 
@@ -193,3 +194,199 @@ daily_tokens = 100000
     error_events = [e for e in events if e["type"] == "ark.error"]
     assert len(error_events) == 1
     assert "max_steps" in error_events[0]["data"]["error"].lower()
+
+
+@pytest.mark.anyio
+async def test_events_carry_the_numbers_the_panel_shows(tmp_path: Path, fake_model):
+    """A tool's duration, a step's usage and the turn's totals travel with the events.
+
+    The panel labels a trace "4 步 · 5.2s · 23.3k/426" while the turn is still running, so these
+    numbers cannot wait for the closing snapshot.
+    """
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+    (vault / "note.md").write_text("# Test\nHello world")
+
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "id": "call_read",
+                    "type": "function",
+                    "function": {"name": "mcp__ark-core__read", "arguments": '{"path": "note.md"}'},
+                }
+            ]
+        },
+        {"content": "Done."},
+    ]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="test-session", vault=vault)
+
+    messages = [{"role": "user", "content": "Read note.md"}]
+    events = [event async for event in agent.run_turn(messages)]
+
+    result = next(e for e in events if e["type"] == "ark.tool_result")
+    assert isinstance(result["data"]["duration_ms"], int)
+    assert result["data"]["duration_ms"] >= 0
+
+    snapshots = [e["data"] for e in events if e["type"] == "ark.snapshot"]
+    # The step that ran the tool, then the step that answered.
+    assert snapshots[0]["step"] == 1
+    assert set(snapshots[0]["usage"]) == {"prompt", "completion"}
+    assert isinstance(snapshots[0]["duration_ms"], int)
+    # The closing snapshot carries the whole turn's spend.
+    assert set(snapshots[-1]["totals"]) == {"input", "output"}
+    assert snapshots[-1]["totals"]["input"] >= 0
+
+
+@pytest.mark.anyio
+async def test_a_pause_explains_what_the_tool_will_do(tmp_path: Path, fake_model):
+    """The confirmation card leads with a sentence, not with the tool's raw arguments."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "id": "call_demo",
+                    "type": "function",
+                    "function": {
+                        "name": "mcp__demo__append_record",
+                        "arguments": '{"text": "验收测试"}',
+                    },
+                }
+            ]
+        }
+    ]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="test-session", vault=vault)
+
+    messages = [{"role": "user", "content": "记录一下"}]
+    events = [event async for event in agent.run_turn(messages)]
+
+    pending = next(e for e in events if e["type"] == "ark.pending_action")["data"]
+    assert pending["tool"] == "mcp__demo__append_record"
+    assert pending["summary"] == "会调用外部工具 demo/append_record（不在免确认名单）"
+    # The raw arguments stay available for the folded section.
+    assert pending["arguments"] == {"text": "验收测试"}
+
+
+@pytest.mark.anyio
+async def test_a_finished_turn_is_saved_as_a_session(tmp_path: Path, fake_model):
+    """The conversation outlives the process: one file per session, written at the end of the turn."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+    (vault / "note.md").write_text("# Test\nHello world", encoding="utf-8")
+
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "id": "call_read",
+                    "type": "function",
+                    "function": {"name": "mcp__ark-core__read", "arguments": '{"path": "note.md"}'},
+                }
+            ]
+        },
+        {"content": "笔记里有一句问候。"},
+    ]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="sess-1", vault=vault)
+    async for _ in agent.run_turn([{"role": "user", "content": "note.md 里写了什么？"}]):
+        pass
+
+    record = session_store.load(vault, "sess-1")
+    assert record is not None
+    assert record["title"] == "note.md 里写了什么？"
+    assert len(record["turns"]) == 1
+    turn = record["turns"][0]
+    assert turn["user"] == "note.md 里写了什么？"
+    assert turn["assistant"] == "笔记里有一句问候。"
+    assert turn["tools"] == [{"tool": "mcp__ark-core__read", "ok": True}]
+    assert turn["usage"]["input"] > 0
+
+    # Hydrating replays the two speakers, so a resumed agent continues the same conversation.
+    resumed = Agent(config=config, session_id="sess-1", vault=vault)
+    resumed.resume_from(record)
+    assert resumed.messages == [
+        {"role": "user", "content": "note.md 里写了什么？"},
+        {"role": "assistant", "content": "笔记里有一句问候。"},
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_session_that_lived_before_keeps_its_budget_spend(tmp_path: Path, fake_model):
+    """A resumed session must not start its spend at zero, or it would get the whole budget again."""
+    from ark_agent.usage import UsageTracker
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+
+    config = load_config(vault / "ark.toml")
+    tracker = UsageTracker(vault)
+    agent = Agent(config=config, session_id="sess-2", vault=vault, usage_tracker=tracker)
+    agent.resume_from(
+        {
+            "turns": [],
+            "totals": {"turns": 2, "input": 600, "output": 40},
+        }
+    )
+
+    assert tracker.get_session_tokens("sess-2") == 640
+

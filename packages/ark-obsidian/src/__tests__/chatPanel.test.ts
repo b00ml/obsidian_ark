@@ -233,8 +233,23 @@ describe('the trace', () => {
     expect(brokenMsg.querySelector('.ark-trace')!.classList.contains('ark-trace-open')).toBe(true);
   });
 
-  it('opens and closes on a click of its header', () => {
+  it('shows what the turn has cost while it is still running', () => {
     const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall(call);
+
+    panel.setStep(1, { durationMs: 1400, inputTokens: 5912, outputTokens: 212 });
+    expect(header(msgEl)).toBe('运行轨迹 · 1 步 · 1 次工具 · 1.4s · 5.9k/212 tok');
+
+    panel.setStep(2, { durationMs: 3800, inputTokens: 6148, outputTokens: 64 });
+    expect(header(msgEl)).toBe('运行轨迹 · 2 步 · 1 次工具 · 5.2s · 12.1k/276 tok');
+
+    // The turn's own totals win over the sum of the steps.
+    panel.setTurnTotals(23304, 426);
+    expect(header(msgEl)).toBe('运行轨迹 · 2 步 · 1 次工具 · 5.2s · 23.3k/426 tok');
+  });
+
+  it('opens and closes on a click of its header', () => {    const { panel } = makePanel();
     const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
     panel.addToolCall(call);
 

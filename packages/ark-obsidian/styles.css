@@ -168,6 +168,160 @@ body {
   flex: none;
 }
 
+/* -------------------------------------------------------------- sessions -- */
+
+/* The open conversation's name doubles as the button to the others, so the panel always answers
+   "which conversation am I in?" without spending a row on it. */
+.ark-session-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-2);
+  max-width: 190px;
+  margin-right: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--ark-text);
+  cursor: pointer;
+}
+
+.ark-session-btn:hover {
+  color: var(--ark-accent);
+}
+
+.ark-session-btn-icon {
+  display: flex;
+  flex: none;
+  color: var(--ark-text-faint);
+}
+
+.ark-session-btn:hover .ark-session-btn-icon {
+  color: var(--ark-accent);
+}
+
+.ark-session-btn-title {
+  overflow: hidden;
+  font-size: var(--ark-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Collapsed by default: the list is a detour, not part of the conversation. */
+.ark-sessions {
+  display: none;
+  flex: none;
+  max-height: 44%;
+  overflow-y: auto;
+  padding: var(--ark-space-2) var(--ark-space-4);
+  border-bottom: 1px solid var(--ark-border-soft);
+  background: var(--ark-bg-sunken);
+}
+
+.ark-sessions-open {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ark-sessions-note {
+  padding: var(--ark-space-2);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+}
+
+.ark-session-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-2);
+  border-radius: var(--ark-radius-sm);
+}
+
+.ark-session-row:hover {
+  background: var(--ark-bg-raised);
+}
+
+.ark-session-row-active {
+  background: var(--ark-bg-raised);
+}
+
+.ark-session-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: var(--ark-space-2) var(--ark-space-2);
+  border: none;
+  background: none;
+  box-shadow: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ark-session-title {
+  overflow: hidden;
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ark-session-row-active .ark-session-title {
+  font-weight: 600;
+}
+
+.ark-session-meta {
+  color: var(--ark-text-faint);
+  font-family: var(--ark-font-mono);
+  font-size: var(--ark-text-xs);
+}
+
+/* Hover-revealed, so a list of conversations reads as a list, not as a control panel. */
+.ark-session-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding-right: var(--ark-space-2);
+  opacity: 0;
+}
+
+.ark-session-row:hover .ark-session-actions,
+.ark-session-row-confirm .ark-session-actions {
+  opacity: 1;
+}
+
+.ark-icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: none;
+  box-shadow: none;
+  color: var(--ark-text-faint);
+  cursor: pointer;
+}
+
+.ark-icon-btn:hover {
+  background: var(--ark-bg);
+  color: var(--ark-text);
+}
+
+.ark-icon-btn-danger:hover {
+  color: var(--ark-danger);
+}
+
+.ark-session-rename {
+  width: 100%;
+  padding: 2px var(--ark-space-2);
+  font-size: var(--ark-text-sm);
+}
+
 /* -------------------------------------------------------------- messages -- */
 
 .ark-messages {
@@ -451,12 +605,40 @@ body {
   font-size: var(--ark-text-sm);
 }
 
-.ark-pending-action-tool {
+.ark-pending-action-title {
   font-weight: 600;
   color: var(--ark-text);
+  line-height: 1.5;
+}
+
+/* The tool id is the footnote: it matters when reporting a bug, not when deciding. */
+.ark-pending-action-tool {
+  font-family: var(--ark-font-mono);
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-faint);
+}
+
+.ark-pending-action-details > summary {
+  cursor: pointer;
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-muted);
+  list-style: none;
+}
+
+.ark-pending-action-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ark-pending-action-details > summary::before {
+  content: '▸ ';
+}
+
+.ark-pending-action-details[open] > summary::before {
+  content: '▾ ';
 }
 
 .ark-pending-action-args {
+  margin: var(--ark-space-2) 0 0;
   padding: var(--ark-space-2);
   border-radius: var(--ark-radius-sm);
   background: var(--ark-bg-sunken);
