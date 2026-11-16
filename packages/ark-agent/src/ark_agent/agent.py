@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from time import perf_counter
 from typing import AsyncIterator
 
 import litellm
@@ -21,10 +22,20 @@ from ark_core.inprocess import connect_inprocess
 
 from .external_mcp import ExternalMCPManager
 from .run_log import RunLog
+from .trace import TraceRecorder
 from .usage import UsageTracker
 
 
 REJECTED_TEXT = "用户拒绝执行"
+
+
+def _parsed_arguments(raw: str) -> dict:
+    """Tool-call arguments as a dict; a malformed argument string becomes {}."""
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _skills_root() -> Path:
@@ -57,6 +68,8 @@ class TurnState:
     decided: str | None = None  # user decision for queue[0], set when the pause is resolved
     paused: bool = False
     closed: bool = False
+    trace: "TraceRecorder | None" = None  # full trajectory of this turn, if tracing is on
+    trace_step: dict | None = None  # the step record the queued tool calls belong to
 
 
 class Agent:
@@ -72,10 +85,12 @@ class Agent:
         usage_tracker: UsageTracker | None = None,
         run_log: RunLog | None = None,
         external_mcp: ExternalMCPManager | None = None,
+        trace_mode: str | None = None,
     ):
         self.usage_tracker = usage_tracker or UsageTracker(vault)
         self.run_log = run_log or RunLog(vault)
         self.config = config
+        self.trace_mode = trace_mode or getattr(config, "trace_mode", "summary")
         self.session_id = session_id
         self.vault = vault
         self.max_steps = max_steps
@@ -264,6 +279,10 @@ Respond with JSON only:
             conversation=self._prepare_messages(messages),
             totals={"input": 0, "output": 0, "error": None},
         )
+        trace = TraceRecorder(self.vault, turn_id, self.session_id, mode=self.trace_mode)
+        if trace.enabled:
+            state.trace = trace
+            trace.begin(messages=messages, model_name=self.config.chat_model or "", max_steps=self.max_steps)
         async for event in self._drive(state):
             yield event
 
@@ -282,6 +301,8 @@ Respond with JSON only:
             return None, reason
         pending.state.decided = decision
         self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, decision)
+        if pending.state.trace is not None:
+            pending.state.trace.confirmation(tool=pending.tool_name, decision=decision)
         return pending, None
 
     def watch_expiry(self, pending: PendingAction) -> None:
@@ -295,6 +316,8 @@ Respond with JSON only:
             return
         pending.status = "expired"
         self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, "expired")
+        if pending.state.trace is not None:
+            pending.state.trace.confirmation(tool=pending.tool_name, decision="expired")
         self._close(pending.state)
 
     def _close(self, state: TurnState) -> dict | None:
@@ -310,6 +333,15 @@ Respond with JSON only:
         except ToolError:
             pass  # the turn made no writes, so no operation was ever opened
         self.run_log.end_turn(state.turn_id, state.totals["input"], state.totals["output"], state.totals["error"])
+        if state.trace is not None:
+            state.trace.outcome(
+                {
+                    "commit": commit["commit"] if commit else None,
+                    "files": commit["files"] if commit else 0,
+                    "op_id": state.op_id,
+                }
+            )
+            state.trace.end(error=state.totals["error"])
         return commit
 
     async def _drive(self, state: TurnState) -> AsyncIterator[dict]:
@@ -378,6 +410,7 @@ Respond with JSON only:
                     return
 
                 state.step += 1
+                call_started = perf_counter()
 
                 try:
                     response = await litellm.acompletion(
@@ -392,6 +425,7 @@ Respond with JSON only:
 
                     assistant_message = {"role": "assistant", "content": ""}
                     tool_calls = []
+                    reasoning = ""
 
                     step_usage = None
                     async for chunk in response:
@@ -420,6 +454,10 @@ Respond with JSON only:
                         if delta.content:
                             assistant_message["content"] += delta.content
 
+                        thought = getattr(delta, "reasoning_content", None)
+                        if thought:
+                            reasoning += thought
+
                         if delta.tool_calls:
                             for tc in delta.tool_calls:
                                 while len(tool_calls) <= tc.index:
@@ -431,12 +469,30 @@ Respond with JSON only:
                                 if tc.function.arguments:
                                     tool_calls[tc.index]["function"]["arguments"] += tc.function.arguments
 
+                    prompt = (step_usage.prompt_tokens or 0) if step_usage else 0
+                    completion = (step_usage.completion_tokens or 0) if step_usage else 0
                     if step_usage:
-                        prompt = step_usage.prompt_tokens or 0
-                        completion = step_usage.completion_tokens or 0
                         state.totals["input"] += prompt
                         state.totals["output"] += completion
                         self.usage_tracker.add_tokens(self.session_id, prompt + completion)
+
+                    if state.trace is not None:
+                        state.trace_step = state.trace.model_call(
+                            round=state.step,
+                            duration_ms=int((perf_counter() - call_started) * 1000),
+                            prompt_tokens=prompt,
+                            completion_tokens=completion,
+                            text=assistant_message["content"],
+                            reasoning=reasoning,
+                            tool_calls=[
+                                {
+                                    "id": call["id"] or "",
+                                    "name": call["function"]["name"],
+                                    "arguments": _parsed_arguments(call["function"]["arguments"]),
+                                }
+                                for call in tool_calls
+                            ],
+                        )
 
                     if tool_calls:
                         assistant_message["tool_calls"] = tool_calls
@@ -486,11 +542,22 @@ Respond with JSON only:
                     return
 
             state.queue.pop(0)
+            call_started = perf_counter()
             if decision == "reject":
                 result_text, success = REJECTED_TEXT, False
             else:
                 result_text, success = await self._execute_tool(state, session, tool_name, arguments)
             self.run_log.record_tool_call(state.turn_id, tool_name, arguments, success)
+            if state.trace is not None:
+                state.trace.tool_result(
+                    state.trace_step,
+                    call_id=tool_call["id"],
+                    tool=tool_name,
+                    arguments=arguments,
+                    result=result_text,
+                    success=success,
+                    duration_ms=int((perf_counter() - call_started) * 1000),
+                )
 
             yield {"type": "ark.tool_result", "data": {"tool": tool_name, "call_id": tool_call["id"], "result": result_text}}
 

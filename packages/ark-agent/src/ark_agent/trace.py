@@ -1,0 +1,255 @@
+"""Full trajectory traces for agent turns.
+
+The run log (.ark/agent-runs.jsonl) records *that* something happened. A trace
+records *what* happened, so a turn can be replayed, attributed and turned into
+a regression case.
+
+One file per turn: .ark/traces/<YYYY-MM-DD>/<turn_id>.json
+
+Shape (trace_version 1)::
+
+    {
+      "trace_version": 1,
+      "turn_id": "...", "session_id": "...", "mode": "full",
+      "started_at": "...", "ended_at": "...", "duration_ms": 0,
+      "model": {"name": "openai/deepseek-flash", "max_steps": 24},
+      "prompt": {"messages": [...]},          # what the turn was asked
+      "steps": [                              # one entry per model call
+        {"round": 1, "duration_ms": 0,
+         "usage": {"prompt": 0, "completion": 0},
+         "text": "...", "reasoning": "...",
+         "tool_calls": [{"call_id": "...", "tool": "...", "arguments": {},
+                         "success": true, "result": "...", "result_chars": 0,
+                         "truncated": false, "duration_ms": 0}]}
+      ],
+      "confirmations": [{"tool": "...", "decision": "approve"}],
+      "outcome": {"commit": "...", "changed_paths": [...], "git_head": "..."},
+      "totals": {"input_tokens": 0, "output_tokens": 0, "model_calls": 0, "tool_calls": 0},
+      "error": null
+    }
+
+Modes:
+  off      - no trace written
+  summary  - arguments and a NUL-free preview of each tool result (default)
+  full     - complete tool results, capped per field (MAX_FIELD_CHARS)
+
+Credentials are redacted the same way the run log does it, and file paths
+outside the vault are never copied in.
+"""
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from time import perf_counter
+
+from .run_log import redact
+
+TRACE_VERSION = 1
+MODES = ("off", "summary", "full")
+DEFAULT_MODE = "summary"
+PREVIEW_CHARS = 400
+MAX_FIELD_CHARS = 20000
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class TraceRecorder:
+    """Collects the trajectory of one turn and writes it to .ark/traces."""
+
+    def __init__(
+        self,
+        vault: Path,
+        turn_id: str,
+        session_id: str,
+        mode: str = DEFAULT_MODE,
+        max_field_chars: int = MAX_FIELD_CHARS,
+    ):
+        self.vault = Path(vault)
+        self.turn_id = turn_id
+        self.mode = mode if mode in MODES else DEFAULT_MODE
+        self.max_field_chars = max_field_chars
+        self.started_at = utc_now()
+        self._started = perf_counter()
+        self._ended_at: str | None = None
+        self._doc = {
+            "trace_version": TRACE_VERSION,
+            "turn_id": turn_id,
+            "session_id": session_id,
+            "mode": self.mode,
+            "started_at": self.started_at,
+            "ended_at": None,
+            "duration_ms": None,
+            "model": {},
+            "prompt": {"messages": []},
+            "steps": [],
+            "confirmations": [],
+            "outcome": None,
+            "totals": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "model_calls": 0,
+                "tool_calls": 0,
+            },
+            "error": None,
+        }
+
+    # ------------------------------------------------------------------ paths
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "off"
+
+    def path(self) -> Path:
+        day = self.started_at[:10]
+        return self.vault / ".ark" / "traces" / day / f"{self.turn_id}.json"
+
+    # ----------------------------------------------------------------- fields
+
+    def _cap(self, text: str) -> tuple[str, bool]:
+        """Trim one text field according to the mode and the per-field cap."""
+        if not isinstance(text, str):
+            text = json.dumps(text, ensure_ascii=False, default=str)
+        if self.mode == "summary":
+            if len(text) <= PREVIEW_CHARS:
+                return text, False
+            return text[:PREVIEW_CHARS], True
+        if len(text) > self.max_field_chars:
+            return text[: self.max_field_chars], True
+        return text, False
+
+    def _clean(self, value):
+        """Redact and cap any free-form value."""
+        value = redact(value)
+        if isinstance(value, str):
+            cleaned, _ = self._cap(value)
+            return cleaned
+        if isinstance(value, list):
+            return [self._clean(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self._clean(item) for key, item in value.items()}
+        return value
+
+    # ----------------------------------------------------------------- events
+
+    def begin(self, *, messages: list[dict], model_name: str, max_steps: int) -> None:
+        """Record the turn's input."""
+        self._doc["model"] = {"name": model_name, "max_steps": max_steps}
+        self._doc["prompt"] = {"messages": self._clean(messages)}
+        self.flush()
+
+    def model_call(
+        self,
+        *,
+        round: int,
+        duration_ms: int,
+        prompt_tokens: int,
+        completion_tokens: int,
+        text: str = "",
+        reasoning: str = "",
+        tool_calls: list[dict] | None = None,
+    ) -> dict:
+        """Append one model call and return its step record for tool results."""
+        step = {
+            "round": round,
+            "started_at": utc_now(),
+            "duration_ms": duration_ms,
+            "usage": {"prompt": prompt_tokens, "completion": completion_tokens},
+            "text": self._clean(text or ""),
+            "reasoning": self._clean(reasoning or ""),
+            "tool_calls": [
+                {
+                    "call_id": call.get("id", ""),
+                    "tool": call.get("name", ""),
+                    "arguments": self._clean(call.get("arguments", {})),
+                    "success": None,
+                    "result": None,
+                    "result_chars": None,
+                    "truncated": None,
+                    "duration_ms": None,
+                }
+                for call in (tool_calls or [])
+            ],
+        }
+        self._doc["steps"].append(step)
+        self._doc["totals"]["model_calls"] += 1
+        self._doc["totals"]["input_tokens"] += prompt_tokens
+        self._doc["totals"]["output_tokens"] += completion_tokens
+        return step
+
+    def tool_result(
+        self,
+        step: dict | None,
+        *,
+        call_id: str,
+        tool: str,
+        arguments: dict | None = None,
+        result: str = "",
+        success: bool = True,
+        duration_ms: int = 0,
+    ) -> None:
+        """Attach the result of one tool call to its step record."""
+        record = None
+        if step is not None:
+            for candidate in step.get("tool_calls", []):
+                if candidate.get("call_id") == call_id:
+                    record = candidate
+                    break
+        if record is None:
+            # A call whose step is unknown still gets recorded rather than lost.
+            record = {
+                "call_id": call_id,
+                "tool": tool,
+                "arguments": self._clean(arguments or {}),
+            }
+            self._doc["steps"].append({"round": None, "tool_calls": [record]})
+        if arguments is not None and record.get("arguments") in (None, {}):
+            record["arguments"] = self._clean(arguments)
+        body, truncated = self._cap(result if isinstance(result, str) else str(result))
+        record["success"] = bool(success)
+        record["result"] = self._clean(body) if body else ""
+        record["result_chars"] = len(result) if isinstance(result, str) else None
+        record["truncated"] = truncated
+        record["duration_ms"] = duration_ms
+        self._doc["totals"]["tool_calls"] += 1
+        self.flush()
+
+    def confirmation(self, *, tool: str, decision: str) -> None:
+        self._doc["confirmations"].append(
+            {"tool": tool, "decision": decision, "at": utc_now()}
+        )
+        self.flush()
+
+    def outcome(self, data: dict) -> None:
+        """Record the environment as the turn leaves it (git commit, files)."""
+        self._doc["outcome"] = self._clean(data)
+        self.flush()
+
+    def end(self, *, error: str | None = None) -> Path | None:
+        """Finish the turn and persist the trace."""
+        if not self.enabled:
+            return None
+        self._ended_at = utc_now()
+        self._doc["ended_at"] = self._ended_at
+        self._doc["duration_ms"] = int((perf_counter() - self._started) * 1000)
+        self._doc["error"] = self._clean(error) if error else None
+        return self.flush()
+
+    def flush(self) -> Path | None:
+        """Write the document to disk (atomic replace)."""
+        if not self.enabled:
+            return None
+        target = self.path()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(self._doc, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(target)
+        except OSError:
+            # Tracing must never break a turn.
+            return None
+        return target

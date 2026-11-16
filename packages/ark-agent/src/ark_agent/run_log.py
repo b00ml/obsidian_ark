@@ -8,6 +8,49 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+SENSITIVE_ENV_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL", "API")
+DROPPED_KEYS = ("authorization", "cookie", "set-cookie", "x-api-key")
+
+
+def collect_env_credentials() -> dict[str, str]:
+    """Collect credential values from environment variables.
+
+    Returns dict mapping value -> env var name, for redaction.
+    """
+    credentials: dict[str, str] = {}  # read per call: the vault .env is loaded after the log is built
+
+    for key, value in os.environ.items():
+        # Check if env var name suggests it contains a credential
+        if any(pattern in key.upper() for pattern in SENSITIVE_ENV_PARTS):
+            if value and len(value) > 4:  # Skip empty or trivial values
+                credentials[value] = key
+
+    return credentials
+
+
+def redact(value):
+    """Redact credentials from a value (recursively for dicts/lists)."""
+    if isinstance(value, dict):
+        result = {}
+        for k, v in value.items():
+            # Skip Authorization headers entirely
+            if str(k).lower() in DROPPED_KEYS:
+                continue
+            result[k] = redact(v)
+        return result
+    elif isinstance(value, list):
+        return [redact(item) for item in value]
+    elif isinstance(value, str):
+        # Replace credential values with env var placeholders
+        redacted = value
+        for cred_value, env_name in collect_env_credentials().items():
+            if cred_value in redacted:
+                redacted = redacted.replace(cred_value, f"${env_name}")
+        return redacted
+    else:
+        return value
+
+
 class RunLog:
     """Writes agent run log entries to .ark/agent-runs.jsonl.
 
@@ -27,42 +70,10 @@ class RunLog:
         ark_dir.mkdir(exist_ok=True)
 
     def _collect_env_credentials(self) -> dict[str, str]:
-        """Collect credential values from environment variables.
-
-        Returns dict mapping value -> env var name for redaction.
-        """
-        credentials = {}  # read per call: the vault .env is loaded after RunLog is built
-        sensitive_patterns = ["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL", "API"]
-
-        for key, value in os.environ.items():
-            # Check if env var name suggests it contains a credential
-            if any(pattern in key.upper() for pattern in sensitive_patterns):
-                if value and len(value) > 4:  # Skip empty or trivial values
-                    credentials[value] = key
-
-        return credentials
+        return collect_env_credentials()
 
     def _redact_value(self, value):
-        """Redact credentials from a value (recursively for dicts/lists)."""
-        if isinstance(value, dict):
-            result = {}
-            for k, v in value.items():
-                # Skip Authorization headers entirely
-                if k.lower() in ("authorization", "cookie", "set-cookie", "x-api-key"):
-                    continue
-                result[k] = self._redact_value(v)
-            return result
-        elif isinstance(value, list):
-            return [self._redact_value(item) for item in value]
-        elif isinstance(value, str):
-            # Replace credential values with env var placeholders
-            redacted = value
-            for cred_value, env_name in self._collect_env_credentials().items():
-                if cred_value in redacted:
-                    redacted = redacted.replace(cred_value, f"${env_name}")
-            return redacted
-        else:
-            return value
+        return redact(value)
 
     def _write_entry(self, entry: dict) -> None:
         """Write a log entry to the JSONL file."""

@@ -7,6 +7,8 @@ from pathlib import Path
 from ark_core.init import read_token
 
 DEFAULT_LISTEN = "127.0.0.1:8650"
+DEFAULT_TRACE = "summary"
+TRACE_MODES = ("off", "summary", "full")
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class Config:
     agent_session_tokens: int | None = None
     agent_daily_tokens: int | None = None
     auto_approve: tuple[str, ...] = ()
+    trace_mode: str = DEFAULT_TRACE
 
 
 class ConfigError(Exception):
@@ -68,6 +71,9 @@ def load_config(path: Path) -> Config:
     auto_approve = data.get("actions", {}).get("auto_approve", [])
     if not isinstance(auto_approve, list) or not all(isinstance(x, str) for x in auto_approve):
         raise ConfigError(f'{path}: [actions] auto_approve must be a list of tool name patterns, e.g. ["mcp__obsidian__read_*"]')
+    trace_mode = core.get("trace", DEFAULT_TRACE)
+    if trace_mode not in TRACE_MODES:
+        raise ConfigError(f"{path}: [core] trace must be one of {', '.join(TRACE_MODES)}, got {trace_mode!r}")
     return Config(
         vault=vault,
         readonly=tuple(data.get("readonly", ["raw/"])),
@@ -84,4 +90,5 @@ def load_config(path: Path) -> Config:
         agent_session_tokens=agent_session,
         agent_daily_tokens=agent_daily,
         auto_approve=tuple(auto_approve),
+        trace_mode=trace_mode,
     )

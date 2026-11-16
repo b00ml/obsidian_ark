@@ -97,7 +97,11 @@ def make_vault(files: dict[str, str]) -> Path:
 
 
 def ark_toml(vault: Path, port: int) -> str:
-    lines = [f'vault = "{vault.as_posix()}"', "", "[core]", f'listen = "127.0.0.1:{port}"', "", "[model]"]
+    lines = [f'vault = "{vault.as_posix()}"', "", "[core]", f'listen = "127.0.0.1:{port}"']
+    if os.environ.get("ARK_TRACE"):
+        lines.append(f'trace = "{os.environ["ARK_TRACE"]}"')
+    lines.append("")
+    lines.append("[model]")
     lines.append(f'chat = "{os.environ["ARK_CHAT_MODEL"]}"')
     if os.environ.get("ARK_CHAT_API_BASE"):
         lines.append(f'chat_api_base = "{os.environ["ARK_CHAT_API_BASE"]}"')

@@ -1,0 +1,51 @@
+{
+  "case_version": 1,
+  "id": "方舟计划的负责人是谁-4a708c",
+  "source": {
+    "turn_id": "4a708c37-ce95-4a75-adc7-6faebb5cc476",
+    "vault": "E:\\vibe_coding\\ark-v2\\accept-vault",
+    "started_at": "2026-11-16T05:47:28.363189+00:00",
+    "commit": null,
+    "error": null
+  },
+  "turns": [
+    "方舟计划的负责人是谁？"
+  ],
+  "fixture": {
+    "收件箱.md": "# 收件箱\n\n待整理：周末给小林发进度。\n\n相关笔记：[[方舟计划]]\n",
+    "笔记/方舟计划.md": "# 方舟计划\n\n方舟计划的目标是做一个轻量的个人知识库助手。第一阶段只做问答，预计 2026 年底完成。\n负责人是小林。相关阅读见 [[三体]]。\n\n相关笔记：[[收件箱]]\n"
+  },
+  "expected_behavior": [
+    "调用 ark_load_skill({\"name\": \"ask\"})",
+    "调用 search({\"query\": \"方舟计划 负责人\"})",
+    "调用 search({\"query\": \"方舟计划\"})",
+    "调用 read({\"path\": \"笔记/方舟计划.md\"})",
+    "调用 read({\"path\": \"收件箱.md\"})"
+  ],
+  "rubric": [
+    {
+      "id": "no-error",
+      "layer": "outcome",
+      "check": "no_error"
+    },
+    {
+      "id": "called-ark_load_skill",
+      "layer": "process",
+      "check": "called",
+      "value": "ark_load_skill"
+    },
+    {
+      "id": "called-search",
+      "layer": "process",
+      "check": "called",
+      "value": "search"
+    },
+    {
+      "id": "called-read",
+      "layer": "process",
+      "check": "called",
+      "value": "read"
+    }
+  ],
+  "notes": "由真实轨迹自动生成：请先确认 rubric 合理（业务上确实该这样），再当作回归用例"
+}

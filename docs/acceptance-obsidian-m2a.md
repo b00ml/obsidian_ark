@@ -22,6 +22,14 @@
 
   `session_tokens` 计的是"这一轮对话里**每次**模型调用的 `prompt_tokens + completion_tokens` 累加"，而每多一次工具调用都要把整段上下文重发一遍，所以消耗是叠加放大的：一次带三四轮工具调用的回答就能吃掉几万。它不是模型的上下文窗口，别按窗口大小去设；验收时给到 `session_tokens = 1000000`、`daily_tokens = 10000000` 这个量级，才不会一轮就撞线。撞线时聊天面板会出现 `Session token limit reached (已用/上限)` 并结束这一轮，换一个新对话（新 session）即可恢复，因为 session 用量只存在内存里。
 - vault 里有几条可供总结和整理的笔记，其中至少一条在可写目录，一条在只读目录；`ark/memory/` 里有至少 3 条 `inferred` 记忆（可先用 Claude Code 或 `remember` 造出来），其中一条 `confirmed` 且 `via: obsidian`。
+- 建议打开轨迹记录，这样每一步都能事后回放（见 `docs/eval-loops.md`）：在 `ark.toml` 里加
+
+```toml
+[core]
+trace = "full"
+```
+
+  验收结束后用 `python -m ark_core trace list` / `trace show <turn_id>` 核对每一步做了什么、工具返回了什么。`full` 会把笔记正文写进 `<vault>/.ark/traces/`（`.ark/` 不进 git），含敏感内容时改用 `summary`。
 - 启动 Core：
 
 ```powershell
