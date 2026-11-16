@@ -361,3 +361,35 @@ export async function deleteSession(
     throw new Error(`${res.status}: ${await res.text()}`);
   }
 }
+
+/** What the server looks like from here: up, up-but-refusing-us, or not there at all. */
+export type ConnectionState = 'ok' | 'unauthorized' | 'unreachable';
+
+/**
+ * Ask ark serve whether it is alive and whether it accepts this token.
+ *
+ * A separate probe from the chat stream on purpose: the panel has to say "未连接" while the
+ * user is still typing, and a chat request is far too expensive to poll.
+ */
+export async function probeConnection(
+  baseUrl: string,
+  token: string,
+  timeoutMs = 4000
+): Promise<ConnectionState> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl.trim().replace(/\/+$/, '')}/v1/models`, {
+      headers: authHeaders(token),
+      signal: controller.signal,
+    });
+    if (res.ok) return 'ok';
+    if (res.status === 401 || res.status === 403) return 'unauthorized';
+    return 'unreachable';
+  } catch {
+    return 'unreachable';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+

@@ -34,6 +34,14 @@ export default class ArkPlugin extends Plugin {
     this.client = null;
   }
 
+  /** Point the drawer at the conversation the user was last in. Saving per session, not per token. */
+  rememberSession(sessionId: string): void {
+    if (!sessionId || this.settings.lastSessionId === sessionId) return;
+    this.settings.lastSessionId = sessionId;
+    // Not saveSettings(): that also drops the MCP client, which mid-conversation would be rude.
+    void this.saveData(this.settings);
+  }
+
   private async openMainView(): Promise<void> {
     const existing = this.app.workspace.getLeavesOfType(ARK_MAIN_VIEW_TYPE)[0];
     const leaf = existing ?? this.app.workspace.getRightLeaf(false);

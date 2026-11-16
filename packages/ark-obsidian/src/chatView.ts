@@ -16,6 +16,7 @@ import {
   updateActionState,
 } from './chatModel';
 import {
+  type ConnectionState,
   type SSEEvent,
   type SessionSummary,
   deleteSession,
@@ -23,6 +24,7 @@ import {
   listSessions,
   loadSession,
   parseSSE,
+  probeConnection,
   renameSession,
   sendActionDecision,
   sendChatRequest,
@@ -63,6 +65,13 @@ export class ChatView extends ItemView {
   private sendBtnEl: HTMLButtonElement | null = null;
   private undoBtnEl: HTMLButtonElement | null = null;
 
+  /** The connection light: one element, three words. */
+  private connEl: HTMLElement | null = null;
+  private connTimer: number | null = null;
+  private menuEl: HTMLElement | null = null;
+  /** The conversation this panel had open last time, for a "上次" mark in the drawer. */
+  private readonly lastSessionId: string;
+
   private readonly panel = new ChatPanel({
     renderMarkdown: (container, markdown) => void this.renderMarkdown(container, markdown),
     linkify: (container) => this.linkify(container),
@@ -78,9 +87,12 @@ export class ChatView extends ItemView {
     private readonly getSettings: () => ArkSettings,
     /** Switch to the settings tab; absent when the chat runs as its own view. */
     private readonly openSettings?: () => void,
+    /** Remember which conversation is open, so the next launch can point at it. */
+    private readonly onSessionChange?: (sessionId: string) => void,
   ) {
     super(leaf);
     this.state = initialChatState();
+    this.lastSessionId = getSettings().lastSessionId;
   }
 
   /** Element to render into when embedded in the main view; null when used as a standalone view. */
@@ -112,6 +124,29 @@ export class ChatView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.render();
+    void this.refreshConnection();
+    this.connTimer = window.setInterval(() => void this.refreshConnection(), 30_000);
+  }
+
+  async onClose(): Promise<void> {
+    if (this.connTimer !== null) {
+      window.clearInterval(this.connTimer);
+      this.connTimer = null;
+    }
+  }
+
+  /** Paint the light. Never blocks the chat: a red light and a working composer beat a modal. */
+  private async refreshConnection(): Promise<void> {
+    if (!this.connEl) return;
+    const settings = this.getSettings();
+    const state: ConnectionState = settingsProblem(settings)
+      ? 'unreachable'
+      : await probeConnection(settings.serverUrl, settings.token);
+    const label = state === 'ok' ? '已连接' : state === 'unauthorized' ? 'token 被拒绝' : '未连接';
+    this.connEl.dataset.state = state;
+    this.connEl.title = `${settings.serverUrl}${this.app.vault?.getName?.() ? ` · ${this.app.vault.getName()}` : ''}`;
+    const text = this.connEl.querySelector<HTMLElement>('.ark-conn-label');
+    if (text) text.setText(label);
   }
 
   /** Send a user message programmatically (called from commands). */
@@ -145,8 +180,12 @@ export class ChatView extends ItemView {
     // Toolbar. The stop control moved onto the send button: one button with two meanings beats a
     // row of five, and the row was crowding the reply out of the panel.
     const toolbar = containerEl.createDiv({ cls: 'ark-chat-toolbar' });
-    const chip = (text: string, onClick: () => void): HTMLButtonElement => {
-      const button = toolbar.createEl('button', { text, cls: 'ark-btn ark-btn-secondary', attr: { type: 'button' } });
+    const iconButton = (parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLButtonElement => {
+      const button = parent.createEl('button', {
+        cls: 'ark-icon-btn',
+        attr: { type: 'button', 'aria-label': label, title: label },
+      });
+      setIcon(button, icon);
       button.onclick = onClick;
       return button;
     };
@@ -160,11 +199,31 @@ export class ChatView extends ItemView {
     sessionBtn.createSpan({ cls: 'ark-session-btn-title', text: this.sessionTitle || '新对话' });
     sessionBtn.onclick = () => void this.toggleSessions();
 
-    chip('总结这篇笔记', () => this.executeCurrentNoteCommand('summarize'));
-    chip('整理这篇笔记', () => this.executeCurrentNoteCommand('organize'));
-    chip('询问这篇笔记', () => this.promptAskAboutNote());
-    this.undoBtnEl = chip('撤销本轮', () => void this.undo());
-    chip('新对话', () => void this.newConversation());
+    // One row, four things: the light says whether the server answers, and the two icon buttons
+    // carry what used to be five text chips. The panel is narrow; prose wins over chrome.
+    const actions = toolbar.createDiv({ cls: 'ark-toolbar-actions' });
+    this.connEl = actions.createSpan({ cls: 'ark-conn', attr: { 'aria-live': 'polite' } });
+    this.connEl.createSpan({ cls: 'ark-conn-dot' });
+    this.connEl.createSpan({ cls: 'ark-conn-label', text: '检查中…' });
+    iconButton(actions, 'plus', '新对话', () => void this.newConversation());
+    const moreBtn = iconButton(actions, 'more-horizontal', '更多', () => this.toggleMenu());
+    moreBtn.addClass('ark-menu-btn');
+
+    this.menuEl = actions.createDiv({ cls: 'ark-menu' });
+    this.menuEl.hidden = true;
+    const item = (text: string, onClick: () => void): HTMLButtonElement => {
+      const button = this.menuEl!.createEl('button', { text, cls: 'ark-menu-item', attr: { type: 'button' } });
+      button.onclick = () => {
+        this.closeMenu();
+        onClick();
+      };
+      return button;
+    };
+    item('总结这篇笔记', () => this.executeCurrentNoteCommand('summarize'));
+    item('整理这篇笔记', () => this.executeCurrentNoteCommand('organize'));
+    item('询问这篇笔记', () => this.promptAskAboutNote());
+    this.undoBtnEl = item('撤销本轮', () => void this.undo());
+    if (this.openSettings) item('设置', () => this.openSettings?.());
 
     this.drawerEl = containerEl.createDiv({ cls: 'ark-sessions' });
     if (this.sessionsOpen) {
@@ -258,6 +317,30 @@ export class ChatView extends ItemView {
   private autosizeInput(textarea: HTMLTextAreaElement): void {
     textarea.style.height = 'auto';
     textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+  }
+
+  private toggleMenu(): void {
+    if (!this.menuEl) return;
+    const open = this.menuEl.hidden;
+    this.menuEl.hidden = !open;
+    this.menuEl.classList.toggle('ark-menu-open', open);
+    if (open) {
+      // Any click elsewhere closes it; a menu that outlives its pointer is a trap in a side panel.
+      window.setTimeout(() => {
+        const close = (event: MouseEvent): void => {
+          if (this.menuEl?.contains(event.target as Node)) return;
+          this.closeMenu();
+          document.removeEventListener('mousedown', close, true);
+        };
+        document.addEventListener('mousedown', close, true);
+      }, 0);
+    }
+  }
+
+  private closeMenu(): void {
+    if (!this.menuEl) return;
+    this.menuEl.hidden = true;
+    this.menuEl.classList.remove('ark-menu-open');
   }
 
   private syncToolbar(): void {
@@ -449,6 +532,8 @@ export class ChatView extends ItemView {
     for await (const event of parseSSE(stream)) {
       if ('type' in event && event.type === 'ark.session') {
         this.sessionId = event.session_id;
+        this.onSessionChange?.(event.session_id);
+
         // The server names the conversation after its first user message; the bar should not keep
         // saying 新对话 once there is a name to show.
         if (this.sessionTitle === '') {
@@ -684,6 +769,12 @@ export class ChatView extends ItemView {
     main.createDiv({ cls: 'ark-session-title', text: sessionTitle(row) });
     main.createDiv({ cls: 'ark-session-meta', text: sessionMeta(row) });
     main.onclick = () => void this.openSession(row.session_id);
+    // The conversation that was open when the panel last closed. Marked, not replayed: opening it
+    // is the user's call, and silently restoring it would look like a conversation that kept going.
+    if (row.session_id !== this.sessionId && row.session_id === this.lastSessionId) {
+      item.classList.add('ark-session-row-last');
+      item.createSpan({ cls: 'ark-session-last-tag', text: '上次' });
+    }
 
     const actions = item.createDiv({ cls: 'ark-session-actions' });
     const rename = actions.createEl('button', {

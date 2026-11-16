@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   chatFailureMessage,
   parseSSE,
+  probeConnection,
   sendChatRequest,
   sendActionDecision,
   endSession,
@@ -226,5 +227,32 @@ describe('endSession', () => {
 
     const result = await endSession('http://localhost:8650', 'token', 'sess-1');
     expect(result).toEqual({ status: 'saved', excerpt: 'Test conversation' });
+  });
+});
+
+describe('probeConnection', () => {
+  it('reports ok when the server answers the model list', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ data: [] }) });
+
+    await expect(probeConnection('http://localhost:8650', 'token')).resolves.toBe('ok');
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/models',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token' }) })
+    );
+  });
+
+  it('tells a rejected token apart from a server that is not there', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => '' });
+    await expect(probeConnection('http://localhost:8650', 'bad')).resolves.toBe('unauthorized');
+
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
+    await expect(probeConnection('http://localhost:8650', 'token')).resolves.toBe('unreachable');
+  });
+
+  it('trims trailing slashes off the address', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+
+    await probeConnection('http://host:1///', 'token');
+    expect(fetch).toHaveBeenCalledWith('http://host:1/v1/models', expect.anything());
   });
 });

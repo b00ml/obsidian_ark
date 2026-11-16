@@ -208,6 +208,99 @@ body {
   text-overflow: ellipsis;
 }
 
+/* The right end of the bar: a light, a new-conversation button, and the menu holding the rest. */
+.ark-toolbar-actions {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ark-space-2);
+}
+
+.ark-conn {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ark-conn-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ark-text-faint);
+}
+
+.ark-conn[data-state='ok'] .ark-conn-dot {
+  background: var(--ark-ok);
+}
+
+.ark-conn[data-state='ok'] .ark-conn-label {
+  color: var(--ark-text-muted);
+}
+
+.ark-conn[data-state='unauthorized'] .ark-conn-dot {
+  background: var(--ark-danger);
+}
+
+.ark-conn[data-state='unauthorized'] .ark-conn-label {
+  color: var(--ark-danger);
+}
+
+.ark-conn[data-state='unreachable'] .ark-conn-dot {
+  background: var(--ark-warn);
+}
+
+.ark-menu {
+  position: absolute;
+  top: calc(100% + var(--ark-space-1));
+  right: 0;
+  z-index: 10;
+  display: none;
+  flex-direction: column;
+  min-width: 148px;
+  padding: var(--ark-space-1);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius);
+  background: var(--ark-bg-raised);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 12%);
+}
+
+.ark-menu-open {
+  display: flex;
+}
+
+.ark-menu-item {
+  padding: var(--ark-space-1) var(--ark-space-2);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: none;
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ark-menu-item:hover {
+  background: var(--ark-bg-sunken);
+}
+
+.ark-session-last-tag {
+  flex: none;
+  align-self: center;
+  margin-left: var(--ark-space-1);
+  padding: 0 var(--ark-space-1);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+}
+
 /* Collapsed by default: the list is a detour, not part of the conversation. */
 .ark-sessions {
   display: none;

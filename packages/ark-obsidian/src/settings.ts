@@ -12,6 +12,8 @@ export interface ArkSettings {
   /** Saved model configurations; `activeProfileId` is the one last applied to ark.toml / .env. */
   profiles: ModelProfile[];
   activeProfileId: string;
+  /** The conversation that was open last, so the drawer can point at it. Empty = none. */
+  lastSessionId: string;
 }
 
 export const DEFAULT_SETTINGS: ArkSettings = {
@@ -22,6 +24,7 @@ export const DEFAULT_SETTINGS: ArkSettings = {
   pythonExe: '',
   profiles: [],
   activeProfileId: '',
+  lastSessionId: '',
 };
 
 export const TOKEN_SYNC_NOTICE =

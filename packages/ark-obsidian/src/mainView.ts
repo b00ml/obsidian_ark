@@ -22,7 +22,13 @@ export class ArkMainView extends ItemView {
     super(leaf);
     const getClient = () => plugin.mcp();
     const getSettings = () => plugin.settings;
-    this.chat = new ChatView(leaf, getClient, getSettings, () => this.switchTab('settings'));
+    this.chat = new ChatView(
+      leaf,
+      getClient,
+      getSettings,
+      () => this.switchTab('settings'),
+      (sessionId) => plugin.rememberSession(sessionId),
+    );
     this.history = new HistoryView(leaf, getClient, getSettings);
     this.memory = new MemoryView(leaf, getClient, getSettings);
   }

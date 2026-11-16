@@ -19,6 +19,7 @@ describe('settings', () => {
       pythonExe: '',
       profiles: [],
       activeProfileId: '',
+      lastSessionId: '',
     });
   });
 

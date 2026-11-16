@@ -156,6 +156,8 @@
 - 探测：`GET /v1/models` 带 token，成功=已连接，401=`token 被拒绝`，网络错误=未连接。进入面板时探一次，之后每 30s 一次；失败时**不阻塞**聊天，只换灯。
 - 「＋」= 新对话；「⋯」菜单：撤销本轮、会话列表、设置。
 
+**实际实现（2026-11-16）**：这一行落在聊天页的工具栏里，而不是面板标题栏——连接状态和「更多」只在对话页有用，放到全局标题栏会把「今天这儿连不上」的提示摊到历史页去。结构变成：`[会话名] flex:1 [● 已连接] [＋] [⋯]`。灯光三态用 `data-state` 上色（绿 `--ark-ok` / 红 `--ark-danger` / 黄 `--ark-warn`），文字分别是「已连接 / token 被拒绝 / 未连接」，hover 是 `url · vault 名`；进入面板探一次、之后每 30s 一次，探测失败只换灯不挡输入。菜单里除上列五项外还有「设置」（有 `openSettings` 时才出现），点菜单外任意处关闭。`撤销本轮` 在菜单里按 `state.lastSnapshot` 显隐。
+
 ### 5.2 导航
 
 - `button.nav-btn`，`aria-selected` 表示当前页；内容 = 图标 + 文字（+ badge）。
@@ -437,7 +439,8 @@ def describe_action(tool: str, arguments: dict) -> str
 
 - 批次 1、2、3 已实现、已测、已部署：`6714143`（样式/导航/输入区/错误条）、`ae3df6d`（轨迹）、`b5a7d3f`（历史时间线 + 记忆卡片）、批次 3 见后端字段那一批的提交。
 - 批次 4 后端已落地并有单测（`session_store.py`、`agent.py` 的 `_save_session` / `resume_from`、`sessions.py` 的水合、`v1.py` 的四条路由、`ark sessions list|show|rm|prune`）；抽屉做在 `chatView.ts` 内部而不是独立的 `sessionPicker.ts`（一个 100 行的列表不值得再开一个模块，且它要直接改 `this.state`）。
-- 与计划的偏差：预算回填用 `UsageTracker.add_tokens`，没有新增 `seed_session`；`test_v1_sessions.py` 没写，路由由端到端脚本覆盖（见 §6.9）；`settings.lastSessionId` 未实现——面板打开时不自动恢复上次会话，从抽屉里选。
+- 与计划的偏差：预算回填用 `UsageTracker.add_tokens`，没有新增 `seed_session`；`test_v1_sessions.py` 没写，路由由端到端脚本覆盖（见 §6.9）；`settings.lastSessionId` 只用来在抽屉里给上次的会话打一个「上次」标签，**不**自动恢复内容（自动恢复会让人以为对话还在继续）。
+- 上下文栏按 §5.1 落地为聊天页工具栏的一行：会话名 + 连接灯 + 「＋」+「⋯」菜单，原来那五个文字按钮收进菜单。
 
 ### 批次 1 · A 组：纯样式
 
