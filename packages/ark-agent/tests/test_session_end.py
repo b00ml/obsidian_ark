@@ -297,3 +297,37 @@ def test_excerpt_from_user_messages_only(v1_client, fake_model, test_vault):
     # Extraction result should have been called with excerpt containing only user messages
     # We can verify this by checking if extract_result exists
     assert "extract_result" in result
+
+
+def test_ending_a_session_that_only_exists_on_disk_is_a_no_op(v1_client, test_vault):
+    """A conversation picked from the list ends without an error.
+
+    Picking a conversation in the drawer only loads it into the panel; the server learns about it
+    when its next message arrives. So "new conversation" right after picking one used to hit
+    `agent is None` and the panel showed 「结束会话失败」. Nothing needs checkpointing there — the
+    turn was already saved when it finished — so "end" reports skipped and keeps the file.
+    """
+    from ark_core import session_store
+
+    session_store.append_turn(
+        test_vault,
+        "from-the-list",
+        {
+            "turn_id": "turn-1",
+            "at": "2026-11-16T20:00:00+08:00",
+            "user": "HELLO",
+            "assistant": "hi",
+            "tools": [],
+            "commit": None,
+            "files": 0,
+            "usage": {"input": 10, "output": 2},
+            "error": None,
+        },
+    )
+
+    response = v1_client.post("/v1/sessions/from-the-list/end")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "skipped"
+    assert session_store.load(test_vault, "from-the-list") is not None
+

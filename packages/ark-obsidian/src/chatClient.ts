@@ -246,7 +246,7 @@ export async function endSession(
   baseUrl: string,
   token: string,
   sessionId: string
-): Promise<{ status: string; excerpt?: string }> {
+): Promise<{ status: string; excerpt?: string; reason?: string }> {
   const url = `${baseUrl}/v1/sessions/${sessionId}/end`;
   const res = await fetch(url, {
     method: 'POST',
@@ -255,6 +255,12 @@ export async function endSession(
       Authorization: `Bearer ${token}`,
     },
   });
+
+  if (res.status === 404) {
+    // The session exists on disk but not in the server's memory (never opened in this process, or
+    // already ended). There is nothing to checkpoint and nothing for the user to fix.
+    return { status: 'skipped', reason: 'session not found' };
+  }
 
   if (!res.ok) {
     const text = await res.text();

@@ -711,8 +711,10 @@ export class ChatView extends ItemView {
   private async newConversation(): Promise<void> {
     if (this.sessionId) {
       try {
-        const result = await endSession(this.settings.serverUrl, this.settings.token, this.sessionId);
-        new Notice(result.status);
+        // Ending is bookkeeping, not something the user asked to watch: the empty panel is the
+        // feedback. A session that was only ever opened from the list has nothing to checkpoint,
+        // and `endSession` treats that as a no-op rather than an error.
+        await endSession(this.settings.serverUrl, this.settings.token, this.sessionId);
       } catch (err: any) {
         new Notice(`结束会话失败：${err.message}`);
       }

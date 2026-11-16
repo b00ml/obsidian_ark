@@ -343,6 +343,8 @@ body {
   display: flex;
   flex: 1;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
   gap: 1px;
   min-width: 0;
   padding: var(--ark-space-2) var(--ark-space-2);
@@ -351,12 +353,18 @@ body {
   box-shadow: none;
   text-align: left;
   cursor: pointer;
+  /* Obsidian's own `button` rule pins height to --input-height (30px) and centres its content.
+     A two-line button then shrinks both lines, and the one with `overflow: hidden` collapses to
+     0px — the title vanished and only the meta line survived. Let the height follow the text. */
+  height: auto;
 }
 
 .ark-session-title {
+  flex: none;
   overflow: hidden;
   color: var(--ark-text);
   font-size: var(--ark-text-sm);
+  line-height: 1.4;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -366,9 +374,11 @@ body {
 }
 
 .ark-session-meta {
+  flex: none;
   color: var(--ark-text-faint);
   font-family: var(--ark-font-mono);
   font-size: var(--ark-text-xs);
+  line-height: 1.3;
 }
 
 /* Hover-revealed, so a list of conversations reads as a list, not as a control panel. */

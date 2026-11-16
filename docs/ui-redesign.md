@@ -173,6 +173,11 @@
 - 底部固定「新建对话」。
 - 空态：「还没有会话。发第一条消息就会自动建一个。」
 
+实际实现（2026-11-16）：时间只在悬停提示里（`上次更新 …`），行内只留 `N 轮 · 12.3k tok`——用户把「几时」当成标题的一部分读，标题本身反而被忽略。
+
+踩过的坑：行是 `button`，而 Obsidian 自带的 `button { height: var(--input-height) }`（30px）+ `justify-content: center` 会把两行内容压扁，带 `overflow: hidden` 的那行直接塌成 0 高——标题消失、只剩 meta。所以 `.ark-session-main` 必须显式 `height: auto`，两个子元素 `flex: none` 加自己的 `line-height`。校验方式是在**引入真实 app.css** 的页面里量 `title.clientHeight`，而不是在只填变量的 mock 里量（mock 里一直是对的）。
+
+
 ### 5.4 消息
 
 | 角色 | 形态 | 说明 |

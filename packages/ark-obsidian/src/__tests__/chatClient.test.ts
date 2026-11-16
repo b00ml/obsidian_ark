@@ -256,3 +256,35 @@ describe('probeConnection', () => {
     expect(fetch).toHaveBeenCalledWith('http://host:1/v1/models', expect.anything());
   });
 });
+
+describe('endSession', () => {
+  it('treats a session the server never opened as already finished', async () => {
+    // Opening a conversation from the list does not create it in the server's memory, so a plain
+    // "new conversation" used to end with a 404 and a 「结束会话失败」 notice.
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404, text: async () => 'nope' });
+
+    await expect(endSession('http://localhost:8650', 'token', 'gone')).resolves.toEqual({
+      status: 'skipped',
+      reason: 'session not found',
+    });
+  });
+
+  it('passes a real failure on to the caller', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, text: async () => 'boom' });
+
+    await expect(endSession('http://localhost:8650', 'token', 's1')).rejects.toThrow('500: boom');
+  });
+
+  it('returns what the server said when it worked', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'saved', excerpt: '好的' }),
+    });
+
+    await expect(endSession('http://localhost:8650', 'token', 's1')).resolves.toEqual({
+      status: 'saved',
+      excerpt: '好的',
+    });
+  });
+});

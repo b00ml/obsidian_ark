@@ -155,7 +155,17 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         """
         agent = await session_manager.get(session_id)
         if agent is None:
-            raise HTTPException(status_code=404, detail="session not found")
+            # Nothing is in memory, so there is nothing to checkpoint: the conversation was either
+            # already ended or never opened in this process (a session picked from the list only
+            # reaches memory on its next message). Its file stays and rehydrates on that message,
+            # so a second "end" is a no-op rather than an error the panel has to show.
+            if session_store.load(config.vault, session_id) is None:
+                raise HTTPException(status_code=404, detail="session not found")
+            return {
+                "session_id": session_id,
+                "status": "skipped",
+                "reason": "session is not open in this process",
+            }
 
         # Save checkpoint
         result = await agent.checkpoint()
