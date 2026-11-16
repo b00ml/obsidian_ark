@@ -1,9 +1,10 @@
 """One cron scheduler inside the serving process. Plugins register through `ctx.schedule`.
 
 croniter turns an expression and an explicit timezone into the trigger moments; everything
-around it - waiting, the at-most-one-run rule, failure reporting and cleanup - is this
-module, because the plugin contract (one run per registration at a time, no trigger replay
-on registration, no second host) is Ark's, not the library's.
+around it - waiting, the at-most-one-run rule, failure reporting, the restart catch-up
+decision and cleanup - is this module, because the plugin contract (one run per
+registration at a time, no trigger replay on registration, at most one merged catch-up run
+after downtime, no second host) is Ark's, not the library's.
 """
 
 import asyncio
@@ -46,25 +47,37 @@ def next_fire(expression: str, zone, after: datetime) -> datetime:
     return croniter(expression, after.astimezone(zone)).get_next(datetime)
 
 
+def missed_a_trigger(expression: str, zone, after: datetime, before: datetime) -> bool:
+    """The one catch-up decision: did a due moment fall unhandled into (after, before]?
+
+    `after` is the handled-through moment, so a trigger exactly there is the handled run
+    itself and never counts; `before` is the decision moment, so a trigger exactly there -
+    a boundary landing on the restart - is caught up. Every missed moment inside folds into
+    this one boolean and therefore into one run; the window is never replayed tick by tick.
+    """
+    return next_fire(expression, zone, after) <= before
+
+
 class _Job:
     """One registered schedule: its identity, callback, loop task and the run in flight."""
 
-    __slots__ = ("id", "callback", "loop", "running")
+    __slots__ = ("id", "callback", "loop", "running", "on_start")
 
     def __init__(self, id, callback):
         self.id = id
         self.callback = callback
         self.loop = None
         self.running = None
+        self.on_start = None
 
 
 class Scheduler:
     """Drives registered cron jobs on the serving loop.
 
     At most one run per registration at any moment: a trigger arriving while a run is in
-    flight is skipped, not queued. The first fire of a registration is the next matching
-    time after it - history is never replayed. A failed run is reported and the next
-    trigger still runs.
+    flight is skipped, not queued - the startup catch-up run holds the same slot. The first
+    fire of a registration is the next matching time after it - history is never replayed.
+    A failed run is reported and the next trigger still runs.
     """
 
     def __init__(self, clock=wall_clock, sleep=asyncio.sleep):
@@ -72,8 +85,14 @@ class Scheduler:
         self._sleep = sleep
         self._jobs: dict[str, _Job] = {}
 
-    def register(self, id: str, expression: str, callback, *, timezone: str = "UTC"):
-        """Start one cron job and return the disposer that stops it and its in-flight run."""
+    def register(self, id: str, expression: str, callback, *, timezone: str = "UTC", progress=None):
+        """Start one cron job and return the disposer that stops it and its in-flight run.
+
+        `progress` opts the job into restart catch-up: its load() answers the handled-through
+        moment (None for a first registration) and its save(moment) records one. Before the
+        loop's first fire, a fresh registration is anchored at now and a restart whose
+        handled moment predates a due trigger starts exactly one catch-up run.
+        """
         if not isinstance(id, str) or not id.strip():
             raise ValueError("schedule id must be nonempty text")
         if id in self._jobs:
@@ -87,9 +106,29 @@ class Scheduler:
         except (ValueError, KeyError):
             raise ValueError(f"unknown schedule timezone: {timezone!r}") from None
         job = _Job(id, callback)
+        if progress is not None:
+            job.on_start = self._startup(id, expression, zone, progress)
         job.loop = asyncio.get_running_loop().create_task(self._loop(job, expression, zone))
         self._jobs[id] = job
         return self._disposer(id, job)
+
+    def _startup(self, id, expression, zone, progress):
+        """The once-per-registration catch-up decision, made before the loop's first fire.
+
+        A state failure is reported and leaves the job on its ordinary future triggers; the
+        stored moment is authoritative, so the next start reads it again.
+        """
+        async def start():
+            try:
+                handled = await progress.load()
+                if handled is None:
+                    await progress.save(self.clock())  # a fresh registration anchors now: no replay
+                    return False
+                return missed_a_trigger(expression, zone, handled, self.clock())
+            except Exception as e:
+                LOG.warning("schedule %s startup state failed: %s", id, e)
+                return False
+        return start
 
     async def drain(self):
         """Stop every loop (no further triggers), then let in-flight runs finish."""
@@ -115,6 +154,8 @@ class Scheduler:
 
     async def _loop(self, job, expression, zone):
         try:
+            if job.on_start is not None and await job.on_start():
+                job.running = asyncio.create_task(self._run(job))  # the catch-up run: one, non-reentrant
             while True:
                 fire = next_fire(expression, zone, self.clock())
                 while (delay := (fire - self.clock()).total_seconds()) > 0:
