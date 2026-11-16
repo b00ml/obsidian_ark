@@ -21,7 +21,7 @@
 - 同一个 `ark.toml` 还要配预算：`[budget.agent] session_tokens`（或 `daily_tokens`）和 `[budget.extract] daily_tokens`。缺 agent 预算时 `/v1/*` 直接返回 `403 No agent budget configured`，缺 extract 预算时 `checkpoint` 的抽取会静默跳过——两者都不会报错到面板上，只会在步骤里表现为"没反应"。
 
   `session_tokens` 计的是"这一轮对话里**每次**模型调用的 `prompt_tokens + completion_tokens` 累加"，而每多一次工具调用都要把整段上下文重发一遍，所以消耗是叠加放大的：一次带三四轮工具调用的回答就能吃掉几万。它不是模型的上下文窗口，别按窗口大小去设；验收时给到 `session_tokens = 1000000`、`daily_tokens = 10000000` 这个量级，才不会一轮就撞线。撞线时聊天面板会出现 `Session token limit reached (已用/上限)` 并结束这一轮，换一个新对话（新 session）即可恢复，因为 session 用量只存在内存里。
-- vault 里有几条可供总结和整理的笔记，其中至少一条在可写目录，一条在只读目录；`ark/memory/` 里有至少 3 条 `inferred` 记忆（可先用 Claude Code 或 `remember` 造出来），其中一条 `confirmed` 且 `via: obsidian`。
+- vault 里有几条可供总结和整理的笔记，其中至少一条在可写目录，一条在只读目录；`ark/memory/` 里有至少 3 条 `inferred` 记忆（可先用任一 MCP 宿主的 `remember` 造出来），其中一条 `confirmed` 且 `via: obsidian`。
 - 建议打开轨迹记录，这样每一步都能事后回放（见 `docs/eval-loops.md`）：在 `ark.toml` 里加
 
 ```toml
@@ -47,7 +47,7 @@ npm run build
   把 `main.js`、`manifest.json`（和 `styles.css`，如果有）复制到 `<vault>\.obsidian\plugins\ark\`，在 Obsidian 里启用插件，并在设置里填 Core 地址和 token（token 取自 vault 的 `.env` 里的 `ARK_TOKEN`）。
 - 步骤 4 需要 `mcp.json`（放在 `ark.toml` 旁边）里配一个外部 MCP 服务，其工具不在 `[actions] auto_approve` 名单内。
 - 步骤 7 需要真实模型 key：`ARK_CHAT_MODEL`、`ARK_EXTRACT_MODEL`（litellm 格式）以及对应的 provider key。
-- 步骤 8 需要 Claude Code，以 `claude --plugin-dir E:\vibe_coding\ark-v2\main` 启动。
+- 步骤 8 需要另一个 MCP 宿主，二选一：Claude Code（`claude --plugin-dir E:\vibe_coding\ark-v2\main`），或 DeepSeek Harness（dsh，把 `http://127.0.0.1:8650/mcp` 加成 `streamable-http` MCP 服务，见 README 的"接入 dsh"）。两个都没装时这一步做不了，其余步骤不受影响。
 - 记录：Obsidian 版本、插件版本、chat 模型、extract 模型、操作系统。
 
 ## 预检（任何一项失败就停）
@@ -112,13 +112,31 @@ python evals/run.py
 - 通过：全部用例通过。没有 key 时全部跳过并说明原因、退出码 0，这不算通过，要换成有 key 的环境重跑。
 - 记录每个用例的结果和所用模型。
 
-### 8. Claude Code 抽查
+### 8. 另一个 MCP 宿主抽查
+
+这一步验的不是模型强弱，而是同一份 `skills/` 和工具契约在 Ark 自带 agent 之外也成立。选一个宿主就行。
+
+**Claude Code**
 
 ```powershell
+$env:ARK_TOKEN = (Select-String -Path <vault>\.env -Pattern '^ARK_TOKEN=').Line -replace '^ARK_TOKEN=',''
 claude --plugin-dir E:\vibe_coding\ark-v2\main
 ```
 
-- 通过：`review-memory` 一次只给一条 `inferred`，只在用户明确表态后才确认；`organize` 补链接和标签，未被要求时不移动笔记。
+**DeepSeek Harness（dsh）**
+
+在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里加一条 `@deepseek-ai/dsh-mcp-client`（`transport: streamable-http`、`url: http://127.0.0.1:8650/mcp`、头 `Authorization: Bearer <ARK_TOKEN>`），完整写法见 README 的"接入 dsh"。启动后工具列表里应出现 `mcp__ark-core__search` 之类的名字；没有就是没连上，先看 token。
+
+**两个宿主都要看的通过标准**
+
+- `review-memory` 一次只给一条 `inferred`，只在用户明确表态后才确认；
+- `organize` 补链接和标签，未被要求时不移动笔记。
+
+**证据**
+
+- `ark trace show <turn_id>`：工具序列，能看出有没有调 `confirm`、有没有 `move`；
+- `ark/feedback.jsonl`：是不是只在你表态后才多一行；
+- `git -C <vault> log --name-status -1`：只有 `M`，没有 `R`、没有新增文件。
 
 ## 记录模板
 
@@ -144,6 +162,6 @@ claude --plugin-dir E:\vibe_coding\ark-v2\main
 
 - [x] P1–P3
 - [x] 步骤 1–7 已跑，结果已记录（2026-11-16，见票 14 的 Comments；步骤 2 的只读半段和步骤 5 的按渠道降级是补做后记的，证据在同一条记录的"补记"里）
-- [ ] 步骤 8（Claude Code 抽查 `review-memory` / `organize`）
+- [ ] 步骤 8（另一 MCP 宿主抽查 `review-memory` / `organize`：Claude Code 或 dsh 任一）
 - [x] 失败项已逐字记录（本条无失败项；步骤 2 补做时发现 `summarize` 的"同目录另存"规则与只读目录冲突，已修）
 - [ ] 全部通过后，由人决定是否在 `docs/design.md` §12 的 M2a 行补"已验收"

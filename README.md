@@ -84,6 +84,14 @@ uv run pytest
 
 1. 同 Claude Code 的第 1、2 步：知识库里 `ark init`，再 `ark serve --config <知识库>/ark.toml` 保持运行。
 2. 让 `ARK_TOKEN` 在启动 dsh 的环境里可见，命令同 Claude Code 的第 3 步。没设置时表达式得到 `Bearer undefined`，服务返回 401。
+
+   不想每次都导出环境变量时，可以让表达式先读环境变量、再退回读一个只有本机可读的文件（`chmod 600`，内容只有 token 一行）。把 `Authorization` 换成下面这行，token 存在 `~/.dsh/ark-token.txt`，换 vault 时只改这个文件：
+
+   ```yaml
+   Authorization: !!js '"Bearer " + ((process.env.ARK_TOKEN) || (() => { try { return require("node:fs").readFileSync(require("node:os").homedir() + "/.dsh/ark-token.txt", "utf8").trim() } catch (e) { return "" } })())'
+   ```
+
+   `require` 不可用时它会退回 `Bearer `（401），不会让配置加载失败。补丁文件只在启动时读一次，改完要重启 dsh。
 3. 带补丁启动：`dsh --profile web --patch <本仓库>/examples/dsh/cordis.patch.yml`。要长期使用，把条目并入 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`（`DSH_HOME` 默认 `~/.dsh`）。`dsh --profile web --patch <文件> --dump-config` 可以先看合成后的配置里有没有 `mcp-ark-core`。
 
    如果这条命令一启动就报 `credentials-local: the value for "version" in ...\.dsh\.credentials.yaml must be a string`，说明 npm 版 `dsh` CLI（验收时是 0.1.0-rc.8 的 `dsh-credentials-local`）只认旧的扁平凭据格式，而 `~/.dsh/.credentials.yaml` 已被较新的 dsh 改成带 `version` / `refs` / `records` 的结构，这与 Ark 无关。两种做法任选其一：升级 npm 版 CLI；或不用 CLI，把同样的 `mcp-ark-core` 条目并入桌面应用的 `~/.dsh/profiles/desktop/cordis.patch.yml`，并从已导出 `ARK_TOKEN` 的终端启动桌面应用（本次验收就是这样做的）。
