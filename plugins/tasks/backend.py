@@ -96,8 +96,11 @@ def _new_id(existing):
     raise ValueError("could not generate an unused task ID")
 
 
-async def create_task(vault, title, due_at, description):
-    """Create one task note: system ID, default todo, explicit-offset due time, body description."""
+async def create_task(vault, title, due_at, description, parent=None):
+    """Create one task note: system ID, default todo, explicit-offset due time, body description.
+
+    `parent` is an internal seam for split_task; the public create entry always starts orphans.
+    """
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title must be nonempty text")
     if description is not None and not isinstance(description, str):
@@ -105,7 +108,7 @@ async def create_task(vault, title, due_at, description):
     due = parse_due_at(due_at)
     record = {"id": _new_id({task["id"] for task in (await list_tasks(vault))["tasks"]}),
               "title": title.strip(), "status": "todo",
-              "due_at": None if due is None else due.isoformat(), "parent": None}
+              "due_at": None if due is None else due.isoformat(), "parent": parent}
     body = "" if description is None else description
     note = f"---\n{yaml.safe_dump(record, sort_keys=False, allow_unicode=True)}---\n{body}"
     path = await vault.write(f"{record['id']}.md", note)
@@ -176,11 +179,11 @@ PLAN_SYSTEM = (
 )
 
 
-def parse_plan(content):
+def parse_plan(content, what="task plan"):
     """The whole model output is validated before any task note is written."""
 
     def invalid(reason):
-        return ValueError(f"model output is not a valid task plan: {reason}")
+        return ValueError(f"model output is not a valid {what}: {reason}")
 
     try:
         data = json.loads(content)
@@ -215,6 +218,38 @@ async def plan_tasks(vault, llm, goal, constraints):
     plan = parse_plan(await llm.complete(PLAN_SYSTEM, prompt))
     tasks = [await create_task(vault, item["title"], None, item["description"]) for item in plan]
     return {"goal": goal.strip(), "tasks": tasks}
+
+
+SPLIT_SYSTEM = (
+    "You split an existing parent task into concrete child tasks. Reply with JSON only, shaped "
+    '{"tasks": [{"title": "...", "description": "..."}]}. Every title is one concrete action; '
+    "descriptions are optional. Do not invent deadlines."
+)
+
+
+async def split_task(vault, llm, task_id, requirements):
+    """Validate the parent and the complete model split, then create each child todo under it.
+
+    The parent note, its status and its existing children are never touched; children stay
+    due_at null (no deadline is inferred) and a refused split leaves no writes behind while
+    spent model usage stays recorded. Children are brand-new notes under a validated acyclic
+    parent, so no cycle can form.
+    """
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ValueError("task_id must be a task ID")
+    if requirements is not None and not isinstance(requirements, str):
+        raise ValueError("requirements must be text or null")
+    tasks = (await list_tasks(vault))["tasks"]
+    parent = next((t for t in tasks if t["id"] == task_id.strip()), None)
+    if parent is None:
+        raise ValueError(f"task does not exist: {task_id}")
+    prompt = f'Parent task: "{parent["title"]}"\n{parent["body"]}'.rstrip()
+    if requirements is not None:
+        prompt += f"\n\nSplit requirements:\n{requirements.strip()}"
+    children = parse_plan(await llm.complete(SPLIT_SYSTEM, prompt), "task split")
+    records = [await create_task(vault, item["title"], None, item["description"], parent=parent["id"])
+               for item in children]
+    return {"parent": parent, "tasks": records}
 
 
 def setup(ctx):
@@ -274,3 +309,13 @@ def setup(ctx):
         "titles and descriptions, the complete plan is validated, then every task is created as an "
         "independent todo. No deadlines are inferred and existing tasks are never overwritten. "
         "Returns each task's ID, note path and final fields."))
+
+    async def split(task_id: str, requirements=None) -> dict:
+        return await split_task(ctx.vault, ctx.llm, task_id, requirements)
+
+    ctx.tools("split_task", split, description=(
+        "Split one existing Markdown task by `task_id` into child tasks: one budgeted model call "
+        "drafts child titles and descriptions, the complete result is validated, then every child "
+        "is created as a todo under that parent. The parent's body, status and existing children "
+        "are never overwritten, the parent is never marked done, and no deadlines are inferred. "
+        "Returns the parent record and each child's ID, note path and final fields."))

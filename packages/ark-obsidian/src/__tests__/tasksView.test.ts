@@ -208,3 +208,26 @@ it('keeps the editor open with the entered values when the update fails', async 
   expect(saveResult('tasks-view-edit-error', { errorShown: true, inputKept: true, editorOpen: true }))
     .toEqual({ errorShown: true, inputKept: true, editorOpen: true });
 });
+
+it('shows the parent relation on the child card after a split', async () => {
+  const split = { tasks: [
+    { id: 'p', title: 'Parent task', status: 'doing', due_at: null, parent: null, path: 'Ark 工作区/tasks/p.md' },
+    { id: 'c1', title: 'Child task', status: 'todo', due_at: null, parent: 'p', path: 'Ark 工作区/tasks/c1.md' },
+  ], problems: [] };
+  const views = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(split));
+    throw Error(url);
+  });
+  const container = await mounted(views, 'Child task');
+  const cards = [...container.querySelectorAll('.ark-task-card')];
+  expect(cards).toHaveLength(2);
+  // exactly one relation label, on the child card; the parent card carries none
+  const labels = [...container.querySelectorAll('.ark-task-parent-label')] as HTMLElement[];
+  expect(labels).toHaveLength(1);
+  expect(labels[0].textContent).toBe('↳ Parent task');
+  const childCard = cards.find(card => card.textContent!.includes('Child task'))!;
+  expect(childCard.querySelector('.ark-task-parent-label')).not.toBeNull();
+  views.dispose();
+  expect(saveResult('tasks-view-parent-relation', { childShowsParent: true, parentShowsNone: true }))
+    .toEqual({ childShowsParent: true, parentShowsNone: true });
+});
