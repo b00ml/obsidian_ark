@@ -133,6 +133,13 @@ export function setup(ctx) {
                 event.dataTransfer?.setData('text/plain', task.id);
               };
               card.append(open, edit);
+              const parentTask = tasks.find(other => other.id === task.parent);
+              if (parentTask) {
+                const from = document.createElement('p');
+                from.className = 'ark-task-parent-label';
+                from.textContent = '↳ ' + parentTask.title;
+                card.append(from);
+              }
               column.append(card);
             }
             body.append(column);
