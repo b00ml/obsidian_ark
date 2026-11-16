@@ -47,7 +47,7 @@
 
 先确认连接和 Skill 都就绪，任何一项不满足就停下，在记录里写明，不要往下做。
 
-- P1：dsh 的工具列表里能看到 `mcp__ark-core__` 开头的 9 个工具（search、read、links、history、write、patch、set_props、move、undo）。看不到时，连接失败不会报错（`failOnStartupError` 默认 false），要查 dsh 日志；也可用 `dsh --profile web --patch <补丁文件> --dump-config` 确认配置里有 `mcp-ark-core`。
+- P1：dsh 的工具列表里能看到 `mcp__ark-core__` 开头的 18 个工具（search、read、links、history、write、patch、set_props、move、undo、remember、search_memory、confirm、edit、forget、checkpoint、threads、resume、recall）。看不到时分两种：日志里有连接失败 → 查 token 与 `failOnStartupError`（默认 false，不报错），也可用 `dsh --profile web --patch <补丁文件> --dump-config` 确认配置里有 `mcp-ark-core`；**连连接失败都没有、插件在 `plugin_manager` 里不是 `active`** → 条目没过 `Config` 校验（最常见是 `reconnect` 写成布尔值），用 `node examples/dsh/check-config.mjs` 核对。
 - P2：`ask` Skill 能被 `skill` 工具加载。
 - P3：记录版本：`dsh --version`，以及本次使用的模型。
 

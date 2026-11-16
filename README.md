@@ -94,12 +94,19 @@ uv run pytest
 
    顺序是：环境变量 → `~/.dsh/ark-token.txt` → 字面量。补丁求值 `!!js` 时，上下文里不一定有 `require`（本机实测出现过服务端收到 `POST /mcp 401`，即前两级都没取到值），所以字面量不是"多余的一级"，而是保证能连上的那一级。换 vault 时改字面量或那个文件。补丁文件只在启动时读一次，改完要重启 dsh。
 
-   同时建议给条目加 `reconnect: true`：服务比 dsh 晚启动时，客户端会自己重连，而不是停在 `server is disconnected` 直到下次重启。
+   同时建议给条目加 `reconnect`，服务比 dsh 晚启动时客户端会自己重连，而不是停在 `server is disconnected` 直到下次重启。**它必须是对象，不能写成布尔值**：
+
+   ```yaml
+   reconnect:
+     enabled: true
+   ```
+
+   写成 `reconnect: true` 时 `Config` 校验直接失败（`Reconnect` 是 schemastery 对象，字段 `enabled` / `initialDelayMs` / `maxDelayMs` / `maxAttempts`），插件实例**根本装配不出来**——现象不是"连不上"，而是"既没有工具，也没有连接失败日志"，很容易误判成没配。整行省略也可以，默认就是启用、10 次重试。2026-11-16 在桌面应用上真实踩过一次。要核对本仓库示例是否还合法：`node examples/dsh/check-config.mjs`（它直接拿插件导出的 `Config` 校验这份 yaml）。
 3. 带补丁启动：`dsh --profile web --patch <本仓库>/examples/dsh/cordis.patch.yml`。要长期使用，把条目并入 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`（`DSH_HOME` 默认 `~/.dsh`）。`dsh --profile web --patch <文件> --dump-config` 可以先看合成后的配置里有没有 `mcp-ark-core`。
 
    如果这条命令一启动就报 `credentials-local: the value for "version" in ...\.dsh\.credentials.yaml must be a string`，说明 npm 版 `dsh` CLI（验收时是 0.1.0-rc.8 的 `dsh-credentials-local`）只认旧的扁平凭据格式，而 `~/.dsh/.credentials.yaml` 已被较新的 dsh 改成带 `version` / `refs` / `records` 的结构，这与 Ark 无关。两种做法任选其一：升级 npm 版 CLI；或不用 CLI，把同样的 `mcp-ark-core` 条目并入桌面应用的 `~/.dsh/profiles/desktop/cordis.patch.yml`，并从已导出 `ARK_TOKEN` 的终端启动桌面应用（本次验收就是这样做的）。
 4. 安装 Skill：dsh 的 `dsh-skill-filesystem` 按顺序查找 `<项目>/.dsh/skills`、`<项目>/.agents/skills`、`~/.dsh/skills`、`~/.agents/skills`（可用 `DSH_AGENTS_HOME` 改），只认 `<目录>/<name>/SKILL.md`。把 `skills/ask` 复制到 `~/.agents/skills/ask` 即可，与 Codex 共用同一份；项目根是最近含 `.git` 的祖先目录。
-5. 启动后工具名为 `mcp__ark-core__search` 等；提问，或让模型通过 `skill` 工具加载 `ask`。连接失败时 `failOnStartupError` 默认 `false`，dsh 不报错，只是没有这些工具，要看日志排查。
+5. 启动后工具名为 `mcp__ark-core__search` 等；提问，或让模型通过 `skill` 工具加载 `ask`。连接失败时 `failOnStartupError` 默认 `false`，dsh 不报错，只是没有这些工具，要看日志排查。若**连日志里的连接失败也没有**、插件在 `plugin_manager` 里根本不是 `active`，先查条目有没有通过 `Config` 校验（最常见的是 `reconnect` 写成了布尔值）。
 
 ### 采集链接：summarize 与采集工具
 

@@ -8,6 +8,9 @@
 # B 站、文章采集等扩展由 Core 自己拉起，工具经 ark-core 这一个入口发布，这里不用再配。
 # token 不写在这里。!!js 表达式在 dsh 进程里求值，读取启动 dsh 的环境里的 ARK_TOKEN。
 # reconnect：服务比 dsh 晚启动时自动重连，否则客户端会一直停在 "server is disconnected"。
+# 只能写对象（enabled / initialDelayMs / maxDelayMs / maxAttempts），或整行省略（默认就是启用）。
+# 写成 `reconnect: true` 会让 Config 校验直接失败——插件实例根本装配不出来，表现得像"没配置"：
+# 既没有工具，也没有连接失败日志。2026-11-16 真实踩过一次，见 README 的"接入 dsh"。
 - insert:
     - id: mcp-ark-core
       name: '@deepseek-ai/dsh-mcp-client'
@@ -15,6 +18,7 @@
         serverName: ark-core
         transport: streamable-http
         url: http://127.0.0.1:8650/mcp
-        reconnect: true
+        reconnect:
+          enabled: true
         headers:
           Authorization: !!js '`Bearer ${process.env.ARK_TOKEN}`'
