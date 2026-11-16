@@ -20,10 +20,12 @@ from starlette.responses import FileResponse, JSONResponse
 from ark_core import history
 from ark_core.inprocess import connect_inprocess
 from ark_core.paths import PathGuardError, resolve_in_vault
+from ark_agent.scheduling import Scheduler
 
 ARK_PLUGIN_VERSION = "0.1"
 TRUST_NOTICE = "Enabled plugins run with Ark's process permissions; only enable reviewed code."
 SETTINGS_NOTE = "settings.md"
+CONTEXT_NOTE = "context.md"
 SETTING_TYPES = ("string", "number", "boolean")
 
 
@@ -38,6 +40,7 @@ class Plugin:
     state: str = "disabled"
     error: str | None = None
     settings_declared: bool = False
+    context_declared: bool = False
     disposers: list[Callable] = field(default_factory=list)
 
     def status(self):
@@ -275,6 +278,7 @@ class PluginContext:
         self.host, self.plugin = host, plugin
         self.vault = PluginVault(host.server, plugin.name)
         self.llm = PluginLLM(host.server.config, host.usage_tracker, plugin.name)
+        self.clock = host.scheduler.clock
 
     def _retain(self, disposer):
         self.plugin.disposers.append(disposer)
@@ -339,6 +343,44 @@ class PluginContext:
         self.host.routes[key] = self._scoped(callback, f"{method.upper()} {path}")
         return self._retain(lambda: self.host.routes.pop(key, None))
 
+    def schedule(self, id, expression, callback, *, timezone="UTC"):
+        """Register one cron job for this plugin; the returned disposer stops it.
+
+        The job runs inside its own `plugin:<name>` operation unless a chat turn owns one.
+        At most one run per registration at a time - a trigger arriving while a run is in
+        flight is skipped, not queued - and the first fire is the next matching time after
+        registration, never a replay. A failed run is reported in the service log and the
+        next trigger still runs.
+        """
+        if not callable(callback):
+            raise ValueError("schedule callback must be callable")
+        return self._retain(self.host.scheduler.register(
+            f"{self.plugin.name}:{id}", expression, self._scoped(callback, f"scheduled {id}"),
+            timezone=timezone))
+
+    async def context(self, content):
+        """Publish this plugin's `context.md` in its own data directory; Core's `resume`
+        carries enabled plugins' context files in the standing layer.
+
+        Identical content writes nothing, so a scan or request whose context did not move
+        leaves no snapshot. Inside a chat turn or a scheduled run the write joins that
+        operation; a bare call (plugin startup) opens its own `plugin:<name>` operation.
+        """
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("context content must be nonempty text")
+        vault, name = self.vault, self.plugin.name
+        rel = vault._own(CONTEXT_NOTE)
+        self.plugin.context_declared = True
+
+        async def publish():
+            path = resolve_in_vault(self.host.server.config.vault, f"{vault.root}/{CONTEXT_NOTE}")
+            if path.is_file() and await vault.read(rel) == content:
+                return rel  # unchanged: no write, no snapshot
+            await vault.write(CONTEXT_NOTE, content, mode="overwrite")
+            return rel
+
+        return await self._scoped(publish, f"{name} context")()
+
     def settings(self, declarations):
         """Declare this plugin's settings once; the host serves GET/PUT /v1/plugins/<name>/settings.
 
@@ -401,9 +443,11 @@ class PluginContext:
 
 
 class PluginHost:
-    def __init__(self, server, usage_tracker):
+    def __init__(self, server, usage_tracker, context_sources):
         self.server = server
         self.usage_tracker = usage_tracker
+        self.scheduler = Scheduler()
+        self.context_sources = context_sources
         self.plugins = discover(server.config)
         self.routes = {}
         self.taken = set()
@@ -432,6 +476,21 @@ class PluginHost:
                 plugin.state, plugin.error = "error", str(e)
                 await self._dispose(plugin)
                 plugin.settings_declared = False  # the failed setup's registration is undone
+                plugin.context_declared = False
+        self.context_sources.set(self._context_entries)
+
+    def _context_entries(self):
+        """Vault-relative context files of enabled plugins that publish one, in enable order."""
+        entries = []
+        for plugin in self.plugins:
+            if plugin.state != "enabled" or not plugin.context_declared:
+                continue
+            path = resolve_in_vault(self.server.config.vault,
+                                    f"{self.server.config.data_dir}/{plugin.name}/{CONTEXT_NOTE}")
+            if path.is_file():
+                entries.append((plugin.name,
+                                path.relative_to(self.server.config.vault).as_posix()))
+        return entries
 
     async def _dispose(self, plugin):
         while plugin.disposers:
@@ -444,6 +503,8 @@ class PluginHost:
                 plugin.error = f"{plugin.error or ''}; cleanup: {e}"
 
     async def stop(self):
+        await self.scheduler.drain()  # stop new triggers first, then let runs finish
+        self.context_sources.set(None)
         for plugin in reversed(self.plugins):
             await self._dispose(plugin)
 

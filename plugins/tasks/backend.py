@@ -1,6 +1,7 @@
 """Markdown task records. The current file is always authoritative."""
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
@@ -8,6 +9,8 @@ from pathlib import PurePosixPath
 import yaml
 
 STATUSES = ("todo", "doing", "done")
+
+LOG = logging.getLogger("ark.plugins.tasks")
 
 
 def parse_due_at(value):
@@ -217,7 +220,49 @@ async def plan_tasks(vault, llm, goal, constraints):
     return {"goal": goal.strip(), "tasks": tasks}
 
 
-def setup(ctx):
+def today_lists(tasks, now):
+    """Unfinished due-timed tasks split into due-today and overdue.
+
+    "Today" is the date the task's own UTC offset gives its due time, and the same offset
+    frames the scanning `now` for that comparison; overdue is the absolute comparison
+    `due < now`, which covers earlier today and every day before. Tasks without a due time
+    stay in the board and the full query, never in these lists.
+    """
+    today, overdue = [], []
+    for record in tasks:
+        if record["status"] == "done" or record["due_at"] is None:
+            continue
+        due = parse_due_at(record["due_at"])
+        if due < now:
+            overdue.append(record)
+        elif due.date() == now.astimezone(due.tzinfo).date():
+            today.append(record)
+    def by_due(record):
+        return (parse_due_at(record["due_at"]), record["id"])
+    return {"today": sorted(today, key=by_due), "overdue": sorted(overdue, key=by_due)}
+
+
+def render_today(lists):
+    """The standing-layer context text: deterministic, sorted, due times with their offsets."""
+    lines = []
+    for heading, name in (("## 今日到期", "today"), ("## 已逾期", "overdue")):
+        if lists[name]:
+            lines.append(heading)
+            lines += [f"- [{t['status']}] {t['title']}（id: {t['id']}，截止 {t['due_at']}）"
+                      for t in lists[name]]
+    return "\n".join(lines) if lines else "今日无到期或逾期的任务。"
+
+
+async def sync_today(ctx):
+    """Recompute and publish the today context from the current task files.
+
+    Reading is the only mandatory work; the publish writes only when the content moved.
+    """
+    records = (await list_tasks(ctx.vault))["tasks"]
+    await ctx.context(render_today(today_lists(records, ctx.clock())))
+
+
+async def setup(ctx):
     async def query() -> dict:
         return await list_tasks(ctx.vault)
 
@@ -227,8 +272,19 @@ def setup(ctx):
     ctx.tools("list_tasks", query, description="List all valid Markdown tasks and report invalid records. Read only.", readonly=True)
     ctx.http("/tasks", http_query)
 
+    async def today() -> dict:
+        records = (await list_tasks(ctx.vault))["tasks"]
+        return today_lists(records, ctx.clock())
+
+    ctx.tools("today", today, description=(
+        "List unfinished tasks that are due today and unfinished tasks already overdue, "
+        "each judged by the task's own UTC offset and sorted by due time then ID. Read "
+        "only; no model, no writes. Tasks without a due time stay in the full listing."))
+
     async def create(title, due_at=None, description=None) -> dict:
-        return await create_task(ctx.vault, title, due_at, description)
+        record = await create_task(ctx.vault, title, due_at, description)
+        await sync_today(ctx)
+        return record
 
     async def http_create(request):
         try:
@@ -237,7 +293,9 @@ def setup(ctx):
             raise ValueError("request body must be JSON") from None
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
-        return await create_task(ctx.vault, data.get("title"), data.get("due_at"), data.get("description"))
+        record = await create_task(ctx.vault, data.get("title"), data.get("due_at"), data.get("description"))
+        await sync_today(ctx)
+        return record
 
     ctx.tools("create_task", create, description=(
         "Create a Markdown task in the vault. Returns the task ID, note path and final fields. "
@@ -246,7 +304,9 @@ def setup(ctx):
     ctx.http("/tasks", http_create, method="POST")
 
     async def update(id: str, changes: dict) -> dict:
-        return await update_task(ctx.vault, id, changes)
+        record = await update_task(ctx.vault, id, changes)
+        await sync_today(ctx)
+        return record
 
     async def http_update(request):
         try:
@@ -255,8 +315,10 @@ def setup(ctx):
             raise ValueError("request body must be JSON") from None
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
-        return await update_task(ctx.vault, data.get("id"),
-                                 {key: value for key, value in data.items() if key != "id"})
+        record = await update_task(ctx.vault, data.get("id"),
+                                   {key: value for key, value in data.items() if key != "id"})
+        await sync_today(ctx)
+        return record
 
     ctx.tools("update_task", update, description=(
         "Update one Markdown task by `id`. `changes` holds only the fields to move: title, "
@@ -267,10 +329,22 @@ def setup(ctx):
     ctx.http("/tasks", http_update, method="PATCH")
 
     async def plan(goal, constraints=None) -> dict:
-        return await plan_tasks(ctx.vault, ctx.llm, goal, constraints)
+        result = await plan_tasks(ctx.vault, ctx.llm, goal, constraints)
+        await sync_today(ctx)
+        return result
 
     ctx.tools("plan_tasks", plan, description=(
         "Plan todo tasks from a goal with optional constraints: one budgeted model call drafts "
         "titles and descriptions, the complete plan is validated, then every task is created as an "
         "independent todo. No deadlines are inferred and existing tasks are never overwritten. "
         "Returns each task's ID, note path and final fields."))
+
+    async def scan():
+        await sync_today(ctx)
+
+    ctx.schedule("scan", "* * * * *", scan)
+
+    try:
+        await sync_today(ctx)  # the startup sync; a refused write must not disable the plugin
+    except Exception as e:
+        LOG.warning("startup today-context sync failed: %s", e)

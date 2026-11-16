@@ -5,6 +5,7 @@ description = "Self-hosted agent for Ark via /v1/chat/completions"
 requires-python = ">=3.12"
 dependencies = [
     "ark-core",
+    "croniter>=7.0.0",
     "litellm>=1.0.0",
     "fastapi>=0.100.0",
     "httpx>=0.27.0",

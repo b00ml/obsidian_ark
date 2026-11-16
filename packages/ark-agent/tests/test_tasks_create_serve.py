@@ -99,8 +99,9 @@ def test_create_via_plugin_http_and_external_mcp_without_model(start_serve, save
         assert "2026-11-20T09:00:00+08:00" in text and text.endswith("From the board form.\n")
 
         snapshots = commits(server, "plugin:tasks")
-        assert len(snapshots) == 1
+        assert len(snapshots) == 2  # the startup context snapshot, then the create
         assert touched_files(server, snapshots[0][0]) == [record["path"]]
+        assert touched_files(server, snapshots[1][0]) == ["Ark 工作区/tasks/context.md"]
         history_rows = mcp(server, "history", {"source": "plugin:tasks"}).content[0].text
         assert snapshots[0][0][:8] in history_rows
 
@@ -117,7 +118,7 @@ def test_create_via_plugin_http_and_external_mcp_without_model(start_serve, save
         assert second["due_at"] is None and second["body"] == "Second entry."
 
         snapshots = commits(server, "plugin:tasks")
-        assert len(snapshots) == 2
+        assert len(snapshots) == 3  # startup context, the board create, the MCP create
         assert touched_files(server, snapshots[0][0]) == [second["path"]]
         history_rows = mcp(server, "history", {"source": "plugin:tasks"}).content[0].text
         assert all(sha[:8] in history_rows for sha, _ in snapshots)
@@ -129,7 +130,7 @@ def test_create_via_plugin_http_and_external_mcp_without_model(start_serve, save
         assert not undone.is_error
         assert not (server.vault / second["path"]).exists()
         assert sorted(set(vault_files(server)) - {"note.md"}) == sorted(
-            ["Ark 工作区/tasks/keep.md", record["path"]])
+            ["Ark 工作区/tasks/keep.md", "Ark 工作区/tasks/context.md", record["path"]])
 
     assert save_manifest({
         "created_fields": {key: record[key] for key in ("status", "parent", "title", "due_at", "body")},
@@ -148,15 +149,15 @@ def test_create_via_plugin_http_and_external_mcp_without_model(start_serve, save
         "created_fields": {"status": "todo", "parent": None, "title": "Board item",
                            "due_at": "2026-11-20T09:00:00+08:00", "body": "From the board form.\n"},
         "note_shape": {"frontmatter": True, "status_todo": True, "body_last": True},
-        "snapshot_count": 2,
-        "snapshot_files": [[second["path"]], [record["path"]]],
+        "snapshot_count": 3,
+        "snapshot_files": [[second["path"]], [record["path"]], ["Ark 工作区/tasks/context.md"]],
         "history_source_rows": True,
         "http_equals_mcp_listing": True,
         "second_entry": {"status": "todo", "due_at": None, "body": "Second entry."},
         "distinct_ids": True,
         "first_note_untouched": True,
         "blank_title_refused": 400,
-        "undo_restores": ["Ark 工作区/tasks/keep.md", record["path"]],
+        "undo_restores": ["Ark 工作区/tasks/context.md", "Ark 工作区/tasks/keep.md", record["path"]],
     }
 
 
@@ -221,6 +222,7 @@ def test_agent_turn_and_plugin_calls_share_one_snapshot(start_serve, fake_model,
     ]
     server = start_serve(toml=CORE_TOML.format(api_base=fake_model.api_base)
                          + '\n[plugins]\nenabled = ["tasks", "wallbuster"]\n', env=ENV)
+    plugin_rows_before = commits(server, "plugin:tasks")  # the startup context snapshot only
     seen = turn(server, "plan-chat")
     results = [data for event, data in seen if event == "ark.tool_result"]
     created = json.loads(results[0]["result"])
@@ -234,15 +236,14 @@ def test_agent_turn_and_plugin_calls_share_one_snapshot(start_serve, fake_model,
     assert len(files) == 2 and sum(path.startswith("Ark 工作区/tasks/") for path in files) == 1
     assert sum(path.startswith("Ark 工作区/wallbuster/probe/") for path in files) == 1
     assert not (server.vault / "Ark 工作区/tasks/steal.md").exists()
-    plugin_rows = commits(server, "plugin:tasks")
-    assert plugin_rows == []
+    assert commits(server, "plugin:tasks") == plugin_rows_before  # the turn made no plugin snapshot
     assert save_manifest({
         "create_result": {key: created[key] for key in ("status", "body")},
         "probe_refused": "own data directory" in probe_error,
         "one_turn_snapshot": len(agent_rows),
         "snapshot_files": files,
         "steal_absent": not (server.vault / "Ark 工作区/tasks/steal.md").exists(),
-        "no_plugin_snapshot_in_chat": plugin_rows == [],
+        "no_plugin_snapshot_in_chat": commits(server, "plugin:tasks") == plugin_rows_before,
         "snapshot_event": {"files": snapshot["files"], "has_commit": bool(snapshot["commit"])},
     }) == {
         "create_result": {"status": "todo", "body": "From the agent."},

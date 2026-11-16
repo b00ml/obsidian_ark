@@ -65,7 +65,7 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
 
         # one plugin snapshot carries exactly the planned notes; nothing else moved
         snapshots = commits(server, "plugin:tasks")
-        assert len(snapshots) == 1
+        assert len(snapshots) == 2  # the startup context snapshot, then the plan
         assert touched_files(server, snapshots[0][0]) == sorted(r["path"] for r in plan["tasks"])
         keep = (server.vault / "Ark 工作区/tasks/keep.md").read_text(encoding="utf-8")
         assert keep == TASK
@@ -100,8 +100,8 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
         "note_shape": {"frontmatter": True, "due_at_null": True},
         "model_requests": {"non_streaming": 1, "model": "fake-chat",
                            "goal_and_constraints_in_prompt": True},
-        "snapshot_count": 1,
-        "snapshot_files_per_snapshot": [3],
+        "snapshot_count": 2,
+        "snapshot_files_per_snapshot": [3, 1],
         "handwritten_task_untouched": True,
         "listed_ids_after_undo": ["task-one"],
     }
@@ -122,7 +122,7 @@ def test_plan_without_chat_model_refuses_but_manual_creation_works(start_serve, 
     manual = json.loads(created.content[0].text)
     assert manual["status"] == "todo" and (server.vault / manual["path"]).is_file()
     manual_snapshots = commits(server, "plugin:tasks")
-    assert len(manual_snapshots) == 1
+    assert len(manual_snapshots) == 2  # the startup context snapshot, then the manual create
     assert touched_files(server, manual_snapshots[0][0]) == [manual["path"]]
 
     assert save_manifest({
@@ -137,28 +137,29 @@ def test_plan_without_chat_model_refuses_but_manual_creation_works(start_serve, 
         "model_requests": 0,
         "daily_tokens": 0,
         "manual_creation": {"status": "todo", "file_exists": True},
-        "plugin_snapshots": 1,
-        "snapshot_files": [[manual["path"]]],
+        "plugin_snapshots": 2,
+        "snapshot_files": [[manual["path"]], ["Ark 工作区/tasks/context.md"]],
     }
 
 
 def test_plan_without_agent_budget_refuses(start_serve, fake_model, save_manifest):
     toml = '[model]\nchat = "openai/fake-chat"\nchat_api_base = "{api_base}"\n\n[plugins]\nenabled = ["tasks"]\n'
     server = start_serve(toml=toml.format(api_base=fake_model.api_base), env=ENV)
+    before = commits(server)  # the startup context snapshot; the refusal adds nothing
     result = plan_call(server, "Plan something")
     assert result.is_error and "[budget.agent]" in result.content[0].text
-    assert fake_model.requests == [] and daily_tokens(server) == 0 and commits(server) == []
+    assert fake_model.requests == [] and daily_tokens(server) == 0 and commits(server) == before
 
     assert save_manifest({
         "plan_error_mentions_budget": "[budget.agent]" in result.content[0].text,
         "model_requests": len(fake_model.requests),
         "daily_tokens": daily_tokens(server),
-        "no_commits": commits(server) == [],
+        "no_new_commits": commits(server) == before,
     }) == {
         "plan_error_mentions_budget": True,
         "model_requests": 0,
         "daily_tokens": 0,
-        "no_commits": True,
+        "no_new_commits": True,
     }
 
 
@@ -248,21 +249,22 @@ def test_plan_timeout_reports_model_error_without_writes(start_serve, fake_model
         files={"Ark 工作区/tasks/keep.md": TASK},
     )
     fake_model.hang = True
+    before = commits(server)  # the startup context snapshot; the model error adds nothing
     result = plan_call(server, "Plan against a hung model")
     assert result.is_error and "model error" in result.content[0].text
     assert fake_model.requests and not daily_tokens(server)
-    assert commits(server) == [] and vault_files(server) != []
+    assert commits(server) == before and vault_files(server) != []
 
     assert save_manifest({
         "error_mentions_model": "model error" in result.content[0].text,
         "model_request_arrived": bool(fake_model.requests),
         "daily_tokens": daily_tokens(server),
-        "no_commits": commits(server) == [],
+        "no_new_commits": commits(server) == before,
     }) == {
         "error_mentions_model": True,
         "model_request_arrived": True,
         "daily_tokens": 0,
-        "no_commits": True,
+        "no_new_commits": True,
     }
 
 
@@ -282,6 +284,7 @@ def test_agent_turn_plan_counts_into_chat_session(start_serve, fake_model, save_
         env=ENV,
         files={"Ark 工作区/tasks/keep.md": TASK},
     )
+    plugin_rows_before = commits(server, "plugin:tasks")  # the startup context snapshot only
     seen = turn(server, "plan-session")
     results = [d for e, d in seen if e == "ark.tool_result"]
     plan = json.loads(results[0]["result"])
@@ -296,7 +299,7 @@ def test_agent_turn_plan_counts_into_chat_session(start_serve, fake_model, save_
     # one ark-agent snapshot carries the planned notes; the plugin never commits its own
     agent_rows = commits(server, "ark-agent")
     assert len(agent_rows) == 1 and touched_files(server, agent_rows[0][0]) == paths
-    assert commits(server, "plugin:tasks") == []
+    assert commits(server, "plugin:tasks") == plugin_rows_before  # the turn made no plugin snapshot
 
     # the plugin's 200 tokens and the agent's 25 land in one session and one day
     assert daily_tokens(server) == 235
@@ -321,7 +324,7 @@ def test_agent_turn_plan_counts_into_chat_session(start_serve, fake_model, save_
         "planned_statuses": [t["status"] for t in plan["tasks"]],
         "agent_snapshot_count": len(agent_rows),
         "agent_snapshot_files": len(touched_files(server, agent_rows[0][0])),
-        "plugin_snapshots_in_chat": len(commits(server, "plugin:tasks")),
+        "plugin_snapshots_in_chat": commits(server, "plugin:tasks") == plugin_rows_before,
         "daily_tokens": daily_tokens(server),
         "second_turn_budget_error": errors[0]["message"].lower(),
         "model_requests_total": len(fake_model.requests),
@@ -332,7 +335,7 @@ def test_agent_turn_plan_counts_into_chat_session(start_serve, fake_model, save_
         "planned_statuses": ["todo"] * 3,
         "agent_snapshot_count": 1,
         "agent_snapshot_files": 3,
-        "plugin_snapshots_in_chat": 0,
+        "plugin_snapshots_in_chat": True,
         "daily_tokens": 235,
         "second_turn_budget_error": "session token limit reached (235/235)",
         "model_requests_total": 3,
@@ -386,10 +389,10 @@ def test_standalone_requests_own_session_scopes_shared_daily(start_serve, fake_m
     ids_second = [t["id"] for t in json.loads(second.content[0].text)["tasks"]]
     assert not set(ids_first) & set(ids_second)
 
-    # two explicit requests are two operations: two snapshots, no semantic dedup
+    # two explicit requests are two operations: two plan snapshots plus the startup context
     snapshots = commits(server, "plugin:tasks")
-    assert len(snapshots) == 2
-    assert [len(touched_files(server, sha)) for sha, _ in snapshots] == [3, 3]
+    assert len(snapshots) == 3
+    assert [len(touched_files(server, sha)) for sha, _ in snapshots] == [3, 3, 1]
 
     # the daily agent budget is shared across the two requests
     assert daily_tokens(server) == 200
@@ -403,7 +406,7 @@ def test_standalone_requests_own_session_scopes_shared_daily(start_serve, fake_m
     }) == {
         "both_requests_ok": True,
         "disjoint_ids": True,
-        "snapshot_count": 2,
-        "files_per_snapshot": [3, 3],
+        "snapshot_count": 3,
+        "files_per_snapshot": [3, 3, 1],
         "daily_tokens": 200,
     }

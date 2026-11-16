@@ -105,7 +105,7 @@ def _check_patch(state_patch: dict[str, str]) -> None:
             raise ToolError(f"section {name} contains a line that looks like a section heading")
 
 
-def register(mcp: MCPServer, config: Config) -> None:
+def register(mcp: MCPServer, config: Config, context_sources: context.ContextSources) -> None:
     def thread_path(slug: str) -> Path:
         return config.vault / THREADS_DIR / f"{slug}.md"
 
@@ -277,12 +277,13 @@ def register(mcp: MCPServer, config: Config) -> None:
 
     @mcp.tool()
     def resume(thread: str | None = None, budget: int = 2000) -> dict[str, Any]:
-        """Get the saved progress of a thread and its `rev`. Without `thread`: the only active thread, or just a `candidates` list when several are active (ask the user which one), or an empty checkpoint when none is. Always carries the confirmed long-term `memory`. Within `budget` estimated tokens: memory is cut first, then the checkpoint (its sections, the pending updates and the candidate list all count); `truncated` names what was cut."""
+        """Get the saved progress of a thread and its `rev`. Without `thread`: the only active thread, or just a `candidates` list when several are active (ask the user which one), or an empty checkpoint when none is. Always carries the confirmed long-term `memory` and, within what is left of `budget`, the enabled plugins' context texts. Within `budget` estimated tokens: memory is cut first, then the checkpoint (its sections, the pending updates and the candidate list all count), then the plugin contexts; `truncated` names what was cut."""
         empty: dict[str, Any] = {"thread": None, "state": None, "rev": None, "candidates": []}
+        plugin_entries = context_sources.entries() if context_sources else []
         if thread is None:
             active = listing("active")
             if len(active) != 1:
-                return context.with_memory(config, {**empty, "candidates": active}, budget)
+                return context.with_memory(config, {**empty, "candidates": active}, budget, plugin_entries)
             slug = active[0]["slug"]
         else:
             slug = _slug(thread)
@@ -299,4 +300,4 @@ def register(mcp: MCPServer, config: Config) -> None:
             "pending": pending,
             "pending_hint": hint,
             "candidates": [],
-        }, budget)
+        }, budget, plugin_entries)

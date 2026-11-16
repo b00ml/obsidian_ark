@@ -34,6 +34,7 @@ python -m uv run --all-packages --group dev ruff check packages evals
 - 环境变量 `ARK_EXTRACT_TIMEOUT_SECONDS` 仅用于测试：缩短抽取调用的超时（默认 30 秒），让假模型挂起的用例不必等满。通过 `start_ark(env=...)` 传入。
 - 环境变量 `ARK_AGENT_PENDING_EXPIRY_SECONDS` 仅用于测试：缩短待确认写操作的过期时间（默认 900 秒，即 15 分钟），让过期用例不必等满。在 `start_serve(env=...)` 里传入；过期后该操作里已有的写入会被提交成一个快照，再决定该 id 返回 409。
 - 环境变量 `ARK_PLUGIN_LLM_TIMEOUT_SECONDS` 仅用于测试：缩短插件 `ctx.llm` 模型调用的超时（默认 60 秒），让插件模型挂起的用例不必等满。在 `start_serve(env=...)` 里传入，见 `packages/ark-agent/tests/test_tasks_plan_serve.py`。
+- 环境变量 `ARK_CLOCK_BASE` 仅用于测试：设为 ISO 时间戳后，调度器与插件上下文的时钟从该时刻起按真实速度推进（而不是墙钟），让跨日/临界时刻场景不必等到真实午夜。生产不设置它；`start_serve(env=...)` 传入，见 `packages/ark-agent/tests/test_today_context_serve.py` 的午夜场景。调度时间计算的纯逻辑用注入时钟，见 `test_scheduling_logic.py`。
 - `test_path_guard_all_tools.py` 对服务器发布的每个工具的每个路径参数（`path`、`src`、`dst`）尝试隐藏路径。新增带路径参数的工具会被自动覆盖；新增没有路径参数的工具要把名字加进该文件的 `NO_PATH_PARAMS`，否则测试失败。
 
 ## 扩展包：stdio 子进程 + 假上游
