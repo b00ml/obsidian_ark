@@ -19,6 +19,8 @@
 - 一个干净的验收 vault（`ark init`，git 仓库），例如 `E:\vibe_coding\ark-v2\accept-vault`，并已用 Obsidian 打开。
 - vault 的 `ark.toml` 配了 `[model] chat`（可选 `chat_api_base`）和 `[model] extract`，对应的 API key 在 `.env`。
 - 同一个 `ark.toml` 还要配预算：`[budget.agent] session_tokens`（或 `daily_tokens`）和 `[budget.extract] daily_tokens`。缺 agent 预算时 `/v1/*` 直接返回 `403 No agent budget configured`，缺 extract 预算时 `checkpoint` 的抽取会静默跳过——两者都不会报错到面板上，只会在步骤里表现为"没反应"。
+
+  `session_tokens` 计的是"这一轮对话里**每次**模型调用的 `prompt_tokens + completion_tokens` 累加"，而每多一次工具调用都要把整段上下文重发一遍，所以消耗是叠加放大的：一次带三四轮工具调用的回答就能吃掉几万。它不是模型的上下文窗口，别按窗口大小去设；验收时给到 `session_tokens = 1000000`、`daily_tokens = 10000000` 这个量级，才不会一轮就撞线。撞线时聊天面板会出现 `Session token limit reached (已用/上限)` 并结束这一轮，换一个新对话（新 session）即可恢复，因为 session 用量只存在内存里。
 - vault 里有几条可供总结和整理的笔记，其中至少一条在可写目录，一条在只读目录；`ark/memory/` 里有至少 3 条 `inferred` 记忆（可先用 Claude Code 或 `remember` 造出来），其中一条 `confirmed` 且 `via: obsidian`。
 - 启动 Core：
 
