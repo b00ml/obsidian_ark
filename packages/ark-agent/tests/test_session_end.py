@@ -11,6 +11,7 @@ from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
 from ark_agent.v1 import create_router
 from ark_core.config import load_config
+from ark_core.server import create_server
 
 
 @pytest.fixture
@@ -57,7 +58,7 @@ def v1_client(test_config, test_vault, monkeypatch):
     """Create FastAPI TestClient for v1 routes with 1-minute timeout for testing."""
     # Set test timeout to 1 minute
     monkeypatch.setenv("ARK_SESSION_TIMEOUT_MINUTES", "1")
-    session_manager = SessionManager(test_config, test_vault)
+    session_manager = SessionManager(test_config, test_vault, core_server=create_server(test_config, recover=False))
     usage_tracker = UsageTracker(test_vault)
     router = create_router(test_config, session_manager, usage_tracker)
 
@@ -177,7 +178,7 @@ def test_session_timeout_triggers_checkpoint(test_config, test_vault, fake_model
     monkeypatch.setenv("ARK_SESSION_TIMEOUT_MINUTES", "0.05")
 
     # Create session manager AFTER setting env var
-    session_manager = SessionManager(test_config, test_vault)
+    session_manager = SessionManager(test_config, test_vault, core_server=create_server(test_config, recover=False))
     usage_tracker = UsageTracker(test_vault)
     router = create_router(test_config, session_manager, usage_tracker)
 

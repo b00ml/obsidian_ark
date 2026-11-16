@@ -8,6 +8,7 @@ import pytest
 from ark_agent.agent import Agent
 from ark_agent.trace import TraceRecorder
 from ark_core.config import load_config
+from ark_core.server import create_server
 
 
 def _doc(path: Path) -> dict:
@@ -154,7 +155,7 @@ daily_tokens = 100000
     ]
 
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="trace-session", vault=vault)
+    agent = Agent(config=config, session_id="trace-session", vault=vault, core_server=create_server(config, recover=False))
     async for _ in agent.run_turn([{"role": "user", "content": "What is in note.md?"}]):
         pass
 

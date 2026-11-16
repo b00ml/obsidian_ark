@@ -20,6 +20,7 @@ from ark_core import history, session_store
 from ark_core.config import Config
 from ark_core.describe import describe_action
 from ark_core.inprocess import connect_inprocess
+from ark_core.server import ArkServer
 
 from .external_mcp import ExternalMCPManager
 from .run_log import RunLog
@@ -89,10 +90,13 @@ class Agent:
         run_log: RunLog | None = None,
         external_mcp: ExternalMCPManager | None = None,
         trace_mode: str | None = None,
+        *,
+        core_server: ArkServer,
     ):
         self.usage_tracker = usage_tracker or UsageTracker(vault)
         self.run_log = run_log or RunLog(vault)
         self.config = config
+        self.core_server = core_server
         self.trace_mode = trace_mode or getattr(config, "trace_mode", "summary")
         self.session_id = session_id
         self.vault = vault
@@ -226,7 +230,7 @@ Respond with JSON only:
 
         # Call Core checkpoint via MCP
         try:
-            async with connect_inprocess(self.vault) as session:
+            async with connect_inprocess(self.core_server) as session:
                 await session.initialize()
                 checkpoint_args = {
                     "state_patch": state_patch,
@@ -442,7 +446,7 @@ Respond with JSON only:
         # Connect to both inprocess and external MCP servers for this stretch of the turn
         async with AsyncExitStack() as stack:
             # Connect inprocess ark-core tools
-            session = await stack.enter_async_context(connect_inprocess(self.vault))
+            session = await stack.enter_async_context(connect_inprocess(self.core_server))
             await session.initialize()
             inprocess_tools = await session.list_tools()
 

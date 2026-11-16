@@ -8,34 +8,15 @@ import anyio
 from mcp.client.session import ClientSession
 
 from ark_core import history
-from ark_core.config import load_config
-from ark_core.server import create_server
+from ark_core.server import ArkServer
 
 
 class _InProcessSession(ClientSession):
-    """Wraps ClientSession to intercept meta and set operation ID before tool calls."""
+    """MCP client with the trusted service's operation-finalization API."""
 
     def __init__(self, *args, vault: Path = None, **kwargs):
         super().__init__(*args, **kwargs)
         self._vault = vault
-
-    async def call_tool(
-        self,
-        name: str,
-        arguments: dict[str, Any] | None = None,
-        read_timeout_seconds=None,
-        progress_callback=None,
-        *,
-        meta: dict[str, Any] | None = None
-    ):
-        # Extract operation ID from meta and set it in the ContextVar
-        op_id = meta.get("ark/operation") if meta else None
-        history.set_operation_id(op_id)
-        try:
-            return await super().call_tool(name, arguments, read_timeout_seconds, progress_callback, meta=meta)
-        finally:
-            # Clear operation ID after the call
-            history.set_operation_id(None)
 
     def finish_operation(self, operation_id: str, summary: str) -> dict[str, Any]:
         """Finish an operation and create turn commit.
@@ -49,20 +30,13 @@ class _InProcessSession(ClientSession):
 
 
 @asynccontextmanager
-async def connect_inprocess(vault: Path):
+async def connect_inprocess(ark_server: ArkServer):
     """
     Create an in-process MCP client connected to ark-core tools.
 
     Yields a ClientSession that can call ark-core tools.
-    The server is created from the vault's ark.toml config.
+    Reuses the registry and extension instances composed by the service.
     """
-    # Load config from vault
-    config_path = vault / "ark.toml"
-    config = load_config(config_path)
-
-    # Create the ArkServer instance (MCPServer)
-    ark_server = create_server(config, recover=False)
-
     # MCPServer wraps a lower-level Server instance at _lowlevel_server
     # Use that for the in-process connection
     server = ark_server._lowlevel_server
@@ -77,7 +51,7 @@ async def connect_inprocess(vault: Path):
     # Start the server task in the background
     async with anyio.create_task_group() as tg:
         tg.start_soon(
-            server.run,
+            ark_server.run_inprocess,
             client_to_server_receive,
             server_to_client_send,
             init_options,
@@ -88,7 +62,7 @@ async def connect_inprocess(vault: Path):
             async with _InProcessSession(
                 read_stream=server_to_client_receive,
                 write_stream=client_to_server_send,
-                vault=vault,
+                vault=ark_server.config.vault,
             ) as session:
                 # Initialize the session
                 await session.initialize()

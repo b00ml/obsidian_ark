@@ -2,6 +2,7 @@
 
 
 import pytest
+from ark_core.server import create_server
 
 
 @pytest.mark.anyio
@@ -20,7 +21,7 @@ async def test_agent_creates_session_and_tracks_state(tmp_path):
 
     # Load config and create agent
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="test-session", vault=vault)
+    agent = Agent(config=config, session_id="test-session", vault=vault, core_server=create_server(config, recover=False))
 
     # Agent should track session_id and config
     assert agent.session_id == "test-session"

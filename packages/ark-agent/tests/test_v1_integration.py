@@ -10,6 +10,7 @@ from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
 from ark_agent.v1 import create_router
 from ark_core.config import load_config
+from ark_core.server import create_server
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ daily_tokens = 100000
 @pytest.fixture
 def v1_client(test_config, test_vault):
     """Create FastAPI TestClient for v1 routes."""
-    session_manager = SessionManager(test_config, test_vault, timeout_minutes=30)
+    session_manager = SessionManager(test_config, test_vault, timeout_minutes=30, core_server=create_server(test_config, recover=False))
     usage_tracker = UsageTracker(test_vault)
     router = create_router(test_config, session_manager, usage_tracker)
 

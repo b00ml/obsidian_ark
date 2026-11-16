@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from ark_core.config import load_config
 from ark_core.inprocess import connect_inprocess
+from ark_core.server import create_server
+
+
+def core_server(vault):
+    return create_server(load_config(vault / "ark.toml"), recover=False)
 
 
 @pytest.fixture
@@ -38,7 +44,7 @@ def test_write_with_operation_id_defers_commit(vault: Path):
     """Write with operation ID executes but does not commit immediately."""
 
     async def run():
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Write with operation ID
             result = await session.call_tool(
                 "write",
@@ -82,7 +88,7 @@ def test_move_inside_an_operation_commits_the_rename(vault: Path):
         before = subprocess.run(
             ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
         ).stdout.strip()
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             result = await session.call_tool(
                 "move",
                 {"src": "notes/a.md", "dst": "notes/c.md"},
@@ -121,7 +127,7 @@ def test_finish_operation_creates_turn_commit(vault: Path):
     """Finishing an operation creates a single turn commit with all tracked writes."""
 
     async def run():
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Write multiple files with operation ID
             result1 = await session.call_tool(
                 "write",
@@ -172,7 +178,7 @@ def test_user_snapshot_on_first_modification(vault: Path):
     """First operation write to user-modified file creates separate user snapshot."""
 
     async def run():
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Simulate user modification (edit test.md outside of operation)
             (vault / "test.md").write_text("# Test\n\nUser's changes.\n", encoding="utf-8")
 
@@ -213,7 +219,7 @@ def test_hash_mismatch_error(vault: Path):
     """Writing the same file twice in one operation with different content errors."""
 
     async def run():
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # First write with operation
             result1 = await session.call_tool(
                 "write",
@@ -242,7 +248,7 @@ def test_external_write_conflict(vault: Path):
     """Writing a file from outside an active operation should error."""
 
     async def run():
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Write with operation
             result1 = await session.call_tool(
                 "write",
@@ -267,7 +273,7 @@ def test_undo_blocked_during_operation(vault: Path):
     """Calling undo while an operation has uncommitted writes should error."""
 
     async def run():
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Do a normal write first to create a commit
             result0 = await session.call_tool(
                 "write",
@@ -302,7 +308,7 @@ def test_checkpoint_with_operation_id(start_ark):
 
     async def run():
         ark = start_ark()
-        async with connect_inprocess(ark.vault) as session:
+        async with connect_inprocess(core_server(ark.vault)) as session:
             # Checkpoint with operation ID (should defer commit)
             result1 = await session.call_tool(
                 "checkpoint",
@@ -339,7 +345,7 @@ def test_operation_records_persisted(start_ark):
     async def run():
         ark = start_ark()
         vault = ark.vault
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Write with operation ID
             result = await session.call_tool(
                 "write",
@@ -399,7 +405,7 @@ def test_startup_recovery(start_ark):
             )
             return result.stdout.strip()
 
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Write with operation ID but don't finish
             result = await session.call_tool(
                 "write",
@@ -453,7 +459,7 @@ def test_inprocess_connect_does_not_recover_open_operations(start_ark):
             ).stdout
             return int(out.strip())
 
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             await session.call_tool(
                 "write",
                 {"path": "paused.md", "mode": "create", "content": "x"},
@@ -461,7 +467,7 @@ def test_inprocess_connect_does_not_recover_open_operations(start_ark):
             )
         before = commit_count()
 
-        async with connect_inprocess(vault):
+        async with connect_inprocess(core_server(vault)):
             pass
 
         assert commit_count() == before
@@ -478,7 +484,7 @@ def test_pause_resume_interface(start_ark):
         ark = start_ark()
         vault = ark.vault
 
-        async with connect_inprocess(vault) as session:
+        async with connect_inprocess(core_server(vault)) as session:
             # Write with operation ID
             result = await session.call_tool(
                 "write",

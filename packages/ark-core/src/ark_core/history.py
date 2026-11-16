@@ -5,6 +5,8 @@ import json
 import re
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -14,9 +16,7 @@ from ark_core import proc
 from ark_core.config import Config
 from ark_core.paths import resolve_for_write
 
-# Simple global for current operation ID (protected by WRITE_LOCK which serializes all writes)
-_current_operation_id: str | None = None
-_operation_lock = threading.Lock()
+_current_operation_id: ContextVar[str | None] = ContextVar("ark_operation_id", default=None)
 
 
 @dataclass
@@ -32,23 +32,30 @@ class OperationWrite:
 class OperationState:
     """Tracked state for an in-progress operation."""
     operation_id: str
+    vault: Path
     writes: list[OperationWrite] = field(default_factory=list)
-    user_snapshots_saved: set[str] = field(default_factory=set)  # Paths that had user snapshots created
+    user_snapshots_saved: set[str] = field(default_factory=set)  # Paths already checked for pre-operation edits
 
     user_snapshots: set[str] = field(default_factory=set)  # Paths that got user snapshots
 
 
-# Active operation states (one per operation ID)
-_operations: dict[str, OperationState] = {}
+# Active operations outlive an individual MCP request (for confirmation pauses).
+_operations: dict[tuple[Path, str], OperationState] = {}
 
 
-def set_operation_id(op_id: str | None) -> None:
-    """Set the current operation ID (for in-process connections only)."""
-    global _current_operation_id
-    with _operation_lock:
-        _current_operation_id = op_id
-        if op_id and op_id not in _operations:
-            _operations[op_id] = OperationState(operation_id=op_id)
+@contextmanager
+def operation_scope(vault: Path, op_id: str | None):
+    """Bind ownership at trusted request dispatch; worker threads inherit this context."""
+    if op_id:
+        key = (vault.resolve(), op_id)
+        with WRITE_LOCK:
+            if key not in _operations:
+                _operations[key] = OperationState(operation_id=op_id, vault=key[0])
+    token = _current_operation_id.set(op_id)
+    try:
+        yield
+    finally:
+        _current_operation_id.reset(token)
 
 
 def _persist_operation_state(vault: Path, state: OperationState) -> None:
@@ -91,7 +98,8 @@ def recover_incomplete_operations(vault: Path) -> None:
 
             # Verify each write's content hash
             valid_writes = []
-            for write_data in record.get("writes", []):
+            latest = {write["rel_path"]: write for write in record.get("writes", [])}
+            for write_data in latest.values():
                 rel_path = write_data["rel_path"]
                 expected_hash = write_data["content_hash"]
                 try:
@@ -123,8 +131,7 @@ def recover_incomplete_operations(vault: Path) -> None:
 
 def get_operation_id() -> str | None:
     """Get the current operation ID, if any."""
-    with _operation_lock:
-        return _current_operation_id
+    return _current_operation_id.get()
 
 
 def pause_operation(operation_id: str) -> bool:
@@ -139,8 +146,8 @@ def pause_operation(operation_id: str) -> bool:
     This interface is reserved for ticket 05 confirmation pause logic.
     The operation state is preserved when paused.
     """
-    with _operation_lock:
-        return operation_id in _operations
+    with WRITE_LOCK:
+        return any(state.operation_id == operation_id for state in _operations.values())
 
 
 def resume_operation(operation_id: str) -> bool:
@@ -154,8 +161,7 @@ def resume_operation(operation_id: str) -> bool:
 
     This interface is reserved for ticket 05 confirmation pause logic.
     """
-    with _operation_lock:
-        return operation_id in _operations
+    return pause_operation(operation_id)
 
 
 def _compute_content_hash(vault: Path, rel_path: str) -> str:
@@ -188,14 +194,16 @@ def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, 
         {"commit": str, "files": int} or {"commit": None, "files": 0} if no files
     """
     with WRITE_LOCK:
-        if operation_id not in _operations:
+        key = (vault.resolve(), operation_id)
+        if key not in _operations:
             raise ToolError(f"Unknown operation: {operation_id}")
 
-        state = _operations[operation_id]
+        state = _operations[key]
 
         # Verify content hashes and collect valid writes
         valid_writes: list[OperationWrite] = []
-        for write in state.writes:
+        latest = {write.rel_path: write for write in state.writes}
+        for write in latest.values():
             try:
                 current_hash = _compute_content_hash(vault, write.rel_path)
                 if current_hash == write.content_hash:
@@ -206,7 +214,7 @@ def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, 
 
         if not valid_writes:
             # Clean up and return
-            del _operations[operation_id]
+            del _operations[key]
             _remove_operation_record(vault, operation_id)
             return {"commit": None, "files": 0}
 
@@ -225,7 +233,7 @@ def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, 
         sha = _git(vault, "rev-parse", "HEAD").strip()
 
         # Clean up operation state
-        del _operations[operation_id]
+        del _operations[key]
         _remove_operation_record(vault, operation_id)
 
         return {"commit": sha, "files": len(valid_writes)}
@@ -324,34 +332,49 @@ def commit_paths(
 
         op_id = get_operation_id()
 
+        # A paused turn still owns its writes. Check every caller before taking a
+        # user snapshot, otherwise another turn would commit and overwrite them.
+        for rel in rels:
+            for owner in _operations.values():
+                if (
+                    owner.vault == config.vault.resolve()
+                    and owner.operation_id != op_id
+                    and any(w.rel_path == rel for w in owner.writes)
+                ):
+                    raise ToolError(
+                        f"Cannot write {rel}: file is being modified by active operation {owner.operation_id}"
+                    )
+
         if op_id:
             # Operation-tracked write: execute but don't commit yet
-            # First, check for user modifications and save snapshot if needed
-            state = _operations[op_id]
+            state = _operations[(config.vault.resolve(), op_id)]
+
+            # Validate before snapshotting: later user edits must never become
+            # part of this operation's own write history.
+            latest = {write.rel_path: write for write in state.writes}
+            for rel in rels:
+                if rel in latest:
+                    current_hash = _compute_content_hash(config.vault, rel)
+                    expected_hash = latest[rel].content_hash
+                    if current_hash != expected_hash:
+                        raise ToolError(
+                            f"Hash mismatch for {rel}: file was modified outside this operation. "
+                            f"Expected hash {expected_hash[:8]}..., but found {current_hash[:8]}..."
+                        )
+
+            # Only the first access may snapshot existing user edits. Subsequent
+            # dirty content belongs to this operation and stays uncommitted.
             for rel in rels:
                 if rel not in state.user_snapshots_saved:
                     dirty = _dirty(config.vault, [rel])
                     if dirty:
                         try:
                             _commit(config.vault, f"ark({host}): snapshot {rel}", dirty)
-                            state.user_snapshots_saved.add(rel)
                         except BaseException:
                             # Only unstage: the user's edits stay in the working tree.
                             proc.run([*_GIT, "reset", "-q", "--", *dirty], cwd=config.vault, capture_output=True)
                             raise
-
-            # Check for hash mismatches on files already written in this operation
-            for rel in rels:
-                existing_writes = [w for w in state.writes if w.rel_path == rel]
-                if existing_writes:
-                    # This file was already written in this operation
-                    current_hash = _compute_content_hash(config.vault, rel)
-                    expected_hash = existing_writes[-1].content_hash
-                    if current_hash != expected_hash:
-                        raise ToolError(
-                            f"Hash mismatch for {rel}: file was modified outside this operation. "
-                            f"Expected hash {expected_hash[:8]}..., but found {current_hash[:8]}..."
-                        )
+                    state.user_snapshots_saved.add(rel)
 
             # Now apply the write
             try:
@@ -374,14 +397,6 @@ def commit_paths(
                 _restore(config.vault, rels)
                 raise
         else:
-            # Check for conflicts with active operations
-            for rel in rels:
-                for op_id, state in _operations.items():
-                    if any(w.rel_path == rel for w in state.writes):
-                        raise ToolError(
-                            f"Cannot write {rel}: file is being modified by active operation {op_id}"
-                        )
-
             # Normal write: commit immediately as before
             dirty = _dirty(config.vault, rels)
             if dirty:

@@ -3,6 +3,7 @@
 import asyncio
 import sys
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from typing import Any
 
 import uvicorn
@@ -10,7 +11,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from ark_core import context, editing, extract, index, links, memory, rollback, threads, vault, writing
+from ark_core import context, editing, extract, history, index, links, memory, rollback, threads, vault, writing
 from ark_core.config import Config
 from ark_core.extensions import Extensions
 from ark_core.init import load_env
@@ -18,18 +19,39 @@ from ark_core.lock import instance_lock
 from ark_core.security import BearerAuthMiddleware, transport_security
 
 
+_trusted_inprocess: ContextVar[bool] = ContextVar("ark_trusted_inprocess", default=False)
+
+
 class ArkServer(MCPServer):
     """Core's tools plus the tools of the extensions it started (see `ark_core.extensions`)."""
 
     extensions: Extensions
+    config: Config
 
     async def list_tools(self):
         return [*await super().list_tools(), *self.extensions.tools()]
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
-        if self.extensions.owns(name):
-            return await self.extensions.call(name, arguments)
-        return await super().call_tool(name, arguments, context)
+        # Metadata carries ownership only inside a server runner we created. A
+        # client's ContextVar cannot cross the MCP streams; bind it here instead.
+        op_id = None
+        if _trusted_inprocess.get() and context is not None:
+            meta = context.request_context.meta
+            value = meta.get("ark/operation") if meta else None
+            if isinstance(value, str):
+                op_id = value
+        with history.operation_scope(self.config.vault, op_id):
+            if self.extensions.owns(name):
+                return await self.extensions.call(name, arguments)
+            return await super().call_tool(name, arguments, context)
+
+    async def run_inprocess(self, read_stream, write_stream, init_options):
+        """Mark only this memory-transport server task as trusted."""
+        token = _trusted_inprocess.set(True)
+        try:
+            await self._lowlevel_server.run(read_stream, write_stream, init_options)
+        finally:
+            _trusted_inprocess.reset(token)
 
 
 class CORSMiddleware(BaseHTTPMiddleware):
@@ -93,6 +115,7 @@ def create_server(config: Config, *, recover: bool = True) -> ArkServer:
         recover_incomplete_operations(config.vault)
 
     mcp = ArkServer("ark")
+    mcp.config = config
     mcp.extensions = Extensions()
     vault.register(mcp, config)
     index.register(mcp, config)
@@ -121,7 +144,9 @@ def serve(config: Config) -> None:
             from ark_agent.v1 import create_router
 
             usage_tracker = UsageTracker(config.vault)
-            session_manager = SessionManager(config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker)
+            session_manager = SessionManager(
+                config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker, core_server=server
+            )
             from fastapi import FastAPI
 
             v1_app = FastAPI()

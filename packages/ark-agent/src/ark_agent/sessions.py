@@ -12,6 +12,7 @@ from ark_agent.run_log import RunLog
 from ark_agent.usage import UsageTracker
 from ark_core import session_store
 from ark_core.config import Config
+from ark_core.server import ArkServer
 
 
 class SessionManager:
@@ -24,9 +25,12 @@ class SessionManager:
         timeout_minutes: float | None = None,
         usage_tracker: UsageTracker | None = None,
         run_log: RunLog | None = None,
+        *,
+        core_server: ArkServer,
     ):
         self.config = config
         self.vault = vault
+        self.core_server = core_server
         if timeout_minutes is None:
             timeout_minutes = float(os.getenv("ARK_SESSION_TIMEOUT_MINUTES", "30"))
         self.timeout_minutes = timeout_minutes
@@ -71,6 +75,7 @@ class SessionManager:
                 usage_tracker=self.usage_tracker,
                 run_log=self.run_log,
                 external_mcp=self.external_mcp,
+                core_server=self.core_server,
             )
             # A saved session whose in-memory copy is gone (restart, or the idle timeout) is hydrated
             # from disk, so continuing an old conversation does not silently start a new one.

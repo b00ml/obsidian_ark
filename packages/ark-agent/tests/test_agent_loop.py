@@ -7,6 +7,7 @@ import pytest
 from ark_agent.agent import Agent
 from ark_core import session_store
 from ark_core.config import load_config
+from ark_core.server import create_server
 
 
 @pytest.mark.anyio
@@ -44,7 +45,7 @@ daily_tokens = 100000
     ]
 
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="test-session", vault=vault)
+    agent = Agent(config=config, session_id="test-session", vault=vault, core_server=create_server(config, recover=False))
 
     messages = [{"role": "user", "content": "What is in note.md?"}]
     events = []
@@ -132,7 +133,7 @@ daily_tokens = 100000
     ]
 
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="test-session", vault=vault)
+    agent = Agent(config=config, session_id="test-session", vault=vault, core_server=create_server(config, recover=False))
     async for _ in agent.run_turn([{"role": "user", "content": "What is in note.md?"}]):
         pass
 
@@ -179,7 +180,7 @@ daily_tokens = 100000
     ]
 
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="test-session", vault=vault, max_steps=5)
+    agent = Agent(config=config, session_id="test-session", vault=vault, max_steps=5, core_server=create_server(config, recover=False))
 
     messages = [{"role": "user", "content": "Search everything"}]
     events = []
@@ -234,7 +235,7 @@ daily_tokens = 100000
     ]
 
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="test-session", vault=vault)
+    agent = Agent(config=config, session_id="test-session", vault=vault, core_server=create_server(config, recover=False))
 
     messages = [{"role": "user", "content": "Read note.md"}]
     events = [event async for event in agent.run_turn(messages)]
@@ -288,7 +289,7 @@ daily_tokens = 100000
     ]
 
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="test-session", vault=vault)
+    agent = Agent(config=config, session_id="test-session", vault=vault, core_server=create_server(config, recover=False))
 
     messages = [{"role": "user", "content": "记录一下"}]
     events = [event async for event in agent.run_turn(messages)]
@@ -334,7 +335,7 @@ daily_tokens = 100000
     ]
 
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="sess-1", vault=vault)
+    agent = Agent(config=config, session_id="sess-1", vault=vault, core_server=create_server(config, recover=False))
     async for _ in agent.run_turn([{"role": "user", "content": "note.md 里写了什么？"}]):
         pass
 
@@ -349,7 +350,7 @@ daily_tokens = 100000
     assert turn["usage"]["input"] > 0
 
     # Hydrating replays the two speakers, so a resumed agent continues the same conversation.
-    resumed = Agent(config=config, session_id="sess-1", vault=vault)
+    resumed = Agent(config=config, session_id="sess-1", vault=vault, core_server=create_server(config, recover=False))
     resumed.resume_from(record)
     assert resumed.messages == [
         {"role": "user", "content": "note.md 里写了什么？"},
@@ -384,7 +385,7 @@ daily_tokens = 100000
     fake_model.script = [{"content": "记得，你问过负责人是谁。"}]
     config = load_config(vault / "ark.toml")
 
-    agent = Agent(config=config, session_id="sess-3", vault=vault)
+    agent = Agent(config=config, session_id="sess-3", vault=vault, core_server=create_server(config, recover=False))
     agent.resume_from(
         {
             "turns": [
@@ -432,7 +433,7 @@ daily_tokens = 100000
 
     config = load_config(vault / "ark.toml")
     tracker = UsageTracker(vault)
-    agent = Agent(config=config, session_id="sess-2", vault=vault, usage_tracker=tracker)
+    agent = Agent(config=config, session_id="sess-2", vault=vault, usage_tracker=tracker, core_server=create_server(config, recover=False))
     agent.resume_from(
         {
             "turns": [],

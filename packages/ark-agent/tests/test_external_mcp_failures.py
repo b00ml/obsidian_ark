@@ -2,6 +2,7 @@
 
 import pytest
 import sys
+from ark_core.server import create_server
 
 
 @pytest.mark.anyio
@@ -46,7 +47,7 @@ async def test_connection_failure_does_not_block_other_servers(tmp_path):
 
     # Load config and create agent
     config = load_config(vault / "ark.toml")
-    agent = Agent(config=config, session_id="test", vault=vault)
+    agent = Agent(config=config, session_id="test", vault=vault, core_server=create_server(config, recover=False))
 
     # Connect servers
     from contextlib import AsyncExitStack
@@ -99,7 +100,7 @@ async def test_get_models_reports_connection_errors(tmp_path):
 
     # Set up FastAPI app
     config = load_config(vault / "ark.toml")
-    session_manager = SessionManager(config, vault, timeout_minutes=30)
+    session_manager = SessionManager(config, vault, timeout_minutes=30, core_server=create_server(config, recover=False))
     usage_tracker = UsageTracker(vault)
     router = create_router(config, session_manager, usage_tracker)
 

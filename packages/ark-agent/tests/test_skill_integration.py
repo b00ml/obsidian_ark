@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from ark_core.config import load_config
+from ark_core.server import create_server
 
 
 @pytest.fixture
@@ -57,7 +58,7 @@ def test_system_prompt_includes_skill_index(config_with_skills, tmp_path, monkey
     from ark_agent.agent import Agent
 
     # Create agent (it should discover skills internally)
-    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir)
+    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir, core_server=create_server(config, recover=False))
 
     # Verify skills were discovered
     assert len(agent.skills) == 1
@@ -77,7 +78,7 @@ def test_ark_load_skill_tool_returns_full_content(config_with_skills, tmp_path, 
     from ark_agent.agent import Agent
 
     # Create agent
-    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir)
+    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir, core_server=create_server(config, recover=False))
 
     # Simulate calling ark_load_skill
     result = agent._call_local_tool("ark_load_skill", {"name": "test-skill"})
@@ -97,7 +98,7 @@ def test_ark_load_skill_unknown_name_returns_error(config_with_skills, tmp_path,
 
     from ark_agent.agent import Agent
 
-    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir)
+    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir, core_server=create_server(config, recover=False))
 
     result = agent._call_local_tool("ark_load_skill", {"name": "unknown"})
 
@@ -115,7 +116,7 @@ def test_agent_adds_skill_system_prompt(config_with_skills, tmp_path, monkeypatc
 
     from ark_agent.agent import Agent
 
-    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir)
+    agent = Agent(config, session_id="test", vault=vault, install_dir=install_dir, core_server=create_server(config, recover=False))
 
     # Test _prepare_messages which should inject system prompt
     messages = [{"role": "user", "content": "Hello"}]

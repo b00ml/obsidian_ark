@@ -76,6 +76,8 @@ class FakeModel:
                         model._script_index += 1
                     else:
                         response = {"content": model.content}
+                    if callable(response):
+                        response = response(body)
 
                     if body.get("stream"):
                         self.send_response(200)

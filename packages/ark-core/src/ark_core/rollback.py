@@ -155,8 +155,9 @@ def register(mcp: MCPServer, config: Config) -> None:
             raise ToolError("pass either `commit`, or `from` and `to`")
         with WRITE_LOCK:
             # Block undo if any operation has uncommitted writes
-            if _operations:
-                op_ids = ", ".join(_operations.keys())
+            active = [state.operation_id for state in _operations.values() if state.vault == config.vault.resolve()]
+            if active:
+                op_ids = ", ".join(active)
                 raise ToolError(
                     f"Cannot undo while operations have uncommitted writes: {op_ids}"
                 )

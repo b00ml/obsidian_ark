@@ -10,6 +10,7 @@ from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
 from ark_agent.v1 import create_router
 from ark_core.config import load_config
+from ark_core.server import create_server
 
 SECRET = "sk-test-secret-value-98765"
 
@@ -23,7 +24,7 @@ def make_client(tmp_path: Path, fake_model, budget: str):
     )
     config = load_config(vault / "ark.toml")
     tracker = UsageTracker(vault)
-    manager = SessionManager(config, vault, timeout_minutes=30, usage_tracker=tracker)
+    manager = SessionManager(config, vault, timeout_minutes=30, usage_tracker=tracker, core_server=create_server(config, recover=False))
     app = FastAPI()
     app.include_router(create_router(config, manager, tracker))
     return TestClient(app), vault, tracker
