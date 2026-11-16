@@ -142,7 +142,8 @@ claude --plugin-dir E:\vibe_coding\ark-v2\main
 
 ## 清单
 
-- [ ] P1–P3
-- [ ] 步骤 1–8 已跑，结果已记录
-- [ ] 失败项已逐字记录
+- [x] P1–P3
+- [x] 步骤 1–7 已跑，结果已记录（2026-11-16，见票 14 的 Comments；步骤 2 的只读半段、步骤 5 的按渠道降级没留下可核对痕迹）
+- [ ] 步骤 8（Claude Code 抽查 `review-memory` / `organize`）
+- [x] 失败项已逐字记录（本条无失败项）
 - [ ] 全部通过后，由人决定是否在 `docs/design.md` §12 的 M2a 行补"已验收"
