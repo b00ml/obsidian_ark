@@ -1,14 +1,15 @@
 """Two-layer context: the standing layer `resume` carries, and the on-demand layer `recall`.
 
-The standing layer holds only `confirmed` memory plus the chosen thread checkpoint; `inferred`
-entries reach a host only through `recall`, marked as unconfirmed. Token counts are estimated
-from characters (no tokenizer): a CJK character is 1 token, anything else 4 characters per
-token. The estimate decides truncation only, never billing.
+The standing layer holds only `confirmed` memory plus the chosen thread checkpoint, then the
+enabled plugins' `context.md` files within whatever budget is left; `inferred` entries reach
+a host only through `recall`, marked as unconfirmed. Token counts are estimated from
+characters (no tokenizer): a CJK character is 1 token, anything else 4 characters per token.
+The estimate decides truncation only, never billing.
 """
 
 import math
 import re
-from typing import Any
+from typing import Any, Callable
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -20,6 +21,23 @@ from ark_core.memory import MemoryIndex, _parse
 CJK = re.compile("[　-ヿ㐀-䶿一-鿿가-힯＀-￯]")
 INFERRED_MARK = "[推测，未确认]"
 CANDIDATES = 50  # hits fetched per side before the budget cuts them
+
+
+class ContextSources:
+    """The enabled plugins' context files, provided by the serving host.
+
+    Core never loads plugin code or understands task state: it calls the provider at resume
+    time, reads the named files and budgets them like any standing-layer text.
+    """
+
+    def __init__(self):
+        self._provider: Callable[[], list[tuple[str, str]]] | None = None
+
+    def set(self, provider: Callable[[], list[tuple[str, str]]] | None) -> None:
+        self._provider = provider
+
+    def entries(self) -> list[tuple[str, str]]:
+        return list(self._provider()) if self._provider else []
 
 
 def estimate_tokens(text: str) -> int:
@@ -57,8 +75,10 @@ def _fit(items: list[tuple[str, str]], budget: int) -> tuple[list[str], bool]:
     return kept, False
 
 
-def with_memory(config: Config, resumed: dict[str, Any], budget: int) -> dict[str, Any]:
-    """Add the confirmed memory to a `resume` result, fitted to `budget`: memory is cut first, the checkpoint second."""
+def with_memory(config: Config, resumed: dict[str, Any], budget: int,
+                plugin_entries: list[tuple[str, str]]) -> dict[str, Any]:
+    """Add the confirmed memory to a `resume` result, fitted to `budget`: memory is cut first, the
+    checkpoint second, and enabled plugins' context files get whatever is left, in enable order."""
     if budget < 1:
         raise ToolError(f"budget must be at least 1, got {budget}")
     hits = MemoryIndex(config.vault).search("", "confirmed", None, 10_000)
@@ -77,7 +97,10 @@ def with_memory(config: Config, resumed: dict[str, Any], budget: int) -> dict[st
     if memory_cut:
         cut.append("memory")
     kept = [{**e, "text": t} for e, t in zip(entries, texts)]
-    if thread_cost > budget:
+    thread_cut = thread_cost > budget
+    fitted: list[str] = []
+    shown = 0
+    if thread_cut:
         # The checkpoint side: the thread list (only present without a chosen thread) first, then the state and pending updates in order.
         shown, left = 0, budget
         while shown < len(candidates) and candidate_costs[shown] <= left:
@@ -93,7 +116,27 @@ def with_memory(config: Config, resumed: dict[str, Any], budget: int) -> dict[st
         for p, name, _ in patches:
             pending[p]["state_patch"][name] = next(rest)
         cut.append("thread")
-    return {**resumed, "state": state, "pending": pending, "candidates": candidates, "memory": kept, "truncated": cut}
+    if thread_cut:
+        used = (sum(map(estimate_tokens, texts)) + sum(map(estimate_tokens, fitted))
+                + sum(candidate_costs[:shown]))
+    else:
+        used = (sum(map(estimate_tokens, texts)) + thread_cost)
+    plugins: list[dict[str, str]] = []
+    plugin_cut = False
+    if plugin_entries:
+        contexts = []
+        for name, rel in plugin_entries:
+            try:
+                contexts.append((name, (config.vault / rel).read_text(encoding="utf-8")))
+            except OSError:
+                continue  # vanished between listing and reading
+        plugin_texts, plugin_cut = _fit([(f"[{name}]\n", text) for name, text in contexts],
+                                        max(0, budget - used))
+        plugins = [{"name": name, "text": t} for (name, _), t in zip(contexts, plugin_texts)]
+        if plugin_cut:
+            cut.append("plugins")
+    return {**resumed, "state": state, "pending": pending, "candidates": candidates, "memory": kept,
+            "plugins": plugins, "truncated": cut}
 
 
 def register(mcp: MCPServer, config: Config) -> None:

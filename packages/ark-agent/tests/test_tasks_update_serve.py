@@ -38,7 +38,7 @@ def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_mani
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         child = http.post("/v1/plugins/tasks/tasks", json={"title": "Child", "description": "Child body.\n"}).json()
         grandchild = http.post("/v1/plugins/tasks/tasks", json={"title": "Grandchild"}).json()
-        assert len(commits(server, "plugin:tasks")) == 2
+        assert len(commits(server, "plugin:tasks")) == 3  # startup context snapshot + two creates
 
         saved = patch(http, "parent-one", due_at="2026-11-25T18:00:00+08:00",
                       description="Edited parent body.\n")
@@ -79,7 +79,7 @@ def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_mani
         assert noop.status_code == 400 and "nothing to change" in noop.json()["error"]
 
         snapshots = commits(server, "plugin:tasks")
-        assert len(snapshots) == 7  # two creates + five updates; the no-op left none
+        assert len(snapshots) == 8  # startup context + two creates + five updates; the no-op left none
         chronological = [touched_files(server, sha) for sha, _ in reversed(snapshots[:5])]
         assert chronological == [
             [record["path"]], [child["path"]], [child["path"]], [grandchild["path"]], [grandchild["path"]]]
@@ -121,7 +121,7 @@ def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_mani
         "http_equals_mcp_listing": True,
         "mcp_reschedule": "2026-11-26T09:30:00+05:00",
         "noop_refused": [400, True],
-        "snapshot_count": 7,
+        "snapshot_count": 8,
         "history_source_rows": True,
         "undo_restores_due": True,
         "hand_edit_authoritative": "doing",
@@ -225,6 +225,7 @@ def test_chat_turn_updates_inherit_agent_operation(start_serve, fake_model, save
     ]
     server = start_serve(toml=CORE_TOML.format(api_base=fake_model.api_base) + '\n[plugins]\nenabled = ["tasks"]\n',
                          env=ENV, files={"Ark 工作区/tasks/parent.md": PARENT_TASK})
+    plugin_rows_before = commits(server, "plugin:tasks")  # the startup context snapshot only
     seen = turn(server, "update-chat")
     results = [data for event, data in seen if event == "ark.tool_result"]
     updated = json.loads(results[0]["result"])
@@ -233,7 +234,7 @@ def test_chat_turn_updates_inherit_agent_operation(start_serve, fake_model, save
     agent_rows = commits(server, "ark-agent")
     assert len(agent_rows) == 1
     assert touched_files(server, agent_rows[0][0]) == [updated["path"]]
-    assert commits(server, "plugin:tasks") == []
+    assert commits(server, "plugin:tasks") == plugin_rows_before  # the turn made no plugin snapshot
     note = (server.vault / updated["path"]).read_text(encoding="utf-8")
     assert "2026-12-01T10:00:00+08:00" in note and "status: todo" in note
     assert save_manifest({
@@ -241,7 +242,7 @@ def test_chat_turn_updates_inherit_agent_operation(start_serve, fake_model, save
         "refusal_visible": "status must be todo, doing or done" in results[1]["result"],
         "one_turn_snapshot": len(agent_rows),
         "snapshot_files": touched_files(server, agent_rows[0][0]),
-        "no_plugin_snapshot_in_chat": commits(server, "plugin:tasks") == [],
+        "no_plugin_snapshot_in_chat": commits(server, "plugin:tasks") == plugin_rows_before,
         "file_matches": "2026-12-01T10:00:00+08:00" in note,
     }) == {
         "update_result": {"due_at": "2026-12-01T10:00:00+08:00", "status": "todo"},

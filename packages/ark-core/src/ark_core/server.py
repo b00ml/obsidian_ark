@@ -28,6 +28,7 @@ class ArkServer(MCPServer):
 
     extensions: Extensions
     config: Config
+    context_sources: context.ContextSources
 
     async def list_tools(self):
         return [*await super().list_tools(), *self.extensions.tools()]
@@ -134,6 +135,7 @@ def create_server(config: Config, *, recover: bool = True) -> ArkServer:
     mcp = ArkServer("ark")
     mcp.config = config
     mcp.extensions = Extensions()
+    mcp.context_sources = context.ContextSources()
     vault.register(mcp, config)
     index.register(mcp, config)
     writing.register(mcp, config)
@@ -141,7 +143,7 @@ def create_server(config: Config, *, recover: bool = True) -> ArkServer:
     links.register(mcp, config)
     rollback.register(mcp, config)
     memory.register(mcp, config)
-    threads.register(mcp, config)
+    threads.register(mcp, config, mcp.context_sources)
     context.register(mcp, config)
     return mcp
 
@@ -169,7 +171,7 @@ def serve(config: Config) -> None:
 
         v1_app = FastAPI()
         v1_app.include_router(create_router(config, session_manager, usage_tracker))
-        plugin_host = PluginHost(server, usage_tracker)
+        plugin_host = PluginHost(server, usage_tracker, server.context_sources)
         v1_app.include_router(plugin_host.router())
         app.mount("/", v1_app)  # the router already carries the /v1 prefix
     except ImportError:

@@ -94,7 +94,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
 
         # one plugin snapshot carries exactly the new child notes; nothing else moved
         snapshots = commits(server, "plugin:tasks")
-        assert len(snapshots) == 1
+        assert len(snapshots) == 2  # the startup context snapshot, then the split
         assert touched_files(server, snapshots[0][0]) == sorted(r["path"] for r in split["tasks"])
 
         # the existing task view reads the parent-child relations
@@ -133,8 +133,8 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         "parent_note_untouched": True,
         "existing_child_untouched": True,
         "model_requests": {"non_streaming": 1, "parent_and_requirements_in_prompt": True},
-        "snapshot_count": 1,
-        "snapshot_files_per_snapshot": [2],
+        "snapshot_count": 2,
+        "snapshot_files_per_snapshot": [2, 1],
         "child_files_after_undo": 0,
         "listed_ids_after_undo": ["child-existing", "parent-one"],
     }
@@ -242,7 +242,7 @@ def test_split_without_chat_model_refuses_but_manual_edit_works(start_serve, fak
     assert patched.status_code == 200
     assert patched.json()["status"] == "done"
     manual_snapshots = commits(server, "plugin:tasks")
-    assert len(manual_snapshots) == 1
+    assert len(manual_snapshots) == 2  # the startup context snapshot, then the manual patch
     assert touched_files(server, manual_snapshots[0][0]) == ["Ark 工作区/tasks/parent.md"]
 
     assert save_manifest({
@@ -254,7 +254,7 @@ def test_split_without_chat_model_refuses_but_manual_edit_works(start_serve, fak
     }) == {
         "split_error_mentions_chat_model": True,
         "model_requests": 0,
-        "manual_edit": {"status": "done", "snapshots": 1,
+        "manual_edit": {"status": "done", "snapshots": 2,
                         "snapshot_files": ["Ark 工作区/tasks/parent.md"]},
     }
 
@@ -307,6 +307,7 @@ def test_agent_turn_split_joins_one_ark_agent_snapshot(start_serve, fake_model, 
         env=ENV,
         files={"Ark 工作区/tasks/parent.md": PARENT_TASK},
     )
+    plugin_rows_before = commits(server, "plugin:tasks")  # the startup context snapshot only
     seen = turn(server, "split-chat")
     results = [d for e, d in seen if e == "ark.tool_result"]
     split = json.loads(results[0]["result"])
@@ -321,7 +322,7 @@ def test_agent_turn_split_joins_one_ark_agent_snapshot(start_serve, fake_model, 
     # one ark-agent snapshot carries the child notes; the plugin never commits its own
     agent_rows = commits(server, "ark-agent")
     assert len(agent_rows) == 1 and touched_files(server, agent_rows[0][0]) == paths
-    assert commits(server, "plugin:tasks") == []
+    assert commits(server, "plugin:tasks") == plugin_rows_before  # the turn made no plugin snapshot
     # the turn's three model calls: 10 (agent step) + 200 (plugin) + 25 (agent step)
     assert daily_tokens(server) == 235
 
@@ -338,7 +339,7 @@ def test_agent_turn_split_joins_one_ark_agent_snapshot(start_serve, fake_model, 
         "child_parents": [t["parent"] for t in split["tasks"]],
         "agent_snapshot_count": len(agent_rows),
         "agent_snapshot_files": len(touched_files(server, agent_rows[0][0])),
-        "plugin_snapshots_in_chat": len(commits(server, "plugin:tasks")),
+        "plugin_snapshots_in_chat": commits(server, "plugin:tasks") == plugin_rows_before,
         "daily_tokens": daily_tokens(server),
         "child_files_after_undo": len([p for p in paths if (server.vault / p).exists()]),
     }) == {
@@ -347,7 +348,7 @@ def test_agent_turn_split_joins_one_ark_agent_snapshot(start_serve, fake_model, 
         "child_parents": ["parent-one", "parent-one"],
         "agent_snapshot_count": 1,
         "agent_snapshot_files": 2,
-        "plugin_snapshots_in_chat": 0,
+        "plugin_snapshots_in_chat": True,
         "daily_tokens": 235,
         "child_files_after_undo": 0,
     }
@@ -370,8 +371,8 @@ def test_split_twice_creates_new_operation_keeps_existing_children(start_serve, 
 
     # two explicit requests are two operations: two snapshots, no semantic dedup
     snapshots = commits(server, "plugin:tasks")
-    assert len(snapshots) == 2
-    assert [len(touched_files(server, sha)) for sha, _ in snapshots] == [2, 2]
+    assert len(snapshots) == 3  # the startup context snapshot, then the two splits
+    assert [len(touched_files(server, sha)) for sha, _ in snapshots] == [2, 2, 1]
 
     # the first split's children and the parent are exactly as the first request left them
     for task_id in ids_first:
@@ -390,8 +391,8 @@ def test_split_twice_creates_new_operation_keeps_existing_children(start_serve, 
     }) == {
         "both_requests_ok": True,
         "disjoint_ids": True,
-        "snapshot_count": 2,
-        "files_per_snapshot": [2, 2],
+        "snapshot_count": 3,
+        "files_per_snapshot": [2, 2, 1],
         "daily_tokens": 200,
         "parent_note_untouched": True,
     }
