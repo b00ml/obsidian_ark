@@ -3,7 +3,15 @@ repos:
     hooks:
       - id: ruff
         name: ruff
-        entry: python -m uv run --group dev ruff check packages
+        entry: python -m uv run --group dev ruff check packages evals
         language: system
         pass_filenames: false
         types: [python]
+      # The eval gate needs a real model; without one it prints SKIP and passes, so this never
+      # blocks a push from a machine without a key. Run it by hand with --strict to be sure.
+      - id: eval-gate
+        name: eval gate (promoted cases)
+        entry: python evals/gate.py --only loop
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

@@ -1,0 +1,2 @@
+# Git hooks are shell scripts: a CRLF shebang line breaks them on POSIX shells.
+scripts/hooks/* text eol=lf

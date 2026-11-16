@@ -193,7 +193,7 @@ FAIL 方舟计划的负责人是谁-4a708c
 | 观测 | 每轮一条完整轨迹，含环境结果（commit/files），可人工回放，可被脚本解析 | L2（结构化埋点可自动提取）→ 接近 L3 |
 | 评测集 | 端到端种子用例（6 个手写 skill case + 可升格的真实轨迹），但没有分层黄金集／错题集版本化 | L1 |
 | 评测标准 | 结果层二元 rubric + 过程层 `called`/`no_write`；人工一致率未统计 | L1→L2 |
-| 回测门禁 | 手动 `pytest packages` + `evals/run.py` + `loop.py run`，未进 CI | L1 |
+| 回测门禁 | `evals/gate.py` 一条命令跑两套用例；pre-push 钩子 + CI `evals` job 都已接上，但 CI 需要配密钥，没配时是「跳过 + 告警」而不是失败 | L2（缺无密钥环境下的确定性回归） |
 | 在线评测 | 无 | L0 |
 | 在线监控 | 只有 usage 聚合和 serve access log | L0→L1 |
 | Case 挖掘 | 靠人用 `promote`；没有自动挖掘／分类入池 | L1 |
@@ -201,7 +201,63 @@ FAIL 方舟计划的负责人是谁-4a708c
 
 结论：观测层已经是 L2+，评测与门禁还在 L1。下一步的性价比排序是「进 CI 的回测门禁」>「黄金集/错题集分层」>「在线失败自动入池」。
 
-## 六、已知边界
+## 六、门禁：什么改动可以出门
+
+`evals/gate.py` 是唯一入口，跑两套用例、给一个退出码：
+
+```bash
+python evals/gate.py                  # 手写用例 + 升格用例
+python evals/gate.py --only loop      # 只跑升格用例（pre-push 用这个）
+python evals/gate.py --only handwritten
+python evals/gate.py --filter 方舟
+python evals/gate.py --strict --json gate-report.json
+```
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 全部通过，或者没有模型配置而跳过 |
+| 1 | 有用例失败（会打印 `- rubric 明细` 和 `~ 归因`） |
+| 2 | 门禁本身没跑起来：`--strict` 下缺模型配置、套件名写错、`--filter` 没匹配到任何用例 |
+
+模型配置从环境变量读，也可以用仓库根目录的 `.env.eval`（已被 `.gitignore` 的 `.env.*` 覆盖，不会提交）：
+
+```
+ARK_CHAT_MODEL=openai/deepseek-flash
+ARK_CHAT_API_BASE=https://api.deepseek.com
+OPENAI_API_KEY=…
+```
+
+**为什么默认「缺 key 就跳过」**：没有 key 的机器（新克隆、fork、别人的电脑）不应该因为跑不了模型就被判失败。代价是「green 但什么也没证明」，所以：
+
+- CI 里跑完会检查 `gate-report.json` 的 `"skipped": true`，命中就发 `::warning::`，让这种 green 在 PR 里看得见；
+- 想在本地确认门禁真的跑过，用 `--strict`（缺配置直接 2）。
+
+### pre-push
+
+钩子源文件在 `scripts/hooks/pre-push`（`.git/hooks` 不进版本库），每个克隆装一次：
+
+```bash
+python scripts/install-git-hooks.py
+```
+
+装好后每次 `git push` 会跑 `python evals/gate.py --only loop`。跳过的方式：`ARK_SKIP_EVALS=1`，或 `git push --no-verify`（一次性）。
+
+用 `pre-commit` 的话，`.pre-commit-config.yaml` 里也有一条 `eval-gate`（`stages: [pre-push]`），`pre-commit install --hook-type pre-push` 即可，效果一样。
+
+### CI
+
+`.github/workflows/test.yml` 的 `evals` job 跑 `python evals/gate.py --json gate-report.json`，把报告作为 artifact 上传。仓库里配好 `OPENAI_API_KEY`（以及可选的 `ARK_CHAT_MODEL`、`ARK_CHAT_API_BASE` 等 variables）之后它就是真的门禁；没配的时候 job 仍然绿，但会带一条 warning。
+
+### 分层建议
+
+| 时机 | 跑什么 | 耗时 |
+|---|---|---|
+| 改完一处 | `ruff check packages evals` + 相关测试文件 | 秒级 |
+| 提交前 | 同上；如有真实 vault，`ark trace show <turn_id>` 看一眼这轮做了什么 | 秒级 |
+| push 前 | `python evals/gate.py --only loop` | 每个用例 10–40 秒 |
+| 合并前 / CI | `python evals/gate.py`（两套）+ `pytest packages` | 全量用例约 5–10 分钟，pytest 约半小时 |
+
+## 七、已知边界
 
 - `promote` 生成的 rubric 只覆盖「有没有按流程做」，不覆盖「答得对不对」。答对与否要人补一条 `file_contains` 或人工评。
 - `fixture` 只复制轨迹里被引用到的文件（参数里出现 `path`/`file`/`source`/`target`/`from`/`to`/`paths` 的），单文件上限 200 KB；整库快照没有做。

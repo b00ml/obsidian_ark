@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shutil
 import sys
@@ -228,6 +227,13 @@ def run_case(case: dict) -> dict:
         shutil.rmtree(vault, ignore_errors=True)
 
 
+def run_and_record(case: dict) -> dict:
+    """Run one case and leave a record under .scratch/eval-runs for later comparison."""
+    record = run_case(case)
+    _write_run_record(record)
+    return record
+
+
 def _write_run_record(record: dict) -> Path:
     RUNS.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -278,10 +284,10 @@ def main(argv: list[str] | None = None) -> int:
     failed = 0
     for name in names:
         try:
-            record = run_case(cases[name])
+            record = run_and_record(cases[name])
         except Exception as exc:  # a crashed case is a failed case
             record = {"case": name, "passed": False, "results": [], "errors": [repr(exc)], "attribution": []}
-        _write_run_record(record)
+            _write_run_record(record)
         print(f"{'PASS' if record['passed'] else 'FAIL'} {name}")
         for item in record["results"]:
             if not item["ok"]:

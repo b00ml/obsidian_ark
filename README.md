@@ -196,3 +196,13 @@ python evals/score.py \
 
 脚本自身的逻辑测试在 `packages/ark-core/tests/test_eval_score.py`，只用合成数据。
 
+### 回归门禁：trace 与 case 双闭环
+
+上面的 `score.py` 是**测量**（分数再低也返回 0）。另有一套**门禁**，守的是"改动有没有把原来能用的弄坏"：
+
+- 每轮真实对话可以留一条完整轨迹（`ark.toml` 里 `[core] trace = "summary"` 或 `"full"`），用 `python -m ark_core trace list` / `show <turn_id>` 回放：每次模型调用的正文、推理、用量、耗时，每次工具调用的参数与返回正文，以及这轮最终落到 git 的结果。
+- 一条出过问题的轨迹可以升格成回归用例（`python evals/loop.py promote <turn_id>`），用例带二元 rubric，跑在一次性知识库上。
+- 一条命令跑全部门禁：`python evals/gate.py`（退出码 0 通过/跳过、1 失败、2 没跑起来）。`git push` 前由钩子跑升格用例，装一次即可：`python scripts/install-git-hooks.py`。
+
+改造一个 Skill 之前先看轨迹，改完跑门禁——设计、命令和边界见 `docs/eval-loops.md`。
+

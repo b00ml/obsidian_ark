@@ -1,0 +1,34 @@
+#!/bin/sh
+# Ark eval gate: run the promoted regression cases before anything leaves this machine.
+#
+# Installed by `python scripts/install-git-hooks.py`, which copies this file to
+# .git/hooks/pre-push. Skip once with ARK_SKIP_EVALS=1 or `git push --no-verify`.
+#
+# Without model config the gate prints SKIP and exits 0, so a machine that has no key can still
+# push; CI runs the same script with --strict so a missing secret fails loudly there instead.
+
+repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$repo" || exit 0
+
+if [ "$ARK_SKIP_EVALS" = "1" ]; then
+  echo "pre-push: eval gate skipped (ARK_SKIP_EVALS=1)"
+  exit 0
+fi
+
+if [ -x ".venv/Scripts/python.exe" ]; then
+  py=".venv/Scripts/python.exe"
+elif [ -x ".venv/bin/python" ]; then
+  py=".venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  py="python3"
+else
+  py="python"
+fi
+
+echo "pre-push: eval gate (promoted cases)"
+if ! "$py" evals/gate.py --only loop; then
+  echo ""
+  echo "pre-push: eval gate failed. Fix the case, or push with --no-verify to skip it once."
+  exit 1
+fi
+exit 0

@@ -54,17 +54,25 @@ ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-te
 
 ## Skill 行为评测（evals）
 
-`evals/` 在仓库根目录，不属于 pytest 收集范围，也不进 CI。`evals/run.py` 为每个用例建一个小 vault，起真实的 `ark serve`，用真实模型多轮对话，然后断言 SSE 工具调用、vault 文件、git 历史、记忆条目、`feedback.jsonl` 和用量文件，不断言回答措辞。
+`evals/` 在仓库根目录，不属于 pytest 收集范围（全量 pytest 不含它），用 `evals/gate.py` 单独跑。两套用例：
+
+- `evals/run.py`：为每个用例建一个小 vault，起真实的 `ark serve`，用真实模型多轮对话，然后断言 SSE 工具调用、vault 文件、git 历史、记忆条目、`feedback.jsonl` 和用量文件，不断言回答措辞。用例：`ask`（引用来源、不写入）、`ark-protocol`（用户明确表态后才确认，摘录是用户原话）、`summarize`（总结段只加一次，再跑是替换）、`organize`（加链接、不擅自移动、内容保留）、`review-memory`（按用户反馈确认或删除，并记入 `feedback.jsonl`）、`extraction`（真实模型抽取：推断记忆带来源，用量被记录）。
+- `evals/loop.py`：把一条真实运行（`.ark/traces/<turn_id>.json`）升格成 `evals/cases/<id>.json`，再用二元 rubric 回归。设计、rubric 字段和归因表见 `docs/eval-loops.md`。`evals/cases/` 为空时门禁自动跳过。
 
 ```bash
-python evals/run.py --list
-python evals/run.py            # 全部用例
-python evals/run.py ask summarize
+python evals/gate.py                     # 门禁：两套用例，一个退出码（0 通过/跳过，1 失败，2 没跑起来）
+python evals/gate.py --only loop         # 只跑升格用例（pre-push 钩子跑的就是这条）
+python evals/gate.py --strict            # 缺模型配置算失败，CI 用这个语义
+python evals/run.py --list               # 手写用例清单
+python evals/loop.py list                # 升格用例清单
+python evals/loop.py promote <turn_id> --vault <vault>   # 轨迹 → 用例
 ```
 
-用例：`ask`（引用来源、不写入）、`ark-protocol`（用户明确表态后才确认，摘录是用户原话）、`summarize`（总结段只加一次，再跑是替换）、`organize`（加链接、不擅自移动、内容保留）、`review-memory`（按用户反馈确认或删除，并记入 `feedback.jsonl`）、`extraction`（真实模型抽取：推断记忆带来源，用量被记录）。
+需要的环境变量：`ARK_CHAT_MODEL`、对应服务商的 key，可选 `ARK_EXTRACT_MODEL`、`ARK_CHAT_API_BASE`、`ARK_EXTRACT_API_BASE`。也可以写在仓库根的 `.env.eval`（被 `.gitignore` 覆盖，不提交）。缺少模型或 key 时门禁打印 `SKIP` 并以 0 退出，所以没有 key 的环境里跑它安全；CI 会检查报告里的 `"skipped": true` 并发一条 warning，避免「绿但没证明任何事」。带真实 key 的运行结果记入 ticket 14 的验收。
 
-需要的环境变量：`ARK_CHAT_MODEL`、对应服务商的 key，可选 `ARK_EXTRACT_MODEL`、`ARK_CHAT_API_BASE`、`ARK_EXTRACT_API_BASE`。缺少模型或 key 时全部用例跳过并以 0 退出，所以没有 key 的环境里跑它也安全。带真实 key 的运行结果记入 ticket 14 的验收。
+`git push` 前的门禁由钩子跑：`python scripts/install-git-hooks.py` 装一次（`.git/hooks` 不进版本库），之后每次 push 自动跑 `gate.py --only loop`；`ARK_SKIP_EVALS=1` 或 `git push --no-verify` 可跳过。用 pre-commit 的话，`.pre-commit-config.yaml` 里的 `eval-gate`（`stages: [pre-push]`）等价。CI 的 `evals` job 见 `.github/workflows/test.yml`。
+
+观测一侧：vault 的 `ark.toml` 里 `[core] trace = "summary" | "full"` 会为每轮写一条完整轨迹，用 `python -m ark_core trace list` / `show <turn_id>` 回放（`docs/eval-loops.md`）。
 
 ## 在 Windows 上被跳过的测试
 

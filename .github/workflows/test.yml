@@ -28,7 +28,40 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-      - run: uv run --frozen --group dev ruff check packages
+      - run: uv run --frozen --group dev ruff check packages evals
+
+  evals:
+    # The eval gate drives a real model through evals/run.py and the promoted cases, so it needs a
+    # key. Without the secret it prints SKIP and exits 0 - the warning step below makes sure a green
+    # build that proved nothing is visible rather than silent. Set the repository secret
+    # OPENAI_API_KEY (and optionally the ARK_* variables) to turn this into a real gate.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: eval gate
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ARK_CHAT_MODEL: ${{ vars.ARK_CHAT_MODEL }}
+          ARK_CHAT_API_BASE: ${{ vars.ARK_CHAT_API_BASE }}
+          ARK_EXTRACT_MODEL: ${{ vars.ARK_EXTRACT_MODEL }}
+          ARK_EXTRACT_API_BASE: ${{ vars.ARK_EXTRACT_API_BASE }}
+        run: uv run --frozen --all-packages python evals/gate.py --json gate-report.json
+      - name: warn when the gate skipped
+        if: always()
+        run: |
+          if [ -f gate-report.json ] && grep -q '"skipped": true' gate-report.json; then
+            echo "::warning title=eval gate skipped::no model key in this environment; the evals did not run"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-report
+          path: gate-report.json
+          if-no-files-found: ignore
 
   obsidian:
     runs-on: ubuntu-latest

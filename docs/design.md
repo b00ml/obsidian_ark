@@ -81,7 +81,7 @@ main/                未来公开仓库的根目录
     collect/         采集（M3）
   skills/            SKILL.md，所有宿主共用
   examples/          各宿主的连接示例（astrbot/、codex/、dsh/）
-  evals/             golden 题集 + 打分脚本
+  evals/             手写用例（run.py）+ 轨迹升格的回归用例（cases/、loop.py）+ 门禁（gate.py）
   docs/
   AGENTS.md
 ```
@@ -601,6 +601,15 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 | Ark 自有运行配置文件数量 | 3（`ark.toml` + `mcp.json` + `.env`）；外部宿主的连接配置另行提供 |
 | 同一份 `skills/` 和 ark-core 在 Claude Code、dsh 里能用 | 两个宿主都跑通 M0 验收（Codex 已跳过） |
 
+### 观测与评测闭环
+
+验收靠人做，但「改动有没有把原来能用的弄坏」必须机器守。设计上是两个相接的闭环，细节和命令见 `docs/eval-loops.md`。
+
+- **trace loop（观测）**：`[core] trace = off | summary | full`（默认 `summary`）。每轮对话写一条 `.ark/traces/<日期>/<turn_id>.json`：请求上下文、每次模型调用的正文/推理/用量/耗时、每次工具调用的参数与返回正文、确认决定、这轮最终落到 git 的结果。`ark trace list` / `show <turn_id>` 把它渲染成时间线。`summary` 截断到 400 字，`full` 保留到 20000 字——`full` 会把笔记正文落盘，`.ark/` 不进 git，含敏感内容的 vault 用 `summary`。
+- **case loop（评测）**：一条真实轨迹可以 `evals/loop.py promote` 成 `evals/cases/<id>.json`，字段是 `turns` + `fixture` + `expected_behavior`（给人看）+ `rubric`（给机器判）。rubric 是二元检查：`no_error`、`called`、`not_called`、`no_write`、`file_exists`、`file_contains`、`commit_touches`；失败按归因表映射到规划与路由、工具执行、指令遵循、风险层。
+- **门禁**：统一入口是 `evals/gate.py`，跑手写用例 + 升格用例，退出码 0/1/2。pre-push 钩子（`scripts/hooks/pre-push`）跑升格用例，CI 的 `evals` job 跑全套。缺模型配置时默认跳过并在报告里标 `skipped`（CI 发 warning），`--strict` 下算失败。
+- **不做**：不自动判定「答得好不好」。一条轨迹要不要变成标准由人决定，机器只守已经人定的那几条 rubric；`expected_behavior` 只描述过程，不替代人评。
+
 ## 13. 不做清单
 
 每条都写了什么情况下重新考虑。没有这个条件，就不做。
@@ -711,6 +720,15 @@ Q1–Q24 逐项确认后，用户于 2026-10-31 回复“整体确认”，本�
 - **插件安装**：放进 `plugins/` 或 `~/.ark/plugins/`，Ark 启动时发现并列出，首版由用户在 `ark.toml` 手动启用；在线安装、热加载、更新推送不做。见 §10.3、§13。
 - **M2 拆成 M2a、M2b**：先 agent 和基础面板，再调度器、插件 API 和任务管理。见 §12。
 - **具体插件另行设计**：任务管理、产出工坊、采集的数据格式（如是否兼容 Obsidian Tasks 语法）和外部依赖（如公众号要 RSSHub 一类服务）各自单独设计和验收，本文只定插件约定。
+
+### v0.8 修订（2026-11-16）：观测（trace）与评测（case）双闭环
+
+M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次边界的审计（谁调了什么工具、成功与否、整轮 token），**没有内容**——没有用户原话、没有工具返回的正文、没有按轮次的用量。于是「模型为什么答错」无法回答，也没有任何机制把一次失败钉成回归用例。按 `docs/eval-loops.md` 落地两条相接的闭环（设计见 §12 观测与评测闭环）：
+
+- **trace loop**：新增 `ark-agent` 的 `TraceRecorder` 与 `[core] trace`（`off|summary|full`，默认 `summary`），每轮一条 `.ark/traces/<日期>/<turn_id>.json`；`ark-core` 加 `trace_view` 和 `ark trace list|show|prune` 用于回放。不改变任何工具语义，写盘失败只吞异常，不影响对话。
+- **case loop**：`ark-core` 的 `case_grade` 定义二元 rubric 检查与归因表；`evals/loop.py` 把一条轨迹 `promote` 成 `evals/cases/<id>.json` 并可回归；`evals/gate.py` 是统一门禁入口（0/1/2），接上 pre-push 钩子（`scripts/hooks/pre-push` + `scripts/install-git-hooks.py`）和 CI 的 `evals` job。
+- **跳过而不是假装通过**：缺模型配置时门禁默认 `SKIP` 并退出 0，报告标 `skipped`，CI 据此发 `::warning::`；`--strict` 才把缺配置算失败。理由是没有 key 的机器不该被判失败，但「绿而没证明任何事」必须可见。
+- **边界**：`full` 会把笔记正文写进 `.ark/traces/`（不进 git，但是明文）；`promote` 只生成过程性 rubric，「答得对不对」仍需人补一条；`ark-core` 内部（索引、检索打分、抽取）仍无日志。
 
 ### 仍待定，等数据再定
 
