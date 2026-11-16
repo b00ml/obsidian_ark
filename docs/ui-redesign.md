@@ -1,0 +1,487 @@
+# Ark 面板 UI/UX 改版与会话管理设计
+
+状态：设计稿，待评审（2026-11-16）
+范围：`packages/ark-obsidian` 的界面，加上为界面服务的最小后端改动（SSE 字段、会话存储与 API）
+不范围：M2b（记忆抽取/线程自动化）不做；`ark-bili`、`ark-article` 不动
+
+配套原型：`.scratch/ui-proto/index.html`（自包含静态页，可点，深/浅两套）
+
+---
+
+## 0. 一句话
+
+把面板从「一个聊天窗口」改成「编辑器旁边的一页工作记录」：**少一点 chrome，把过程折起来，状态说人话，对话能续上**。
+
+---
+
+## 1. 现状与问题
+
+### 1.1 面板结构（现状）
+
+| 位置 | 现状 |
+|---|---|
+| `mainView.ts` | `TabId = 'chat' \| 'history' \| 'memory' \| 'settings'`；`render()` 清空 `containerEl.children[1]`，画导航 + 当前页 |
+| `mainView.ts` 导航 | 四个 `ark-nav-btn`，文字带 emoji（💬 对话 / 🕒 历史 / 🧠 记忆 / ⚙️ 设置） |
+| `chatView.ts` 工具栏 | 六个平级文字按钮：总结这篇笔记 / 整理这篇笔记 / 询问这篇笔记 / 停止 / 撤销本轮 / 新对话 |
+| `chatPanel.ts` | 每条工具调用一张 `ark-tool` 卡片，逐张铺在消息流里 |
+| `chatView.ts` 确认 | `ark-pending-action-args` 直接 `setText(action.arguments)`，即原始 JSON |
+| `chatView.ts` 错误 | `ark-error-code` + `ark-error-message` 两行 |
+| `historyView.ts` | 行文本 `${date}  [${source}]  ${summary}`，diff 是未着色的 `<pre>` |
+| `memoryView.ts` | 按 kind 画 `h4` 分组，每张卡三个常亮按钮 |
+| 会话 | `chatView.ts:45` `private sessionId: string \| null = null`，只活在内存里；切页/重载即丢 |
+
+### 1.2 五个真实问题
+
+1. **chrome 压过内容**。工具栏 6 个按钮 + 4 个 emoji tab，在 760px 宽的面板里，首屏有 40px 给按钮、43px 给 tab、46px 给「针对当前笔记」的动作，真正的内容只剩一半。且「停止」「撤销本轮」大部分时间是死按钮却常驻。
+2. **过程盖过结果**。一次回复里 5 次工具调用 = 5 张卡片，答案被推到屏幕外。用户要看的是「它做了什么、改了什么」，而不是 5 个 JSON。
+3. **状态不说人话**。确认卡片贴 `mcp__demo__append_record({"text":"验收测试通过"})`；用户不知道点了会写哪个文件。错误只给 `code` 和 `message`，不告诉人下一步做什么。
+4. **没有历史形态**。历史页把来源塞进方括号、diff 不上色；记忆页用 `h4` 把列表切碎。两个页都在「把结构化数据当纯文本渲染」。
+5. **对话是易失的**。`sessionId` 只在内存，`SessionManager` 的会话 30 分钟空闲就 `checkpoint()` 后丢弃（`packages/ark-agent/src/ark_agent/sessions.py:77-88`），重开 Obsidian 就从零开始。**用户明确要求「新建会话 / 使用之前的会话」，这是本次唯一新增的能力，其余都是改渲染。**
+
+---
+
+## 2. 设计原则
+
+1. **内容优先**：任何常驻元素都要为内容让位。能收进「按需出现」的，就不常驻（上下文动作条、会话抽屉、hover 操作）。
+2. **过程可折叠，结果不可折叠**：模型的答案永远完整显示；工具轨迹默认折成一行，展开才看细节。
+3. **状态给出口**：每一个失败状态都要回答「发生了什么」+「点哪里能修」，不只是贴一个 code。
+
+---
+
+## 3. 信息架构
+
+### 3.1 面板骨架
+
+```
+┌ 标题栏  Ark ●已连接 ─────────────── ＋ ⋯ ┐
+├ 导航    对话 · 历史 · 记忆 · 设置 ────────┤
+├ 上下文条（仅对话页，且仅在打开笔记时）      │
+│                                         │
+│ 内容区（唯一滚动容器）                    │
+│                                         │
+├ 输入区（仅对话页，钉底）                   │
+└─────────────────────────────────────────┘
+```
+
+- **标题栏**（新增）：产品名 + 连接状态点 + 「新对话」+ 溢出菜单（撤销本轮、会话列表、设置）。
+- **导航**：四页不变，emoji 换成 16px 线性图标，选中态用 2px 底部强调条。记忆页未确认条数挂 badge。
+- **上下文条**（新增，取代三个「…这篇笔记」按钮）：`针对 笔记/三体.md` + 总结 / 整理 / 询问 三个 chip；没有活动笔记时整条不渲染。
+- **内容区**：每页自己管滚动；对话页只有消息区滚，输入区固定。
+- **输入区**：`textarea` + 发送键（流式中变停止）+ 一行小字提示。
+
+### 3.2 各页元素
+
+| 页 | 元素（自上而下） |
+|---|---|
+| 对话 | 上下文条 → 消息流（用户气泡 / 助手正文 + 轨迹）→ 确认卡片 → 错误条 → 状态预览（仅原型）→ 输入区 |
+| 历史 | 过滤行（来源分段控件 + 路径输入 + 撤销已选）→ 时间线（徽章 + 摘要 + diff）→ 空状态 |
+| 记忆 | 过滤行（状态分段控件 + 搜索 + 降级全部）→ 卡片列表（状态色条 + 引用 + hover 操作）→ 空状态 |
+| 设置 | 服务器卡（状态 + 地址 + pid + 重启/停止）→ 模型卡 → 预算卡 |
+| 会话（抽屉） | 搜索 → 列表（标题 / 时间 / 轮次 / token）→ 新建对话；每项 hover 出现重命名、删除 |
+
+---
+
+## 4. 视觉系统
+
+### 4.1 颜色
+
+全部走 Obsidian 的 CSS 变量，暗/亮只换 token，不改结构。落地时可直接抄原型里的 `[data-theme]` 两段。
+
+| token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--ark-bg` | `#1e1e1e` | `#ffffff` | 面板底 |
+| `--ark-bg-secondary` | `#232323` | `#f7f7f7` | 卡片、代码、输入框底 |
+| `--ark-bg-elevated` | `#2a2a2a` | `#ffffff` | 悬浮按钮 |
+| `--ark-border` | `#3a3a3a` | `#e2e2e2` | 主边框 |
+| `--ark-border-soft` | `#303030` | `#ededed` | 分隔线 |
+| `--ark-text` | `#dadada` | `#222222` | 正文 |
+| `--ark-text-muted` | `#a3a3a3` | `#666666` | 次要 |
+| `--ark-text-faint` | `#6f6f6f` | `#9a9a9a` | 时间、提示 |
+| `--ark-accent` | `#8b7cf6` | `#6c5ce7` | 主色（跟随 Obsidian 紫） |
+| `--ok` / `--warn` / `--danger` | `#3fb27f` / `#d9a441` / `#e5534b` | 同 | 状态 |
+
+语义规则：**颜色只表示状态，不表示装饰**。绿=已确认/成功，黄=待确认/推断，红=错误/危险操作，紫=可交互的 Ark 动作。来源徽章用三种低饱和色区分宿主，但不用来区分重要程度。
+
+### 4.2 字号与行高
+
+| 角色 | 字号 | 行高 | 字重 |
+|---|---|---|---|
+| 面板标题 | 14px | 1.4 | 650 |
+| 导航 | 12.5px | 1 | 500 |
+| 正文（消息、卡片正文） | 14px | 1.65 | 400 |
+| 次要文字（meta、提示） | 11.5–12px | 1.5 | 400 |
+| 微标签（徽章、pill） | 10.5px | 1.6 | 600，mono |
+| 代码 | 11.5–12px | 1.55 | mono |
+
+**取消 10.5px 全大写 letter-spacing 的 role 标签**（`.ark-message-role`）。中文界面里全大写英文标签既不本地化也不易读；用气泡形状和缩进区分角色即可，需要时 hover 出时间。
+
+### 4.3 间距与圆角
+
+- 间距阶梯：4 / 6 / 8 / 10 / 12 / 14 / 18 / 20。
+- 圆角：`--r-s: 6px`（按钮、输入框、代码块）、`--r-m: 10px`（卡片、轨迹、确认卡）、`--r-l: 14px`（面板）、气泡 14px/4px（贴角）。
+- 面板内边距：导航 6/8，内容 14，消息区 20/18，输入区 10/14。
+
+### 4.4 图标
+
+- 统一 16px 视框、`stroke-width: 1.8`、`fill: none`、`currentColor`，内联 SVG（不引第三方图标库，Obsidian 插件不应带图标字体）。
+- 需要：对话、历史、记忆、设置、文件、加号、更多、发送、方块（停止）、警告、勾、叉、加载。
+
+### 4.5 动效
+
+- 只有**新出现**的消息淡入 250ms（`ark-message-fade-in`，`translateY(6px)` + opacity），已有内容不动。
+- 展开/收起用 150ms 的 height 变化或直接切换（不做复杂动画）。
+- `@media (prefers-reduced-motion: reduce)` 下全部取消。
+- 流式输出**不做**打字机光标闪烁（会让整块内容每帧重绘）。
+
+### 4.6 键盘与焦点
+
+| 键 | 行为 |
+|---|---|
+| `Enter` | 发送（输入框内） |
+| `Shift+Enter` | 换行 |
+| `Esc` | 关闭抽屉 / 取消确认 |
+| `Tab` | 焦点顺序：导航 → 内容 → 输入区；抽屉打开时焦点锁在抽屉内 |
+| `Ctrl/Cmd+Enter` | 在确认卡片上等于「批准」 |
+
+所有可点元素必须是 `button` 或带 `role`+`tabindex` 的元素，焦点环用 `box-shadow: 0 0 0 2px var(--accent-soft)`。
+
+---
+
+## 5. 组件规格
+
+### 5.1 标题栏 + 连接状态
+
+- 结构：`[logo] Ark` `[●] 已连接` `flex:1` `[＋]` `[⋯]`。
+- 状态三态：`已连接`（绿）/ `重连中`（黄，正在重试）/ `未连接`（灰，没有 `ark serve`）。hover 显示 `url · vault 名`。
+- 探测：`GET /v1/models` 带 token，成功=已连接，401=`token 被拒绝`，网络错误=未连接。进入面板时探一次，之后每 30s 一次；失败时**不阻塞**聊天，只换灯。
+- 「＋」= 新对话；「⋯」菜单：撤销本轮、会话列表、设置。
+
+### 5.2 导航
+
+- `button.nav-btn`，`aria-selected` 表示当前页；内容 = 图标 + 文字（+ badge）。
+- 选中：文字色升到 `--ark-text`，底部 2px `--ark-accent`（`::after`，左右各 11px）。
+- 未选中 hover：`--ark-hover` 背景。
+- badge：记忆页未确认条数；为 0 时不渲染。
+
+### 5.3 会话抽屉
+
+- 右侧滑出 320px，或（窄面板下）整页替换内容区。默认形态取抽屉，避免多一次导航。
+- 列表项：标题（1 行截断）、`更新于 …`、`N 轮 · 12.3k tok`；当前会话左侧 2px 强调条。
+- hover 显示：重命名（铅笔）、删除（垃圾桶，`--danger`，二次确认）。
+- 底部固定「新建对话」。
+- 空态：「还没有会话。发第一条消息就会自动建一个。」
+
+### 5.4 消息
+
+| 角色 | 形态 | 说明 |
+|---|---|---|
+| 用户 | 右侧浅色气泡，`max-width: 74%`，圆角 14/14/4/14 | 保留气泡，因为用户消息短、需要和正文区分 |
+| 助手 | 全宽，左侧 2px 竖线 + `padding-left: 14px`，**无底色** | 长回复不该被塞进 72% 宽的气泡；去掉底色后中文长段的行宽接近正文阅读宽度 |
+| 轨迹 | 助手气泡之前（顶部） | 见 5.5 |
+| meta | hover 才出现：时间、快照 id、复制 | 常驻信息只保留「已写入 1 个快照」这类结论性信息 |
+
+助手正文里的 Markdown 由 `MarkdownRenderer.render` 渲染（现状已如此，`chatView.renderMarkdown`），笔记链接沿用 `linkifyNotePaths` 的文本节点替换；气泡/正文容器换结构不影响这两步。
+
+### 5.5 运行轨迹（核心改动）
+
+把「每次工具调用一张卡片」改成「一轮回复一个轨迹块」：
+
+```
+▸ 运行轨迹   4 步 · 5 次工具 · 5.2s · 23.3k/426 tok
+```
+
+展开后是时间线（左侧 1px 竖线 + 圆点）：
+
+```
+● 加载技能  organize                              12ms
+● 读取  笔记/三体.md                              8ms
+│ # 三体 / 刘慈欣的长篇科幻…（前 2 行，可展开全文）
+● 检索  "三体"                                    31ms
+│ 3 条：笔记/方舟计划.md:4 …
+● 写入标签  set_props                             14ms
+```
+
+规则：
+
+- 一行汇总的三个数字都有信息量：**步数**（模型调用轮次）、**工具次数**、**耗时**；token 可选（默认显示，因它直接对应预算）。
+- 工具名显示**人话**（`search`→检索、`read`→读取、`patch`→补双链…），原始名放 `title`。
+- 结果默认 2 行（`max-height: 3.4em`），点一下展开；超过 400 字在展开态也截断并显示「…共 N 字」。
+- 失败步骤圆点变红、整块左侧加红边，错误文本默认展开（失败是必须看见的）。
+- 确认中断（`ark.pending_action`）出现在轨迹末尾，不与轨迹混排。
+
+数据结构：`AssistantMessage.toolCalls` 保持不变（数组），只是渲染层把它们装进**一个** `.ark-trace` 容器；`streamUpdate.planStreamAction` 的 `tool-call` / `tool-result` 分支改为「往当前轨迹里追加/更新一步」，不再 `appendMessage` 新气泡。
+
+### 5.6 确认卡片
+
+```
+⚠ 需要你确认 · 外部工具
+会向 外部工具记录.md 追加 1 行：「验收测试通过」。
+这个工具不在免确认名单里。
+▸ 原始调用
+[批准] [拒绝]                    批准后写入 1 个文件，可在历史里撤销
+```
+
+- 标题固定结构：`需要你确认 · <类别>`，类别取 `外部工具` / `写文件` / `删除` / `撤销`。
+- **一句话影响面**由后端给（见 §7.3）：`summary` 字段。前端不再自己拼。
+- 原始参数收进 `<details>`，默认折叠。
+- 按钮：批准=主色实心；拒绝=幽灵按钮（不抢焦点）；危险类操作（删除、涉及 `raw/` 的写）批准键改用 `--danger` 描边并加二次确认。
+- 决策后卡片转成一行状态：`✓ 已批准 · 已写入 外部工具记录.md`（绿）/ `✕ 已拒绝 · 工具没有执行`（灰），不再保留按钮。
+
+### 5.7 错误条
+
+```
+ⓘ 未配置对话模型
+  在 ark.toml 的 [model] 里填 chat，然后重启服务。          [打开设置]
+  404 no_chat_model
+```
+
+- 结构：图标 + 标题（人话）+ 一句做法 + 原始 code（mono，faint）+ 右侧动作按钮。
+- 四类错误各有固定文案与出口：
+
+| code | 标题 | 出口 |
+|---|---|---|
+| `404 no_chat_model` | 未配置对话模型 | 打开设置 |
+| `403 no_agent_budget` | 未配置 agent 预算 | 打开设置 |
+| `401` | token 被拒绝 | 打开设置（聚焦 token 输入） |
+| `budget` | 会话预算用尽 | 新对话 |
+| 其它 | 出错了 | 复制详情 |
+
+- 颜色：左 3px 红边 + 6% 红底；警告类（预算）用黄。
+
+### 5.8 撤销结果
+
+- 一行：`已撤销 3c9f1a2（2 个文件）· 查看`，「查看」点开列出文件。
+- 5 秒内可再点「重做」？——不做（undo 的逆操作在 git 里没有语义保证）。
+
+### 5.9 输入区
+
+- 单行起，随内容长到 5 行（`max-height: 140px`）后内部滚动。
+- 发送键：默认向上箭头；`state.streaming` 时变成红框方块（停止），**位置不变**。
+- 下方小字：左 `Enter 发送 · Shift+Enter 换行`；右 `本轮 3 次工具 · 5.2s`（有数据才显示）。
+- 流式中再按发送 = 停止（不再需要单独的停止按钮）。
+
+### 5.10 历史时间线
+
+- 行首 7px 圆点，左侧 1px 竖线贯穿；首尾行做裁剪（`::before` 的 top/bottom 偏移）。
+- 结构：`[徽章] 摘要 … 时间`，第二行 diff。
+- 徽章：`obsidian`（紫）/`ark-agent`（蓝）/`deepseek-harness`（绿）/`claude-code`（青）——由 commit 的 `ark(<host>):` 前缀或 `source` 字段决定。
+- diff：`+` 绿、`-` 红、`M/R/A/D` 灰；等宽，横向可滚。
+- 勾选：整行可点选中，`撤销已选 (N)` 才可用。
+
+### 5.11 记忆卡片
+
+- 卡片结构：3px 状态色条（黄=推断 / 绿=已确认 / 灰=其它）+ 内容区。
+- 内容区：`[pill 推断] 偏好 · 2026-11-16 · 来源 deepseek-harness` → 记忆正文 → 引用块（原话）→ hover 出现的操作（确认 / 编辑 / 删除）。
+- 过滤：分段控件（全部 N / 推断 N / 已确认 N）+ 搜索框；取代按 kind 分组的 `h4`。
+- 「降级全部」收进过滤行右侧的溢出（避免误触）。
+
+### 5.12 空状态
+
+统一组件：图标（26px，50% 透明）+ 一句说明 + 一个主操作。
+
+| 页 | 文案 | 主操作 |
+|---|---|---|
+| 对话 | 问点什么，或让 Ark 改一篇笔记 | 不需要（输入框就在下面） |
+| 历史 | 这个 vault 还没有 Ark 快照 | 看当前笔记 |
+| 记忆 | 还没有记忆条目 | 从最近对话沉淀 |
+| 会话 | 还没有会话 | 新建对话 |
+
+---
+
+## 6. 会话管理
+
+### 6.1 目标
+
+1. 面板里能**新建**会话，也能**列出并切回**以前的会话。
+2. 切回后能继续对话，模型看到之前的上下文。
+3. 重启 Obsidian、重启 `ark serve` 都不丢。
+4. 跨宿主一致：Obsidian、dsh、Claude Code 看到的是同一批会话（都是这个 vault 的）。
+
+不做：多设备同步、把会话导出成 Markdown、会话级分支/树。
+
+### 6.2 为什么现在做不到
+
+- 会话只在内存：`sessions.py:34` `self._sessions: dict[str, tuple[Agent, datetime]]`。
+- 30 分钟空闲即 `checkpoint()` 后丢弃（`sessions.py:77-88`），只留下 `.ark/threads/*.md` 这种「任务状态」，不是对话记录。
+- 插件侧 `chatView.sessionId` 也只在内存（`chatView.ts:45`）。
+- 现成的 `.ark/traces/<date>/<turn>.json` **不能**当会话存储：它按 turn 组织、可选关闭（`[core] trace = "off"`）、可被 `ark trace prune` 清掉，且 full/summary 两种模式的正文粒度不同。
+
+### 6.3 存储
+
+新增 `.ark/sessions/<session_id>.json`（与 `.ark/traces/` 同级，已在 `.gitignore` 的 `.ark/` 下）：
+
+```json
+{
+  "session_id": "3f0c…",
+  "title": "整理《三体》笔记",
+  "created_at": "2026-11-16T17:02:11+08:00",
+  "updated_at": "2026-11-16T17:04:38+08:00",
+  "turns": [
+    {
+      "turn_id": "4a708c37…",
+      "at": "2026-11-16T17:02:11+08:00",
+      "user": "帮我把《三体》这篇笔记整理一下",
+      "assistant": "整理完了，改了两处…",
+      "tools": [{"tool": "read", "ok": true}, {"tool": "patch", "ok": true}],
+      "commit": "3c9f1a2",
+      "files": 1,
+      "usage": {"input": 23304, "output": 426},
+      "error": null
+    }
+  ],
+  "totals": {"turns": 2, "input": 41000, "output": 900}
+}
+```
+
+设计取舍：
+
+- **只存对话级信息**（user / assistant / 工具名与成败 / 快照 / 用量），不存工具结果正文——工具结果对下一次推理是过期数据，重放进去只会误导模型；需要细节就去 trace 查。
+- 每轮结束（`_close`）整文件重写一次（`tmp.replace`），单会话量级 KB，写放大可忽略。
+- 中文用 UTF-8 写，`ensure_ascii=False`。
+- 保留策略：默认保留最近 200 个会话，`ark sessions prune --keep N` 手动清；**不自动删**（对话比 trace 珍贵）。
+
+### 6.4 生命周期
+
+| 场景 | 行为 |
+|---|---|
+| 新建 | 客户端不传 `ark.session_id`（或传空）→ 服务端 `uuid4()`，首轮结束后落盘 |
+| 继续 | 客户端传已有 `session_id` → 服务端从磁盘水合 `agent.messages`，再跑这一轮 |
+| 空闲超时 | 内存会话被清（现状保留），磁盘不受影响；下次带上 id 会自动水合 |
+| 显式结束 | `POST /v1/sessions/{id}/end` 照旧（存 checkpoint + 清内存），**不再删盘上文件** |
+| 删除 | `DELETE /v1/sessions/{id}` 删文件 + 清内存；trace 保留 |
+| 服务重启 | 内存清空，磁盘会话仍可列出与恢复 |
+
+水合规则（`Agent.resume_from(record)`）：把 `turns` 展平成 `[{role:user},{role:assistant},…]` 放进 `self.messages`，并把 `record.totals.input/output` 预置进 `usage_tracker` 的会话计数（否则恢复会话等于白送一次预算）。
+
+### 6.5 标题
+
+- 默认：首条用户消息去掉换行、截 24 个字符 + `…`；空消息用 `2026-11-16 17:02 的对话`。
+- 用户可改（抽屉里重命名），改过就不再自动覆盖（`title_source: "auto" | "user"`）。
+
+### 6.6 API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/v1/sessions?limit=20` | 列表：`{data:[{session_id,title,updated_at,turns,tokens}]}`，按 `updated_at` 倒序 |
+| `GET` | `/v1/sessions/{id}` | 全量记录（前端渲染历史消息用） |
+| `PATCH` | `/v1/sessions/{id}` | `{"title": "..."}` → 200 |
+| `DELETE` | `/v1/sessions/{id}` | 204；不存在 404 |
+| `POST` | `/v1/sessions/{id}/end` | 现状，语义改为「结束这一轮并沉淀 checkpoint」，不删文件 |
+
+CLI 对齐 trace 的做法：`ark sessions list | show <id> | rm <id> | prune --keep N`。
+
+### 6.7 与其它机制的关系
+
+- **checkpoint / threads**：会话是「聊了什么」，thread 是「做到哪了」。`end` 仍然会写 checkpoint（现状），两者不合并。
+- **trace**：每轮一条 trace，`turn_id` 与会话里的 `turns[].turn_id` 相同，可以互相跳转（面板里「查看轨迹」→ `ark trace show <turn_id>`）。
+- **预算**：会话级 token 计数按 `session_id` 累计；恢复了会话就恢复计数（§6.4）。
+
+### 6.8 前端交互
+
+- 标题栏「⋯」→「会话」打开抽屉，或直接点标题栏的会话名。
+- 新建：`sessionId = null` + 清空消息；首条消息发出去后，收到 `ark.session` 即拿到真实 id（现状已有该事件）。
+- 切换：若 `state.streaming` 为真，提示「先停止当前回复」并不切；否则拉 `GET /v1/sessions/{id}` → 重建消息列表（历史轮次渲染成只读气泡 + 轨迹摘要，不重新播放动效）。
+- 恢复后的第一条新消息：请求体带 `session_id` 与**完整本地历史**（服务端忽略后者的重复内容，只取最后一条 user 消息；这个契约现状已如此，`agent.run_turn` 只在第一轮吃 `messages`）。
+- 当前会话 id 存进 `settings`（`lastSessionId`），下次打开面板自动恢复列表高亮但不自动重放消息（避免误以为在续聊）。
+
+---
+
+## 7. 后端要补的字段（C 组）
+
+### 7.1 `ark.tool_result` 增 `duration_ms`
+
+`agent.py:_run_queue` 已经在 `trace.tool_result(..., duration_ms=...)` 里计时；把同一个值也放进 SSE 事件即可，轨迹的每步耗时才有的显示。
+
+### 7.2 `ark.snapshot` 增 `step` / `duration_ms` / `usage`
+
+现状 `ark.snapshot` 已有 `step`（`_run_steps` 里 `{"step": self.state.step, "session_id": …}`）与结束时 `{commit, files}` 两种形态。补齐：每步结束时给 `{step, duration_ms, usage:{prompt,completion}}`，结束时保留 `{commit, files}` 并追加 `totals`。前端据此显示「4 步 · 5.2s · 23.3k/426 tok」而不用等整轮结束。
+
+### 7.3 `ark.pending_action` 增 `summary`
+
+新增 `packages/ark-core/src/ark_core/describe.py`：
+
+```python
+def describe_action(tool: str, arguments: dict) -> str
+```
+
+- `write` → `会写入 笔记/三体.md（覆盖/新建）`
+- `patch` → `会修改 笔记/三体.md 的正文`
+- `set_props` → `会改 笔记/三体.md 的 frontmatter：tags, aliases`
+- `move` → `会把 a.md 移到 b.md`
+- `undo` → `会撤销快照 3c9f1a2`
+- `remember/confirm/edit/forget` → `会改记忆条目 m-2026…`
+- 外部工具（`mcp__server__tool`）→ `会调用外部工具 server/tool（不在免确认名单）`
+- 兜底 → `会调用 tool`
+
+`needs_confirmation` 判定为真时，agent 把它一起塞进 `ark.pending_action.summary`。纯函数，易测。
+
+---
+
+## 8. 实施计划
+
+四批，每批可独立合并、独立验收。**A 组不做数据改动，先上；会话管理放最后，因为它依赖 7.x 的字段和抽屉 UI。**
+
+### 批次 1 · A 组：纯样式
+
+改动：`styles.css`（新增 token 段与组件段，替换旧的 `.ark-message*` 规则）、`mainView.ts`（导航图标 + `aria-selected`）、`chatView.ts`（发送键状态类、错误条结构、撤销文案、键盘提示）。
+
+验收：
+- `npm run build` + 部署到 accept-vault，Obsidian 里四个 tab 目视无回归；
+- 断言：`.ark-message-role` 不再出现；错误条含标题与「打开设置」；发送键在流式中带 `ark-send-btn--stop`；
+- 单测：`chatView` 的错误/撤销渲染各 1 条。
+
+### 批次 2 · B 组：渲染重构
+
+改动：`chatPanel.ts`（助手正文容器、轨迹容器）、`streamUpdate.ts`（`tool-call`/`tool-result` 改为轨迹内追加）、`historyView.ts`（时间线 + 徽章 + 着色 diff）、`historyLineParser.ts`（解析 `M/A/D/R` 与 `+/-`）、`memoryView.ts`（色条 + chip 过滤 + hover 操作）、`emptyState.ts`（新）。
+
+验收：
+- jsdom 测试：一轮 5 次工具调用只产生 **1** 个 `.ark-trace`、5 个 `.step`；展开/收起只改一个 class；
+- 历史 3 条记录渲染出 3 个 `.tl-row`、来源徽章颜色正确、diff 里 `+`/`-` 各有独立 class；
+- 记忆过滤：点「推断」只剩 `.mem-row.inferred`。
+
+### 批次 3 · C 组：后端字段
+
+改动：`agent.py`（`duration_ms`、snapshot usage、`summary`）、`ark_core/describe.py`（新）、`chatClient.ts`（类型）、`chatModel.ts`（保存字段）、`chatPanel.ts`（显示）。
+
+验收：
+- `pytest packages/ark-agent -q` 全绿；新增断言：`ark.tool_result` 带 `duration_ms`、`ark.pending_action` 带中文 `summary`；
+- `test_describe.py` 覆盖 8 个工具 + 外部工具 + 兜底；
+- 真实跑一轮，轨迹显示真实耗时。
+
+### 批次 4 · 会话管理
+
+改动：`ark_core/session_store.py`（新）、`sessions.py`（恢复 + 落盘调用）、`agent.py`（`_close` 写 turn、`resume_from`）、`usage.py`（`seed_session`）、`v1.py`（4 条路由）、`cli.py`（`ark sessions`）、插件 `sessionPicker.ts`（新抽屉）、`chatClient.ts`（列表/读取/重命名/删除）、`chatView.ts`（接线）、`settings.ts`（`lastSessionId`）。
+
+验收：
+- 后端：`test_session_store.py`（写入/读取/排序/重命名/删除/prune）、`test_v1_sessions.py`（列表 200、404、204、恢复后 `agent.messages` 长度正确）；
+- 端到端（脚本）：建会话 → 两轮对话 → 重启 serve → `GET /v1/sessions` 看到它 → 带 id 继续一轮 → 模型能引用上一轮内容；
+- 面板：新建/切换/重命名/删除四步手工过一遍，切回后继续对话能接上。
+
+---
+
+## 9. 测试与验收
+
+- 单测：`vitest`（面板 TS 逻辑，jsdom）与 `pytest`（后端），新增用例列在各批次验收里。
+- 视觉：原型文件作为「期望形态」的对照物；实现后截图比对（宽 760 与 420 两档）。
+- 不引入视觉回归工具（成本大于收益）；靠截图 + 清单。
+- 门禁：`ruff check packages evals`、`pytest packages`、`npm run build`、`evals/gate.py --only loop`（改动没碰 skill 时可跳）。
+
+## 10. 风险与回滚
+
+| 风险 | 处置 |
+|---|---|
+| 会话文件里存了用户原话（隐私） | 与 trace 同目录、同 gitignore；文档写明；`ark sessions prune` 可清 |
+| 恢复会话后模型「忘了」工具结果细节 | 设计如此；需要细节让它重新 `read`，成本可接受 |
+| 抽屉与 Obsidian 自身侧栏冲突（窄宽度） | 宽度 < 700px 时改整页切换 |
+| 轨迹合并后丢信息（原来每张卡可单独展开） | 轨迹内每步仍可展开结果，且失败步骤默认展开 |
+| `diff` 解析在重命名/二进制上出错 | 解析失败退化为纯文本，不抛错（`historyLineParser` 返回 `unknown` 行类型） |
+| 会话 id 与预算计数不一致 | `seed_session` 在恢复时调用一次；单测覆盖 |
+
+回滚：每批一个 commit，样式批可单独 revert（不动逻辑）；会话管理批的表是**新增**文件与**新增**路由，回滚不影响旧数据。
+
+## 11. 未决问题
+
+1. 会话是否要跨 vault 合并？（当前设计：不跨，绑定 vault；跨 vault 会让 token 与路径语义混乱）
+2. 恢复会话时要不要重放「最后一轮的工具轨迹」？（默认只显示摘要行，不重放）
+3. 历史页的来源分段控件是否要从 `select` 改成四段？来源数量固定（obsidian / ark-agent / 宿主名），可以。
+4. 是否需要「会话模板」（例如固定用 `/organize` 开场）？等真实使用后再定。

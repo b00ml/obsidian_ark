@@ -1,4 +1,4 @@
-import { ItemView, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, setIcon, type WorkspaceLeaf } from 'obsidian';
 import type ArkPlugin from './main';
 import { ChatView } from './chatView';
 import { HistoryView } from './historyView';
@@ -22,7 +22,7 @@ export class ArkMainView extends ItemView {
     super(leaf);
     const getClient = () => plugin.mcp();
     const getSettings = () => plugin.settings;
-    this.chat = new ChatView(leaf, getClient, getSettings);
+    this.chat = new ChatView(leaf, getClient, getSettings, () => this.switchTab('settings'));
     this.history = new HistoryView(leaf, getClient, getSettings);
     this.memory = new MemoryView(leaf, getClient, getSettings);
   }
@@ -69,17 +69,21 @@ export class ArkMainView extends ItemView {
     const nav = container.createDiv({ cls: 'ark-nav' });
 
     const tabs: Array<{ id: TabId; icon: string; label: string }> = [
-      { id: 'chat', icon: '💬', label: '对话' },
-      { id: 'history', icon: '🕒', label: '历史' },
-      { id: 'memory', icon: '🧠', label: '记忆' },
-      { id: 'settings', icon: '⚙️', label: '设置' },
+      { id: 'chat', icon: 'message-square', label: '对话' },
+      { id: 'history', icon: 'history', label: '历史' },
+      { id: 'memory', icon: 'brain', label: '记忆' },
+      { id: 'settings', icon: 'settings', label: '设置' },
     ];
 
     tabs.forEach((tab) => {
+      const active = tab.id === this.currentTab;
       const btn = nav.createEl('button', {
-        cls: ['ark-nav-btn', tab.id === this.currentTab ? 'ark-nav-btn-active' : ''].filter(Boolean),
+        cls: ['ark-nav-btn', active ? 'ark-nav-btn-active' : ''].filter(Boolean),
+        attr: { type: 'button', 'aria-current': active ? 'page' : 'false' },
       });
-      btn.createSpan({ text: tab.icon });
+      // Emoji rendered differently in every OS and read out as words by screen readers; the
+      // lucide glyphs Obsidian ships match the rest of the app.
+      setIcon(btn.createSpan({ cls: 'ark-nav-icon' }), tab.icon);
       btn.createSpan({ text: tab.label });
       btn.addEventListener('click', () => this.switchTab(tab.id));
     });

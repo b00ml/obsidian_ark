@@ -1,4 +1,4 @@
-import { ItemView, MarkdownRenderer, Notice, TFile, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, MarkdownRenderer, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian';
 import type { ArkMcpClient } from './mcpClient';
 import {
   type ChatState,
@@ -28,6 +28,7 @@ import { parseUndoResult } from './undoResultParser';
 import { ChatPanel, isAssistantMessage, shouldAnimate } from './chatPanel';
 import { linkifyNotePaths } from './markdownRender';
 import { planStreamAction } from './streamUpdate';
+import { ACTION_LABELS, describeError, type ErrorAction } from './errorText';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -63,6 +64,8 @@ export class ChatView extends ItemView {
     leaf: WorkspaceLeaf,
     private readonly getClient: () => ArkMcpClient,
     private readonly getSettings: () => ArkSettings,
+    /** Switch to the settings tab; absent when the chat runs as its own view. */
+    private readonly openSettings?: () => void,
   ) {
     super(leaf);
     this.state = initialChatState();
@@ -127,15 +130,19 @@ export class ChatView extends ItemView {
     containerEl.empty();
     containerEl.addClass('ark-chat-view');
 
-    // Toolbar
+    // Toolbar. The stop control moved onto the send button: one button with two meanings beats a
+    // row of five, and the row was crowding the reply out of the panel.
     const toolbar = containerEl.createDiv({ cls: 'ark-chat-toolbar' });
-    toolbar.createEl('button', { text: '总结这篇笔记', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.executeCurrentNoteCommand('summarize');
-    toolbar.createEl('button', { text: '整理这篇笔记', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.executeCurrentNoteCommand('organize');
-    toolbar.createEl('button', { text: '询问这篇笔记', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.promptAskAboutNote();
-    toolbar.createEl('button', { text: '停止', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.stop();
-    this.undoBtnEl = toolbar.createEl('button', { text: '撤销本轮', cls: 'ark-btn ark-btn-secondary' });
-    this.undoBtnEl.onclick = () => void this.undo();
-    toolbar.createEl('button', { text: '新对话', cls: 'ark-btn ark-btn-secondary' }).onclick = () => this.newConversation();
+    const chip = (text: string, onClick: () => void): HTMLButtonElement => {
+      const button = toolbar.createEl('button', { text, cls: 'ark-btn ark-btn-secondary', attr: { type: 'button' } });
+      button.onclick = onClick;
+      return button;
+    };
+    chip('总结这篇笔记', () => this.executeCurrentNoteCommand('summarize'));
+    chip('整理这篇笔记', () => this.executeCurrentNoteCommand('organize'));
+    chip('询问这篇笔记', () => this.promptAskAboutNote());
+    this.undoBtnEl = chip('撤销本轮', () => void this.undo());
+    chip('新对话', () => this.newConversation());
 
     // Message list. Messages the user has already seen do not animate again.
     const messagesEl = (this.messagesEl = containerEl.createDiv({ cls: 'ark-messages' }));
@@ -151,32 +158,45 @@ export class ChatView extends ItemView {
     if (this.state.undoResult) {
       messagesEl.createDiv({
         cls: 'ark-undo-result',
-        text: `Undone: ${this.state.undoResult.commit} (${this.state.undoResult.files} files)`,
+        text: `已撤销 ${this.state.undoResult.commit}（${this.state.undoResult.files} 个文件）`,
       });
     }
     if (this.state.error) this.renderError(messagesEl, this.state.error);
 
     // Composer
     const inputContainer = containerEl.createDiv({ cls: 'ark-input-area' });
-    const textarea = (this.inputEl = inputContainer.createEl('textarea', {
+    const inputRow = inputContainer.createDiv({ cls: 'ark-input-row' });
+    const textarea = (this.inputEl = inputRow.createEl('textarea', {
       cls: 'ark-input',
-      placeholder: '输入消息...',
+      attr: { rows: '1', placeholder: '输入消息…', 'aria-label': '消息' },
     }));
-    const sendBtn = (this.sendBtnEl = inputContainer.createEl('button', { text: '发送', cls: 'ark-send-btn' }));
-    const send = () => {
+    const sendBtn = (this.sendBtnEl = inputRow.createEl('button', {
+      cls: 'ark-send-btn',
+      attr: { type: 'button' },
+    }));
+    const send = (): void => {
       const text = textarea.value.trim();
-      if (text && !this.state.streaming) {
-        textarea.value = '';
-        void this.sendMessage(text);
-      }
+      if (text === '' || this.state.streaming) return;
+      textarea.value = '';
+      this.autosizeInput(textarea);
+      void this.sendMessage(text);
     };
-    sendBtn.onclick = send;
+    // One button, two meanings: send while idle, stop while a turn is running.
+    sendBtn.onclick = () => {
+      if (this.state.streaming) this.stop();
+      else send();
+    };
+    textarea.oninput = () => {
+      this.autosizeInput(textarea);
+      this.syncSendButton();
+    };
     textarea.onkeydown = (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         send();
       }
     };
+    inputContainer.createDiv({ cls: 'ark-hint', text: 'Enter 发送 · Shift+Enter 换行' });
 
     this.syncToolbar();
     this.syncInputState();
@@ -185,7 +205,31 @@ export class ChatView extends ItemView {
 
   private syncInputState(): void {
     if (this.inputEl) this.inputEl.disabled = this.state.streaming;
-    if (this.sendBtnEl) this.sendBtnEl.disabled = this.state.streaming;
+    this.syncSendButton();
+  }
+
+  /**
+   * Point the send button at what it will actually do.
+   *
+   * Disabled only when there is nothing to send; while a turn runs it stays live and becomes a
+   * stop control, because "I want to stop this" must never require hunting for another button.
+   */
+  private syncSendButton(): void {
+    const button = this.sendBtnEl;
+    if (button === null) return;
+    const streaming = this.state.streaming;
+    button.toggleClass('ark-send-btn--stop', streaming);
+    const label = streaming ? '停止' : '发送';
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', streaming ? '停止这一轮' : '发送（Enter）');
+    setIcon(button, streaming ? 'square' : 'arrow-up');
+    button.disabled = !streaming && (this.inputEl?.value.trim() ?? '') === '';
+  }
+
+  /** Grow the composer with its content, up to the height the stylesheet allows. */
+  private autosizeInput(textarea: HTMLTextAreaElement): void {
+    textarea.style.height = 'auto';
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
   }
 
   private syncToolbar(): void {
@@ -257,12 +301,66 @@ export class ChatView extends ItemView {
     }
   }
 
+  /**
+   * Render a failed turn as an alert: what happened, the server's own words, and one way forward.
+   *
+   * The code is kept as `data-code` and a tooltip rather than printed: it helps when someone
+   * reports a bug, but it is not what the person is trying to read.
+   */
   private renderError(container: HTMLElement, error: { code: string; message: string }): void {
+    const presentation = describeError(error.code, error.message);
     const errorEl = container.createDiv({ cls: 'ark-error' });
-    const errorClass = ['budget', 'model', 'configuration'].includes(error.code) ? 'ark-error-config' : 'ark-error-runtime';
-    errorEl.addClass(errorClass);
-    errorEl.createDiv({ cls: 'ark-error-code', text: error.code });
-    errorEl.createDiv({ cls: 'ark-error-message', text: error.message });
+    const configCodes = ['budget', 'model', 'configuration'];
+    errorEl.addClass(configCodes.includes(error.code) ? 'ark-error-config' : 'ark-error-runtime');
+    errorEl.setAttribute('data-code', error.code);
+    errorEl.setAttribute('title', `ark.error: ${error.code}`);
+
+    errorEl.createDiv({ cls: 'ark-error-title', text: presentation.title });
+    const detail = error.message.trim();
+    if (detail !== '') errorEl.createDiv({ cls: 'ark-error-message', text: detail });
+    errorEl.createDiv({ cls: 'ark-error-hint', text: presentation.hint });
+
+    const action = this.availableErrorAction(presentation.action);
+    if (action === null) return;
+
+    const actions = errorEl.createDiv({ cls: 'ark-error-actions' });
+    const button = actions.createEl('button', {
+      cls: 'ark-btn ark-btn-secondary',
+      text: ACTION_LABELS[action],
+      attr: { type: 'button' },
+    });
+    button.onclick = () => this.runErrorAction(action);
+  }
+
+  /** Drop the settings action when this instance has no tab to switch to. */
+  private availableErrorAction(action: ErrorAction | null): ErrorAction | null {
+    if (action === 'settings' && this.openSettings === undefined) return null;
+    return action;
+  }
+
+  private runErrorAction(action: ErrorAction): void {
+    switch (action) {
+      case 'settings':
+        this.openSettings?.();
+        return;
+      case 'new-conversation':
+        void this.newConversation();
+        return;
+      case 'retry':
+        this.retryLastTurn();
+        return;
+    }
+  }
+
+  /** Resend the last thing the user asked, as a fresh attempt. */
+  private retryLastTurn(): void {
+    for (let index = this.state.messages.length - 1; index >= 0; index -= 1) {
+      const message = this.state.messages[index];
+      if (message !== undefined && message.role === 'user') {
+        void this.sendMessage(message.content);
+        return;
+      }
+    }
   }
 
   private async sendMessage(content: string): Promise<void> {
@@ -419,7 +517,7 @@ export class ChatView extends ItemView {
         this.state = updateActionState(this.state, 'expired');
         this.render();
       }
-      new Notice(`Error: ${err.message}`);
+      new Notice(`操作失败：${err.message}`);
     }
   }
 
@@ -440,7 +538,7 @@ export class ChatView extends ItemView {
         this.state = updateActionState(this.state, 'expired');
         this.render();
       }
-      new Notice(`Error: ${err.message}`);
+      new Notice(`操作失败：${err.message}`);
     }
   }
 
@@ -458,14 +556,14 @@ export class ChatView extends ItemView {
     try {
       const outcome = parseUndoResult(await this.mcpClient.undo({ commit: snapshot.commit }));
       if (outcome.kind !== 'ok') {
-        new Notice(`Undo failed: ${outcome.message}`);
+        new Notice(`撤销失败：${outcome.message}`);
         return;
       }
       this.state = setUndoResult(this.state, { commit: snapshot.commit, files: snapshot.files });
       this.render();
-      new Notice(`Undone: ${snapshot.commit}`);
+      new Notice(`已撤销 ${snapshot.commit}`);
     } catch (err: any) {
-      new Notice(`Undo failed: ${err.message}`);
+      new Notice(`撤销失败：${err.message}`);
     }
   }
 
@@ -475,7 +573,7 @@ export class ChatView extends ItemView {
         const result = await endSession(this.settings.serverUrl, this.settings.token, this.sessionId);
         new Notice(result.status);
       } catch (err: any) {
-        new Notice(`Error ending session: ${err.message}`);
+        new Notice(`结束会话失败：${err.message}`);
       }
     }
 
@@ -489,7 +587,7 @@ export class ChatView extends ItemView {
   private executeCurrentNoteCommand(command: CurrentNoteCommand): void {
     const file = this.app.workspace.getActiveFile();
     if (!file) {
-      new Notice('No active note');
+      new Notice('先打开一篇笔记');
       return;
     }
 
@@ -502,7 +600,7 @@ export class ChatView extends ItemView {
   private promptAskAboutNote(): void {
     const file = this.app.workspace.getActiveFile();
     if (!file) {
-      new Notice('No active note');
+      new Notice('先打开一篇笔记');
       return;
     }
 
