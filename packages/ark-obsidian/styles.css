@@ -210,11 +210,6 @@ body {
   }
 }
 
-/* Labels are gone from the design: the layout says who is speaking. */
-.ark-message-role {
-  display: none;
-}
-
 .ark-message-user {
   align-items: flex-end;
 }
@@ -289,69 +284,158 @@ body {
   border-bottom-color: var(--ark-accent);
 }
 
-/* ------------------------------------------------------------- tool cards -- */
+/* ----------------------------------------------------------------- trace -- */
 
-.ark-tool-call {
-  border: 1px solid var(--ark-border-soft);
-  border-radius: var(--ark-radius);
-  background: var(--ark-bg-raised);
+/*
+ * One turn's work, folded into a single line. The left rule is the same one the assistant prose
+ * carries, so a trace reads as part of the reply rather than as a card stacked on top of it.
+ */
+.ark-trace {
+  border-left: 2px solid var(--ark-border-soft);
+  padding-left: var(--ark-space-3);
   font-size: var(--ark-text-sm);
-  overflow: hidden;
 }
 
-.ark-tool-call-header {
+.ark-trace-header {
   display: flex;
   align-items: center;
   gap: var(--ark-space-2);
-  padding: 6px 10px;
-  cursor: pointer;
+  width: 100%;
+  padding: 2px 0;
+  background: none;
+  border: none;
+  box-shadow: none;
   color: var(--ark-text-muted);
-  user-select: none;
+  font-size: var(--ark-text-xs);
+  text-align: left;
+  cursor: pointer;
 }
 
-.ark-tool-call-header:hover {
-  background: var(--ark-bg-sunken);
+.ark-trace-header:hover {
   color: var(--ark-text);
 }
 
-.ark-tool-call-header > span:first-child {
+.ark-trace-summary {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--ark-font-mono);
-  font-size: var(--ark-text-xs);
 }
 
-.ark-tool-call-toggle {
+.ark-trace-failed .ark-trace-summary {
+  color: var(--ark-danger);
+}
+
+.ark-trace-toggle {
   flex: none;
   font-size: 9px;
   color: var(--ark-text-faint);
 }
 
-.ark-tool-call-args,
-.ark-tool-result {
-  margin: 0;
-  padding: 8px 10px;
-  border-top: 1px solid var(--ark-border-soft);
+.ark-trace-body {
+  display: none;
+  flex-direction: column;
+  padding: 2px 0 var(--ark-space-2);
+}
+
+.ark-trace-open .ark-trace-body {
+  display: flex;
+}
+
+.ark-trace-step-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ark-space-2);
+  width: 100%;
+  padding: 3px 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+/* A status dot, so a failed step is visible at a glance without opening anything. */
+.ark-trace-step-head::before {
+  content: '';
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ark-text-faint);
+}
+
+.ark-trace-step[data-status='ok'] .ark-trace-step-head::before {
+  background: var(--ark-ok);
+}
+
+.ark-trace-step[data-status='running'] .ark-trace-step-head::before {
+  background: var(--ark-accent);
+  animation: ark-trace-pulse 1.2s ease-in-out infinite;
+}
+
+.ark-trace-step[data-status='error'] .ark-trace-step-head::before {
+  background: var(--ark-danger);
+}
+
+.ark-trace-step-label {
+  flex: none;
+  color: var(--ark-text);
+}
+
+.ark-trace-step[data-status='error'] .ark-trace-step-label {
+  color: var(--ark-danger);
+}
+
+.ark-trace-step-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ark-font-mono);
+}
+
+.ark-trace-step-dur {
+  flex: none;
+  font-family: var(--ark-font-mono);
+  color: var(--ark-text-faint);
+}
+
+.ark-trace-step-args,
+.ark-trace-step-result {
+  margin: 0 0 var(--ark-space-2);
+  padding: var(--ark-space-2) var(--ark-space-3);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-sunken);
   font-family: var(--ark-font-mono);
   font-size: var(--ark-text-xs);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 220px;
+  max-height: 180px;
   overflow-y: auto;
   color: var(--ark-text-muted);
-  background: var(--ark-bg-sunken);
 }
 
-.ark-tool-result-ok {
-  color: var(--ark-text-muted);
-}
-
-.ark-tool-result-error {
+.ark-trace-step-result-error {
   color: var(--ark-danger);
+}
+
+@keyframes ark-trace-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ark-trace-step[data-status='running'] .ark-trace-step-head::before {
+    animation: none;
+  }
 }
 
 /* --------------------------------------------------------- pending action -- */

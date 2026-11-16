@@ -47,6 +47,9 @@ export interface ArkPendingActionEvent {
 
 export interface ArkSnapshotEvent {
   type: 'ark.snapshot';
+  /** Which model step this snapshot closes; absent on the turn's final snapshot. */
+  step?: number;
+  session_id?: string;
   commit: string;
   files: number;
 }

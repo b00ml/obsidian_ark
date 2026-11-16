@@ -1,0 +1,112 @@
+/**
+ * Turning a turn's tool calls into one readable line each.
+ *
+ * The old panel printed five full cards per reply — raw tool ids, raw JSON arguments, raw result
+ * bodies — which pushed the answer itself off screen. What a person needs from a trace is: which
+ * action, on what, and whether it worked. The raw material is still there, one click away.
+ *
+ * Kept free of DOM and `obsidian` imports so it can be tested directly.
+ */
+
+/** Tool id → what it does, in the user's words. */
+const LABELS: Record<string, string> = {
+  read: '读取',
+  search: '检索',
+  write: '写入',
+  patch: '修改',
+  set_props: '属性',
+  move: '移动',
+  links: '双链',
+  history: '历史',
+  undo: '撤销',
+  remember: '记忆',
+  search_memory: '记忆检索',
+  confirm: '确认',
+  edit: '编辑',
+  forget: '删除',
+  checkpoint: '存档',
+  resume: '续接',
+  threads: '会话',
+  recall: '回忆',
+  ark_load_skill: '技能',
+};
+
+/**
+ * Split `mcp__ark-core__search` into its server and its tool.
+ *
+ * Anything that is not an MCP id (`ark_load_skill`) is returned whole, with no server.
+ */
+export function splitTool(tool: string): { server: string | null; name: string } {
+  const parts = tool.split('__').filter((part) => part !== '');
+  if (parts.length >= 3 && parts[0] === 'mcp') {
+    return { server: parts[1] ?? null, name: parts.slice(2).join('__') };
+  }
+  return { server: null, name: tool };
+}
+
+/** A short Chinese label for a tool id; unknown tools keep their own name. */
+export function toolLabel(tool: string): string {
+  const { name } = splitTool(tool);
+  return LABELS[name] ?? name;
+}
+
+function shorten(value: unknown, maxValue: number): string {
+  if (typeof value === 'string') {
+    const flat = value.replace(/\s+/g, ' ').trim();
+    return flat.length > maxValue ? `${flat.slice(0, maxValue - 1)}…` : flat;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value === null) return 'null';
+  const json = JSON.stringify(value);
+  return json.length > maxValue ? `${json.slice(0, maxValue - 1)}…` : json;
+}
+
+/**
+ * One line describing a tool call's arguments: `path=笔记/三体.md · find=## 相关`.
+ *
+ * Arguments arrive as a JSON string. When they are not JSON (a model mistake, a truncated frame)
+ * the raw text is shown instead of an empty line — a broken call is exactly when the arguments
+ * matter.
+ */
+export function summariseArguments(raw: string, maxEntries = 2, maxValue = 32): string {
+  const text = raw.trim();
+  if (text === '') return '';
+  if (text === '{}') return '';
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return shorten(text, maxValue * 2);
+  }
+
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return shorten(parsed, maxValue * 2);
+  }
+
+  const entries = Object.entries(parsed as Record<string, unknown>);
+  if (entries.length === 0) return '';
+  return entries
+    .slice(0, maxEntries)
+    .map(([key, value]) => `${key}=${shorten(value, maxValue)}`)
+    .join(' · ');
+}
+
+/** The header line of a trace: how much work the turn did. */
+export function traceSummary(step: number, toolCount: number, failures = 0): string {
+  const parts = ['运行轨迹'];
+  if (step > 0) parts.push(`${step} 步`);
+  if (toolCount > 0) parts.push(`${toolCount} 次工具`);
+  if (failures > 0) parts.push(`${failures} 次失败`);
+  return parts.join(' · ');
+}
+
+/** `420ms` / `1.4s` / `2m04s`, or '' when the duration is unknown. */
+export function formatDuration(ms: number | undefined): string {
+  if (ms === undefined || Number.isNaN(ms)) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60000);
+  const seconds = Math.round((ms % 60000) / 1000);
+  return `${minutes}m${String(seconds).padStart(2, '0')}s`;
+}

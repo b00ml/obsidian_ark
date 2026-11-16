@@ -9,12 +9,14 @@
  *  - A message element is created once, and never recreated while it is on screen.
  *  - A token is appended to a text node inside the streaming bubble; it does not go through the
  *    message list at all.
- *  - A tool card is appended when it appears and filled in place when it finishes.
+ *  - A turn's tool calls live in one folded trace, appended when the first call appears and filled
+ *    in place when each finishes.
  *  - Only a message that is genuinely new gets the entry animation.
  */
 
 import type { ChatMessage } from './chatClient';
 import type { AssistantMessage, ToolCall } from './chatModel';
+import { formatDuration, splitTool, summariseArguments, toolLabel, traceSummary } from './traceText';
 
 export type PanelMessage = ChatMessage | AssistantMessage;
 
@@ -23,7 +25,7 @@ export interface ChatPanelDeps {
   renderMarkdown(container: HTMLElement, markdown: string): void;
   /** Turn vault paths inside a rendered block into links. */
   linkify(container: HTMLElement): void;
-  /** Flip the expanded flag of a tool card and return the updated call. */
+  /** Flip the expanded flag of a tool call and return the updated call. */
   toggleToolCall(callId: string): ToolCall | undefined;
 }
 
@@ -45,6 +47,19 @@ export function shouldAnimate(index: number, drawnBefore: number): boolean {
   return index >= drawnBefore;
 }
 
+/** One turn's trace: the header that summarises it and the list of steps. */
+interface Trace {
+  root: HTMLElement;
+  summary: HTMLElement;
+  toggle: HTMLElement;
+  body: HTMLElement;
+  /** Tool calls in this trace, so the header can count them. */
+  total: number;
+  failures: number;
+  /** Model steps this turn has taken; 0 until the first snapshot arrives. */
+  steps: number;
+}
+
 export class ChatPanel {
   private root: HTMLElement | null = null;
   /** One element per entry of the chat state's message list. */
@@ -52,7 +67,12 @@ export class ChatPanel {
   private liveMsgEl: HTMLElement | null = null;
   private liveContentEl: HTMLElement | null = null;
   private liveTextNode: Text | null = null;
-  private readonly toolCardEls = new Map<string, HTMLElement>();
+  /** The trace of the turn that is running, if it has produced any tool call. */
+  private liveTrace: Trace | null = null;
+  /** Latest step number reported for this turn, kept before the trace exists. */
+  private lastStep = 0;
+  private readonly stepEls = new Map<string, HTMLElement>();
+  private readonly calls = new Map<string, ToolCall>();
   /**
    * How many messages have been shown to the user. Deliberately survives `reset`, so a rebuild
    * still knows which messages are old.
@@ -68,7 +88,10 @@ export class ChatPanel {
     this.liveMsgEl = null;
     this.liveContentEl = null;
     this.liveTextNode = null;
-    this.toolCardEls.clear();
+    this.liveTrace = null;
+    this.lastStep = 0;
+    this.stepEls.clear();
+    this.calls.clear();
   }
 
   /** How many messages the user has already seen. */
@@ -108,11 +131,8 @@ export class ChatPanel {
     if (options.animate) classes.push(NEW_MESSAGE_CLASS);
     const msgEl = root.ownerDocument.createElement('div');
     msgEl.className = classes.join(' ');
-
-    const roleEl = root.ownerDocument.createElement('div');
-    roleEl.className = 'ark-message-role';
-    roleEl.textContent = message.role === 'user' ? '用户' : message.role === 'assistant' ? '助手' : message.role.toUpperCase();
-    msgEl.appendChild(roleEl);
+    // No role label: the layout already says who is speaking, and the label was 10px of
+    // typographic noise above every message.
 
     const contentEl = root.ownerDocument.createElement('div');
     contentEl.className = 'ark-message-content';
@@ -124,10 +144,12 @@ export class ChatPanel {
       } else {
         this.deps.renderMarkdown(contentEl, message.content);
       }
-      for (const call of message.toolCalls) {
-        const card = this.buildToolCard(call);
-        msgEl.appendChild(card);
-        this.toolCardEls.set(call.call_id, card);
+      if (message.toolCalls.length > 0) {
+        const trace = this.buildTrace(false);
+        msgEl.appendChild(trace.root);
+        for (const call of message.toolCalls) this.appendStep(trace, call);
+        if (options.live === true) this.liveTrace = trace;
+        this.refreshTraceHeader(trace);
       }
     } else if (message.role === 'user') {
       contentEl.textContent = message.content;
@@ -177,20 +199,36 @@ export class ChatPanel {
     this.liveTextNode?.appendData(delta);
   }
 
-  /** Append a tool card to the turn's assistant bubble. */
-  addToolCall(call: ToolCall): void {
-    const msgEl = this.liveMsgEl ?? this.msgEls[this.msgEls.length - 1];
-    if (msgEl === undefined) return;
-    const card = this.buildToolCard(call);
-    msgEl.appendChild(card);
-    this.toolCardEls.set(call.call_id, card);
+  /** How many model steps the running turn has taken, from its snapshots. */
+  setStep(step: number): void {
+    // Remembered even before a trace exists: a turn often starts with a snapshot and its first
+    // tool call, in that order, and the header must not start at zero.
+    this.lastStep = Math.max(this.lastStep, step);
+    const trace = this.liveTrace;
+    if (trace === null) return;
+    trace.steps = this.lastStep;
+    this.refreshTraceHeader(trace);
   }
 
-  /** Fill in the result of a tool card that is already on screen. */
+  /** Append a tool call to the turn's trace. */
+  addToolCall(call: ToolCall): void {
+    const trace = this.liveTrace ?? this.ensureLiveTrace();
+    if (trace === null) return;
+    this.appendStep(trace, call);
+    this.refreshTraceHeader(trace);
+  }
+
+  /** Fill in the result of a tool call that is already on screen. */
   setToolResult(call: ToolCall): void {
-    const card = this.toolCardEls.get(call.call_id);
-    if (card === undefined) return;
-    this.fillToolCard(card, call);
+    const stepEl = this.stepEls.get(call.call_id);
+    if (stepEl === undefined) return;
+    const wasFailure = this.calls.get(call.call_id)?.result?.ok === false;
+    this.fillStep(stepEl, call);
+    const trace = this.liveTrace;
+    if (trace === null) return;
+    const isFailure = call.result?.ok === false;
+    if (isFailure && !wasFailure) trace.failures += 1;
+    this.refreshTraceHeader(trace);
   }
 
   /**
@@ -201,9 +239,20 @@ export class ChatPanel {
   finishTurn(): boolean {
     const contentEl = this.liveContentEl;
     const text = this.liveTextNode?.data ?? null;
+    const trace = this.liveTrace;
     this.liveMsgEl = null;
     this.liveContentEl = null;
     this.liveTextNode = null;
+    this.liveTrace = null;
+    this.lastStep = 0;
+
+    if (trace !== null) {
+      // Fold the trace once the turn is over — unless something failed, which is exactly the
+      // moment the user wants to see what happened.
+      if (trace.failures === 0) this.setTraceOpen(trace, false);
+      this.refreshTraceHeader(trace);
+    }
+
     if (contentEl === null || text === null || text === '') return false;
     // Same element, same position in the list: only its content changes, so nothing can flash.
     this.deps.renderMarkdown(contentEl, text);
@@ -221,53 +270,138 @@ export class ChatPanel {
     this.liveTextNode = node;
   }
 
-  private buildToolCard(call: ToolCall): HTMLElement {
-    // Built detached and filled before it is attached, so it never appears as an empty box.
-    const card = this.doc.createElement('div');
-    card.className = 'ark-tool-call';
-    this.fillToolCard(card, call);
-    return card;
-  }
-
   /** Document to create elements with — the panel's own when mounted, else the ambient one. */
   private get doc(): Document {
     const root = this.root;
     return root === null ? document : root.ownerDocument;
   }
 
-  private fillToolCard(card: HTMLElement, call: ToolCall): void {
-    const doc = card.ownerDocument;
-    card.replaceChildren();
+  /** Create the running turn's trace on first use, attaching it under the live bubble. */
+  private ensureLiveTrace(): Trace | null {
+    const msgEl = this.liveMsgEl ?? this.msgEls[this.msgEls.length - 1];
+    if (msgEl === undefined) return null;
+    const trace = this.buildTrace(true);
+    msgEl.appendChild(trace.root);
+    this.liveTrace = trace;
+    return trace;
+  }
 
-    const header = doc.createElement('div');
-    header.className = 'ark-tool-call-header';
-    const name = doc.createElement('span');
-    name.textContent = call.tool;
+  /**
+   * The trace of one turn: a header that says how much work happened, and a body of steps.
+   *
+   * `open` starts true for a turn that is still running (the panel is the only sign that anything
+   * is happening) and false for one restored from state.
+   */
+  private buildTrace(open: boolean): Trace {
+    const doc = this.doc;
+    const root = doc.createElement('div');
+    root.className = 'ark-trace';
+
+    const header = doc.createElement('button');
+    header.className = 'ark-trace-header';
+    header.setAttribute('type', 'button');
+    const summary = doc.createElement('span');
+    summary.className = 'ark-trace-summary';
     const toggle = doc.createElement('span');
-    toggle.className = 'ark-tool-call-toggle';
-    toggle.textContent = call.expanded ? '▼' : '▶';
-    header.appendChild(name);
+    toggle.className = 'ark-trace-toggle';
+    header.appendChild(summary);
     header.appendChild(toggle);
-    header.addEventListener('click', () => {
-      const updated = this.deps.toggleToolCall(call.call_id);
-      if (updated !== undefined) this.fillToolCard(card, updated);
-    });
-    card.appendChild(header);
 
+    const body = doc.createElement('div');
+    body.className = 'ark-trace-body';
+
+    root.appendChild(header);
+    root.appendChild(body);
+
+    const trace: Trace = { root, summary, toggle, body, total: 0, failures: 0, steps: this.lastStep };
+    this.setTraceOpen(trace, open);
+    header.addEventListener('click', () => {
+      this.setTraceOpen(trace, !root.classList.contains('ark-trace-open'));
+    });
+    return trace;
+  }
+
+  private setTraceOpen(trace: Trace, open: boolean): void {
+    trace.root.classList.toggle('ark-trace-open', open);
+    trace.root.querySelector('.ark-trace-header')?.setAttribute('aria-expanded', String(open));
+    trace.toggle.textContent = open ? '▾' : '▸';
+  }
+
+  private refreshTraceHeader(trace: Trace): void {
+    trace.summary.textContent = traceSummary(trace.steps, trace.total, trace.failures);
+    trace.root.classList.toggle('ark-trace-failed', trace.failures > 0);
+  }
+
+  private appendStep(trace: Trace, call: ToolCall): void {
+    const doc = this.doc;
+    const stepEl = doc.createElement('div');
+    stepEl.className = 'ark-trace-step';
+    stepEl.dataset.callId = call.call_id;
+    this.fillStep(stepEl, call);
+    trace.body.appendChild(stepEl);
+    this.stepEls.set(call.call_id, stepEl);
+    trace.total += 1;
+    if (call.result?.ok === false) trace.failures += 1;
+  }
+
+  /** Render one step: a one-line summary, plus the raw arguments and result when expanded. */
+  private fillStep(stepEl: HTMLElement, call: ToolCall): void {
+    const doc = stepEl.ownerDocument;
+    const { server } = splitTool(call.tool);
+    const args = summariseArguments(call.arguments);
+    const result = call.result;
+    const failed = result !== undefined && !result.ok;
+    this.calls.set(call.call_id, call);
+
+    stepEl.dataset.status = result === undefined ? 'running' : failed ? 'error' : 'ok';
+    stepEl.replaceChildren();
+
+    const head = doc.createElement('button');
+    head.className = 'ark-trace-step-head';
+    head.setAttribute('type', 'button');
+    head.setAttribute('aria-expanded', String(call.expanded));
+
+    const label = doc.createElement('span');
+    label.className = 'ark-trace-step-label';
+    label.textContent = toolLabel(call.tool);
+    if (server !== null) label.title = call.tool;
+
+    const detail = doc.createElement('span');
+    detail.className = 'ark-trace-step-detail';
+    // One line, always: the arguments, or the first line of the failure, so a failure is visible
+    // without expanding anything.
+    detail.textContent = failed ? firstLine(result?.result ?? '') : args;
+
+    const duration = doc.createElement('span');
+    duration.className = 'ark-trace-step-dur';
+    duration.textContent = formatDuration(result?.durationMs);
+
+    head.appendChild(label);
+    head.appendChild(detail);
+    head.appendChild(duration);
+    head.addEventListener('click', () => {
+      const updated = this.deps.toggleToolCall(call.call_id);
+      if (updated !== undefined) this.fillStep(stepEl, updated);
+    });
+    stepEl.appendChild(head);
     if (!call.expanded) return;
 
-    const args = doc.createElement('div');
-    args.className = 'ark-tool-call-args';
-    args.textContent = call.arguments;
-    card.appendChild(args);
+    const argsEl = doc.createElement('div');
+    argsEl.className = 'ark-trace-step-args';
+    argsEl.textContent = call.arguments === '' ? '（无参数）' : call.arguments;
+    stepEl.appendChild(argsEl);
 
-    const result = call.result;
     if (result === undefined) return;
     const resultEl = doc.createElement('div');
-    resultEl.className = `ark-tool-result ${result.ok ? 'ark-tool-result-ok' : 'ark-tool-result-error'}`;
+    resultEl.className = `ark-trace-step-result ${result.ok ? 'ark-trace-step-result-ok' : 'ark-trace-step-result-error'}`;
     // Tool output is plain text (paths, line numbers, raw note bodies), not markdown.
-    resultEl.textContent = result.result;
+    resultEl.textContent = result.result === '' ? '（无输出）' : result.result;
     this.deps.linkify(resultEl);
-    card.appendChild(resultEl);
+    stepEl.appendChild(resultEl);
   }
+}
+
+function firstLine(text: string): string {
+  const line = text.trim().split('\n')[0] ?? '';
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }

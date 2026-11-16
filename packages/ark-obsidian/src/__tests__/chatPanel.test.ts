@@ -138,61 +138,127 @@ describe('ensureLiveBubble', () => {
   });
 });
 
-describe('tool cards', () => {
+describe('the trace', () => {
   const call: ToolCall = {
     call_id: 'c1',
-    tool: 'search',
-    arguments: '{"query":"x"}',
+    tool: 'mcp__ark-core__search',
+    arguments: '{"query":"三体"}',
     expanded: false,
   };
 
-  it('appends a card and fills the result in place', () => {
+  function header(msgEl: HTMLElement): string {
+    return msgEl.querySelector('.ark-trace-summary')?.textContent ?? '';
+  }
+
+  it('appends one step per call and fills the result into it', () => {
     const { panel } = makePanel();
     const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
-    panel.addToolCall({ ...call, expanded: true });
+    panel.addToolCall(call);
 
-    const card = msgEl.querySelector('.ark-tool-call')!;
-    expect(card.querySelector('.ark-tool-call-header')?.textContent).toBe('search▼');
-    expect(card.querySelector('.ark-tool-call-args')?.textContent).toBe('{"query":"x"}');
-    expect(card.querySelector('.ark-tool-result')).toBeNull();
+    const step = msgEl.querySelector('.ark-trace-step')!;
+    expect(msgEl.querySelectorAll('.ark-trace')).toHaveLength(1);
+    // Named the way the user reads it, not `mcp__ark-core__search`.
+    expect(step.querySelector('.ark-trace-step-label')?.textContent).toBe('检索');
+    expect(step.querySelector('.ark-trace-step-detail')?.textContent).toBe('query=三体');
+    expect(step.getAttribute('data-status')).toBe('running');
+    expect(header(msgEl)).toBe('运行轨迹 · 1 次工具');
 
-    panel.setToolResult({ ...call, expanded: true, result: { ok: true, result: 'found 3 notes' } });
+    panel.setToolResult({ ...call, result: { ok: true, result: '3 notes' } });
 
-    // Same element, now carrying the result: nothing was rebuilt.
-    expect(msgEl.querySelector('.ark-tool-call')).toBe(card);
-    expect(card.querySelector('.ark-tool-result')?.textContent).toBe('found 3 notes');
+    // Same element, filled in place: nothing was rebuilt.
+    expect(msgEl.querySelector('.ark-trace-step')).toBe(step);
+    expect(step.getAttribute('data-status')).toBe('ok');
   });
 
-  it('keeps a collapsed card collapsed until it is toggled open', () => {
+  it('says a step failed without being expanded', () => {
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall(call);
+    panel.setToolResult({ ...call, result: { ok: false, result: 'Error: no such note\nmore' } });
+
+    const step = msgEl.querySelector('.ark-trace-step')!;
+    expect(step.getAttribute('data-status')).toBe('error');
+    // The failure's first line is the row's detail, because a folded trace of a failed turn must
+    // still say what broke.
+    expect(step.querySelector('.ark-trace-step-detail')?.textContent).toBe('Error: no such note');
+    expect(header(msgEl)).toBe('运行轨迹 · 1 次工具 · 1 次失败');
+  });
+
+  it('counts a failure once, not on every refill', () => {
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall(call);
+    const failed = { ...call, result: { ok: false, result: 'boom' } };
+    panel.setToolResult(failed);
+    panel.setToolResult(failed);
+
+    expect(header(msgEl)).toBe('运行轨迹 · 1 次工具 · 1 次失败');
+  });
+
+  it('reveals arguments and result only when the step is opened', () => {
     const { panel, toggleToolCall } = makePanel();
     const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
     panel.addToolCall(call);
+    panel.setToolResult({ ...call, result: { ok: true, result: '3 notes' } });
 
-    const card = msgEl.querySelector('.ark-tool-call')!;
-    expect(card.querySelector('.ark-tool-call-header')?.textContent).toBe('search▶');
-    expect(card.querySelector('.ark-tool-call-args')).toBeNull();
+    expect(msgEl.querySelector('.ark-trace-step-result')).toBeNull();
 
-    panel.setToolResult({ ...call, result: { ok: true, result: 'found 3 notes' } });
-    expect(card.querySelector('.ark-tool-result')).toBeNull();
-
-    // The result is held by the model, so opening the card reveals it.
-    toggleToolCall.mockReturnValue({ ...call, expanded: true, result: { ok: true, result: 'found 3 notes' } });
-    (card.querySelector('.ark-tool-call-header') as HTMLElement).click();
-    expect(card.querySelector('.ark-tool-result')?.textContent).toBe('found 3 notes');
-  });
-
-  it('shows arguments once expanded and re-fills on toggle', () => {
-    const { panel, toggleToolCall } = makePanel();
-    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
-    panel.addToolCall(call);
-
-    toggleToolCall.mockReturnValue({ ...call, expanded: true, result: { ok: true, result: 'r' } });
-    const card = msgEl.querySelector<HTMLElement>('.ark-tool-call')!;
-    (card.querySelector('.ark-tool-call-header') as HTMLElement).click();
+    toggleToolCall.mockReturnValue({ ...call, expanded: true, result: { ok: true, result: '3 notes' } });
+    (msgEl.querySelector('.ark-trace-step-head') as HTMLElement).click();
 
     expect(toggleToolCall).toHaveBeenCalledWith('c1');
-    expect(card.querySelector('.ark-tool-call-args')?.textContent).toBe('{"query":"x"}');
-    expect(card.querySelector('.ark-tool-call-header')?.textContent).toBe('search▼');
+    const step = msgEl.querySelector('.ark-trace-step')!;
+    expect(step.querySelector('.ark-trace-step-args')?.textContent).toBe('{"query":"三体"}');
+    expect(step.querySelector('.ark-trace-step-result')?.textContent).toBe('3 notes');
+  });
+
+  it('folds itself when the turn ends cleanly, and stays open when it did not', () => {
+    const clean = makePanel();
+    const cleanMsg = clean.panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    clean.panel.addToolCall(call);
+    clean.panel.addToolCall({ ...call, call_id: 'c2' });
+    clean.panel.setStep(4);
+    expect(cleanMsg.querySelector('.ark-trace')!.classList.contains('ark-trace-open')).toBe(true);
+    expect(header(cleanMsg)).toBe('运行轨迹 · 4 步 · 2 次工具');
+
+    clean.panel.finishTurn();
+    expect(cleanMsg.querySelector('.ark-trace')!.classList.contains('ark-trace-open')).toBe(false);
+    expect(cleanMsg.querySelector('.ark-trace-toggle')?.textContent).toBe('▸');
+
+    const broken = makePanel();
+    const brokenMsg = broken.panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    broken.panel.addToolCall(call);
+    broken.panel.setToolResult({ ...call, result: { ok: false, result: 'boom' } });
+    broken.panel.finishTurn();
+    expect(brokenMsg.querySelector('.ark-trace')!.classList.contains('ark-trace-open')).toBe(true);
+  });
+
+  it('opens and closes on a click of its header', () => {
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall(call);
+
+    const trace = msgEl.querySelector<HTMLElement>('.ark-trace')!;
+    const toggle = msgEl.querySelector<HTMLElement>('.ark-trace-header')!;
+    toggle.click();
+    expect(trace.classList.contains('ark-trace-open')).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    toggle.click();
+    expect(trace.classList.contains('ark-trace-open')).toBe(true);
+  });
+
+  it('restores a trace folded for a turn that was already on screen', () => {
+    const { root, panel } = makePanel();
+    const restored = assistant('answer', [
+      { ...call, result: { ok: true, result: '3 notes' } },
+      { ...call, call_id: 'c2', tool: 'mcp__ark-core__read' },
+    ]);
+    panel.appendMessage(restored, { animate: false });
+
+    const trace = root.querySelector('.ark-trace')!;
+    expect(trace.classList.contains('ark-trace-open')).toBe(false);
+    expect(trace.querySelectorAll('.ark-trace-step')).toHaveLength(2);
+    expect(trace.querySelector('.ark-trace-summary')?.textContent).toBe('运行轨迹 · 2 次工具');
   });
 
   it('ignores a result for an unknown call', () => {

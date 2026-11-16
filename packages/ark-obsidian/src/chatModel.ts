@@ -4,11 +4,18 @@
 
 import type { ArkSnapshotEvent, ChatMessage, SSEEvent } from './chatClient';
 
+export interface ToolResult {
+  ok: boolean;
+  result: string;
+  /** How long the tool ran, when the server reports it. */
+  durationMs?: number;
+}
+
 export interface ToolCall {
   call_id: string;
   tool: string;
   arguments: string;
-  result?: { ok: boolean; result: string };
+  result?: ToolResult;
   expanded: boolean;
 }
 

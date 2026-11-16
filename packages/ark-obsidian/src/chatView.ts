@@ -469,6 +469,9 @@ export class ChatView extends ItemView {
       }
 
       case 'ark.snapshot':
+        // The snapshot is the only event that says how many model steps a turn has taken, so the
+        // trace header can count them without a separate event type.
+        if (typeof event.step === 'number') this.panel.setStep(event.step);
         this.syncToolbar();
         return;
 
