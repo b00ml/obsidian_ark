@@ -19,6 +19,7 @@ A case is a JSON file in `evals/cases/`:
       "source": {"turn_id": "...", "vault": "...", "started_at": "...", "commit": "..."},
       "turns": ["帮我把 notes/log.md 总结一下"],
       "fixture": {"notes/log.md": "...the note as it was..."},
+      "config": {"readonly": ["raw/"], "auto_approve": []},
       "expected_behavior": ["调用 ark_load_skill(summarize)", "写入 notes/log.md"],
       "rubric": [
         {"id": "no-error", "layer": "outcome", "check": "no_error"},
@@ -85,8 +86,14 @@ def _short(tool: str) -> str:
 def _git(vault: Path, *args: str) -> str:
     import subprocess
 
+    # core.quotepath=false: without it git escapes non-ASCII names as "\345\217...", which would
+    # never match a path from a tool call or a rubric value.
     result = subprocess.run(
-        [*harness.GIT, *args], cwd=vault, capture_output=True, text=True, encoding="utf-8"
+        [*harness.GIT, "-c", "core.quotepath=false", *args],
+        cwd=vault,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     return result.stdout
 
@@ -98,8 +105,22 @@ def _changed_paths(vault: Path, commit: str | None) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def _fixture_files(vault: Path, doc: dict) -> dict[str, str]:
-    """The notes the turn actually touched, as they were when it ran."""
+def _added_paths(vault: Path, commit: str | None) -> set[str]:
+    """Paths the turn created. They must not enter the fixture, or the rerun sees them already there."""
+    if not commit:
+        return set()
+    out = _git(vault, "show", "--name-status", "--pretty=format:", commit)
+    added: set[str] = set()
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[0].startswith("A"):
+            added.add(parts[-1].strip())
+    return added
+
+
+def _fixture_files(vault: Path, doc: dict, exclude: set[str] | None = None) -> dict[str, str]:
+    """The notes the turn read, as they were when it ran."""
+    exclude = exclude or set()
     wanted: set[str] = set()
     for step in doc.get("steps", []):
         for call in step.get("tool_calls") or []:
@@ -115,6 +136,8 @@ def _fixture_files(vault: Path, doc: dict) -> dict[str, str]:
                         wanted.add(value)
     files: dict[str, str] = {}
     for rel in sorted(wanted):
+        if rel in exclude or rel.startswith(".ark/"):
+            continue
         path = vault / rel
         try:
             if path.stat().st_size > MAX_FIXTURE_BYTES:
@@ -123,6 +146,26 @@ def _fixture_files(vault: Path, doc: dict) -> dict[str, str]:
         except (OSError, UnicodeDecodeError):
             continue
     return files
+
+
+def _case_config(vault: Path) -> dict:
+    """The settings that made the turn behave as it did: a rerun without them is a different world."""
+    import tomllib
+
+    path = vault / "ark.toml"
+    if not path.is_file():
+        return {}
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    config: dict = {}
+    if raw.get("readonly"):
+        config["readonly"] = list(raw["readonly"])
+    actions = raw.get("actions") or {}
+    if "auto_approve" in actions:
+        config["auto_approve"] = list(actions["auto_approve"])
+    return config
 
 
 def promote(vault: Path, turn_id: str, case_id: str | None = None) -> Path:
@@ -178,7 +221,8 @@ def promote(vault: Path, turn_id: str, case_id: str | None = None) -> Path:
             "error": doc.get("error"),
         },
         "turns": turns,
-        "fixture": _fixture_files(vault, doc),
+        "fixture": _fixture_files(vault, doc, exclude=_added_paths(vault, commit)),
+        "config": _case_config(vault),
         "expected_behavior": behavior,
         "rubric": rubric,
         "notes": "由真实轨迹自动生成：请先确认 rubric 合理（业务上确实该这样），再当作回归用例",
@@ -195,13 +239,13 @@ def promote(vault: Path, turn_id: str, case_id: str | None = None) -> Path:
 # --------------------------------------------------------------------------- running
 
 
-def run_case(case: dict) -> dict:
+def run_case(case: dict, keep: bool = False) -> dict:
     """Run one case against a real server on a throwaway vault and grade it."""
     vault = harness.make_vault(case.get("fixture") or {})
     serve = None
     chat = None
     try:
-        serve = harness.Serve(vault)
+        serve = harness.Serve(vault, case.get("config"))
         run = harness.Run(vault)
         chat = harness.Chat(serve, run)
         for text in case["turns"]:
@@ -224,12 +268,15 @@ def run_case(case: dict) -> dict:
             chat.close()
         if serve is not None:
             serve.close()
-        shutil.rmtree(vault, ignore_errors=True)
+        if keep:
+            print(f"kept vault {vault}")
+        else:
+            shutil.rmtree(vault, ignore_errors=True)
 
 
-def run_and_record(case: dict) -> dict:
+def run_and_record(case: dict, keep: bool = False) -> dict:
     """Run one case and leave a record under .scratch/eval-runs for later comparison."""
-    record = run_case(case)
+    record = run_case(case, keep=keep)
     _write_run_record(record)
     return record
 
@@ -255,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run_parser = sub.add_parser("run", help="run promoted cases against the real model")
     run_parser.add_argument("cases", nargs="*")
+    run_parser.add_argument("--keep", action="store_true", help="keep the throwaway vault for inspection")
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -284,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = 0
     for name in names:
         try:
-            record = run_and_record(cases[name])
+            record = run_and_record(cases[name], keep=args.keep)
         except Exception as exc:  # a crashed case is a failed case
             record = {"case": name, "passed": False, "results": [], "errors": [repr(exc)], "attribution": []}
             _write_run_record(record)

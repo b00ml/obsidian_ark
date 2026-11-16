@@ -68,7 +68,15 @@ class Run:
         return [json.loads(x) for x in text.splitlines() if x.strip()]
 
     def git(self, *args: str) -> str:
-        r = subprocess.run(["git", *args], cwd=self.vault, capture_output=True, text=True, encoding="utf-8")
+        # core.quotepath=false: git escapes non-ASCII paths as "\345\217..." by default, which would
+        # never match a rubric value such as a Chinese note name.
+        r = subprocess.run(
+            ["git", "-c", "core.quotepath=false", *args],
+            cwd=self.vault,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
         return r.stdout
 
 
@@ -96,8 +104,16 @@ def make_vault(files: dict[str, str]) -> Path:
     return vault
 
 
-def ark_toml(vault: Path, port: int) -> str:
-    lines = [f'vault = "{vault.as_posix()}"', "", "[core]", f'listen = "127.0.0.1:{port}"']
+def _toml_list(values: list[str]) -> str:
+    return "[" + ", ".join(f'"{value}"' for value in values) + "]"
+
+
+def ark_toml(vault: Path, port: int, config: dict | None = None) -> str:
+    config = config or {}
+    lines = [f'vault = "{vault.as_posix()}"']
+    if config.get("readonly"):
+        lines.append(f'readonly = {_toml_list(list(config["readonly"]))}')
+    lines += ["", "[core]", f'listen = "127.0.0.1:{port}"']
     if os.environ.get("ARK_TRACE"):
         lines.append(f'trace = "{os.environ["ARK_TRACE"]}"')
     lines.append("")
@@ -110,19 +126,21 @@ def ark_toml(vault: Path, port: int) -> str:
     if os.environ.get("ARK_EXTRACT_API_BASE"):
         lines.append(f'extract_api_base = "{os.environ["ARK_EXTRACT_API_BASE"]}"')
     lines += ["", "[budget.agent]", "session_tokens = 300000", "daily_tokens = 1000000",
-              "", "[budget.extract]", "daily_tokens = 200000", ""]
-    return "\n".join(lines)
+              "", "[budget.extract]", "daily_tokens = 200000"]
+    if "auto_approve" in config:
+        lines += ["", "[actions]", f'auto_approve = {_toml_list(list(config["auto_approve"]))}']
+    return "\n".join(lines) + "\n"
 
 
 class Serve:
     """A real `ark serve` on a throwaway vault; closing it stops the process."""
 
-    def __init__(self, vault: Path) -> None:
+    def __init__(self, vault: Path, config: dict | None = None) -> None:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         self.vault = vault
-        (vault / "ark.toml").write_text(ark_toml(vault, self.port), encoding="utf-8")
+        (vault / "ark.toml").write_text(ark_toml(vault, self.port, config), encoding="utf-8")
         subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=vault, check=True, capture_output=True)
         env_text = (vault / ".env").read_text(encoding="utf-8")
         self.token = next(x.split("=", 1)[1].strip() for x in env_text.splitlines() if x.startswith("ARK_TOKEN="))
@@ -223,10 +241,11 @@ class Chat:
 
 
 @contextlib.contextmanager
-def session(files: dict[str, str], approve: Callable[[dict], bool] = lambda p: True):
+def session(files: dict[str, str], approve: Callable[[dict], bool] = lambda p: True,
+            config: dict | None = None):
     """A throwaway vault, a real `ark serve` on it, and a Chat; all torn down on exit."""
     vault = make_vault(files)
-    serve = Serve(vault)
+    serve = Serve(vault, config)
     run = Run(vault)
     chat = Chat(serve, run, approve)
     try:

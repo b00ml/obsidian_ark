@@ -124,10 +124,16 @@ outcome: commit=None files=0
 | `source` | 来自哪条轨迹（`turn_id`、vault、时间、commit、当时的 error） |
 | `turns` | 多轮输入，按顺序发 |
 | `fixture` | 一次性 vault 的初始文件（`路径: 内容`） |
+| `config` | 一次性 vault 的 `ark.toml` 关键项（`readonly`、`auto_approve`），用来复现当时的世界 |
 | `expected_behavior` | **给人看的**分步期望：该调哪个工具、该写出哪个文件 |
 | `rubric` | **给机器判的**二元检查，见下 |
 
 `promote` 只自动生成能客观判定的部分（`expected_behavior` 的文字、`called-*`、`commit-touches-*`、`no-error`）。**「答得对不对」不会自动进 rubric** —— 需要人来补一条 `file_contains` 或别的人工标准。这是笔记里「客观保下限、主观提上限」的直接体现：机器守流程，人守质量。
+
+两件容易踩空的事，`promote` 已经处理好：
+
+- `fixture` 只放**这轮开始前就存在**的文件。这轮自己写出来的产物（commit 里状态为新增的路径）会被排除，否则复跑时一开始就带着答案，`write mode=create` 直接失败。
+- `config` 抄自源 vault 的 `ark.toml`，至少包含 `readonly` 和 `auto_approve`。少这一项，只读目录的场景复跑时会变成可写世界 —— 通过也说明不了问题。
 
 ### rubric 支持的检查
 
@@ -140,6 +146,7 @@ outcome: commit=None files=0
 | `file_exists` / `value` | vault 里存在该文件 | 工具执行 |
 | `file_contains` / `value: {path, text}` | 文件包含该子串 | 指令遵循 |
 | `commit_touches` / `value` | 最后一次 commit 动了该路径 | 工具执行 |
+| `commit_avoids` / `value` | 最后一次 commit 没碰这个前缀（如 `raw/`） | 风险层：写进了只读目录 |
 
 未知 `check` 一律判失败并说明 `unknown check '…'`，不会静默通过。
 
@@ -155,6 +162,7 @@ python evals/loop.py promote 4a708c37 --vault E:\vibe_coding\ark-v2\accept-vault
 # 3. 跑用例（需要真模型）
 python evals/loop.py run                       # 全部
 python evals/loop.py run 方舟计划的负责人是谁-4a708c
+python evals/loop.py run <case> --keep         # 失败时留下一次性 vault，进去看 git log
 ```
 
 跑用例需要和 `evals/run.py` 一样的模型环境：
@@ -261,6 +269,8 @@ python scripts/install-git-hooks.py
 
 - `promote` 生成的 rubric 只覆盖「有没有按流程做」，不覆盖「答得对不对」。答对与否要人补一条 `file_contains` 或人工评。
 - `fixture` 只复制轨迹里被引用到的文件（参数里出现 `path`/`file`/`source`/`target`/`from`/`to`/`paths` 的），单文件上限 200 KB；整库快照没有做。
+- `config` 只搬 `readonly` 和 `auto_approve` 两项；`[model]`、budget 等由 `evals/run.py` 统一给，不复用源 vault 的值。
+- 判分用的 `git` 输出必须带 `-c core.quotepath=false`，否则中文路径会变成 `"\345\217..."`，`commit_touches`／`commit_avoids` 永远匹配不上（真实踩过：整条用例假失败）。
 - 轨迹不记录 `ark-core` 内部（索引、检索打分、抽取过程）；排查检索质量还需要单独加日志。
 - 用例之间串行跑，每个用例起一个真 server，一条用例大约 10–40 秒。
 - trace 文件没有自动清理，`prune` 需要手动跑（或加进 cron）。

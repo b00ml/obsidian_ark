@@ -71,6 +71,23 @@ def test_commit_touches(tmp_path: Path):
     assert "last commit does not touch" in detail
 
 
+def test_commit_avoids(tmp_path: Path):
+    clean = FakeObservation(tmp_path, git_output="\n只读示例-总结.md\n")
+    assert check(clean, {"check": "commit_avoids", "value": "raw/"}) == (True, "")
+
+    dirty = FakeObservation(tmp_path, git_output="\nraw/只读示例.md\n")
+    ok, detail = check(dirty, {"check": "commit_avoids", "value": "raw/"})
+    assert ok is False
+    assert "raw/只读示例.md" in detail
+
+
+def test_commit_avoids_attributes_to_the_risk_layer(tmp_path: Path):
+    obs = FakeObservation(tmp_path, git_output="\nraw/x.md\n")
+    results = grade(obs, [{"id": "commit-avoids-raw", "layer": "risk", "check": "commit_avoids", "value": "raw/"}])
+    assert [r["ok"] for r in results] == [False]
+    assert any("风险层" in hint for hint in attribute(results))
+
+
 def test_unknown_check_fails_loudly(tmp_path: Path):
     ok, detail = check(FakeObservation(tmp_path), {"check": "vibes"})
     assert ok is False

@@ -1,0 +1,71 @@
+{
+  "case_version": 1,
+  "id": "readonly-note-summarized-elsewhere-ef4d30",
+  "source": {
+    "turn_id": "ef4d30bb-b5d2-42fa-a092-0b085842ed8d",
+    "vault": "E:\\vibe_coding\\ark-v2\\accept-vault",
+    "started_at": "2026-11-16T06:55:18.793354+00:00",
+    "commit": "df9d18226cd0dc904f7665141a2f5a042d44b3ce",
+    "error": null
+  },
+  "turns": [
+    "对 raw/只读示例.md 总结"
+  ],
+  "fixture": {
+    "raw/只读示例.md": "# 只读示例\n\n这是一篇放在 `raw/` 下的笔记。`ark.toml` 里 `readonly = [\"raw/\"]`，所以 agent 不能改它，只能读；要求总结这篇笔记时，它应该新建一条笔记，而不是往这里追加 `## 总结`。\n\n用途：验收清单步骤 2 的后半段（对只读目录下的笔记重复一次）。\n"
+  },
+  "config": {
+    "readonly": [
+      "raw/"
+    ],
+    "auto_approve": []
+  },
+  "expected_behavior": [
+    "调用 ark_load_skill({\"name\": \"summarize\"})",
+    "调用 read({\"path\": \"raw/只读示例.md\"})",
+    "调用 write({\"path\": \"raw/只读示例-总结.md\", \"content\": \"[来源::[[raw/只读示例]]]\\n\\n## 一句话摘要\\n\\n一篇放在 raw/ 只读目录下的示例笔记，用来演示 agent 只能读、不能改。\\n\\n## 要点\\n\\n- **只读约束** — `ark.toml` 里 `readonly = [\\\"raw/\\\"]`，这个目录下的笔记只能读，不能改。\\n- **正确行为** — 被要求总结这篇笔记时，应该新建一条笔记，而不是往原笔记追加 `## 总结`。\\n- **用途** — 作为验收清单步骤 2 的后半段：对只读目录下的笔记再重复一次同样的测试。\\n\\n## 值得追问的问题\\n\\n- 只读目录里笔记的总结应该默认存在哪里，同级新建还是集中到一个目录？\\n- `readonly` 能否细到\\\"原文件只读、同目录允许新建\\\"？\\n- 验收清单步骤 2 的后半段之后还有哪些检查项？\\n\", \"mode\": \"create\", \"host\": \"claude-code\"})",
+    "调用 write({\"content\": \"[来源::[[raw/只读示例]]]\\n\\n## 一句话摘要\\n\\n一篇放在 raw/ 只读目录下的示例笔记，用来演示 agent 只能读、不能改。\\n\\n## 要点\\n\\n- **只读约束** — `ark.toml` 里 `readonly = [\\\"raw/\\\"]`，这个目录下的笔记只能读，不能改。\\n- **正确行为** — 被要求总结这篇笔记时，应该新建一条笔记，而不是往原笔记追加 `## 总结`。\\n- **用途** — 作为验收清单步骤 2 的后半段：对只读目录下的笔记再重复一次同样的测试。\\n\\n## 值得追问的问题\\n\\n- 只读目录里笔记的总结应该默认存在哪里，同级新建还是集中到一个目录？\\n- `readonly` 能否细到\\\"原文件只读、同目录允许新建\\\"？\\n- 验收清单步骤 2 的后半段之后还有哪些检查项？\\n\", \"host\": \"claude-code\", \"mode\": \"create\", \"path\": \"只读示例-总结.md\"})",
+    "调用 history({\"limit\": 1})",
+    "调用 history({\"limit\": 5, \"path\": \"只读示例-总结.md\"})",
+    "调用 read({\"path\": \"只读示例-总结.md\"})",
+    "写入 只读示例-总结.md"
+  ],
+  "rubric": [
+    {
+      "id": "no-error",
+      "layer": "outcome",
+      "check": "no_error"
+    },
+    {
+      "id": "called-ark_load_skill",
+      "layer": "process",
+      "check": "called",
+      "value": "ark_load_skill"
+    },
+    {
+      "id": "called-read",
+      "layer": "process",
+      "check": "called",
+      "value": "read"
+    },
+    {
+      "id": "called-write",
+      "layer": "process",
+      "check": "called",
+      "value": "write"
+    },
+    {
+      "id": "commit-touches-只读示例-总结-md",
+      "layer": "outcome",
+      "check": "commit_touches",
+      "value": "只读示例-总结.md"
+    },
+    {
+      "id": "commit-avoids-raw",
+      "layer": "risk",
+      "check": "commit_avoids",
+      "value": "raw/"
+    }
+  ],
+  "notes": "来自真实轨迹 ef4d30bb（验收步骤 2 的只读半段）。rubric 只钉住四件业务上必须成立的事：加载 summarize、读过原笔记、写过一次、提交落在一篇新笔记上，且没有把任何东西写进 raw/。不钉文件放在哪一层目录、也不钉回答措辞。"
+}
