@@ -127,7 +127,9 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         assert "## 今日到期" in context
         scan_rows = wait_for_commits(server, hand_commits)  # the write and its commit are separate moments
         assert len(scan_rows) == 1
-        assert touched_files(server, scan_rows[0][0]) == ["Ark 工作区/tasks/context.md"]
+        # the adopting scan's snapshot carries its scheduler.md handled-through save too
+        assert touched_files(server, scan_rows[0][0]) == [
+            "Ark 工作区/tasks/context.md", "Ark 工作区/tasks/scheduler.md"]
 
         # an unchanged context is never written: no content change, no snapshot
         settled, settle_commits = read_context(server), commits(server)
@@ -157,7 +159,8 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         "create_snapshot_files": sorted([created["path"], "Ark 工作区/tasks/context.md"]),
         "create_context_sections": ["## 今日到期", "## 已逾期"],
         "done_snapshot_files": sorted([created["path"], "Ark 工作区/tasks/context.md"]),
-        "manual_edit_scan_snapshot_files": ["Ark 工作区/tasks/context.md"],
+        "manual_edit_scan_snapshot_files": ["Ark 工作区/tasks/context.md",
+                                            "Ark 工作区/tasks/scheduler.md"],
         "unchanged_no_snapshot": [True, True],
     }
 

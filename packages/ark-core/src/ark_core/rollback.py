@@ -143,7 +143,9 @@ def register(mcp: MCPServer, config: Config) -> None:
         """Undo Ark commits with `git revert`: one `commit`, or the range `from`..`to` (inclusive).
 
         Each undo is a new commit, so history is never rewritten and an undo can be undone.
-        A range is reverted newest to oldest.
+        A range is reverted newest to oldest. Undoing a snapshot that carried notification
+        receipts or pending reminders can make them pending again, so those reminders may
+        be delivered once more.
         """
         if commit is not None and (from_ is not None or to is not None):
             raise ToolError("pass either `commit`, or `from` and `to`")

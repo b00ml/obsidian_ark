@@ -427,13 +427,16 @@ async def setup(ctx):
     except Exception as e:
         LOG.warning("startup notification round failed: %s", e)
 
-    async def scan():
-        await sync_today(ctx)
-        await ctx.notify(current)
-
-    ctx.schedule("scan", "* * * * *", scan)
-
     try:
         await sync_today(ctx)  # the startup sync; a refused write must not disable the plugin
     except Exception as e:
         LOG.warning("startup today-context sync failed: %s", e)
+
+    async def scan():
+        await sync_today(ctx)
+        await ctx.notify(current)
+
+    # registered last, so the catch-up run can never race the startup writes over
+    # context.md; reminders default to catch-up, so downtime folds into exactly one scan
+    # whose handled-through progress lives in scheduler.md
+    ctx.schedule("scan", "* * * * *", scan, catch_up=True)

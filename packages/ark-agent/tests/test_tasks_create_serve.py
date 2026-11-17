@@ -45,16 +45,31 @@ def wallbuster_home(tmp_path, monkeypatch):
 
 
 def commits(server, source=None):
-    """Ark operations in git history (snapshots of the user's own edits are not operations)."""
-    out = subprocess.check_output(["git", "log", "--format=%H%x09%s"], cwd=server.vault, text=True)
+    """Ark operation snapshots that did work, newest first.
+
+    Snapshots of the user's own edits are not operations, and the handled-through save of
+    a catch-up-enabled schedule is progress, not work: a snapshot touching only its
+    scheduler.md is excluded, so assertions stay about work across scan boundaries.
+    """
+    out = subprocess.check_output(
+        ["git", "-c", "core.quotepath=off", "log", "--format=%H%x09%s", "--name-only"],
+        cwd=server.vault, text=True)
     rows = []
     for line in out.splitlines():
-        sha, subject = line.split("\t", 1)
+        sha, tab, subject = line.partition("\t")
+        if tab and len(sha) == 40:
+            rows.append((sha, subject, []))  # a commit header; its file lines follow
+        elif rows and line:
+            rows[-1][2].append(line)
+    kept = []
+    for sha, subject, files in rows:
         prefix = f"ark({source}):" if source is not None else "ark("
         if not subject.startswith(prefix) or "): snapshot " in subject:
             continue
-        rows.append((sha, subject))
-    return rows
+        if len(files) == 1 and files[0].endswith("/scheduler.md"):
+            continue  # pure handled-through progress of a catch-up-enabled schedule
+        kept.append((sha, subject))
+    return kept
 
 
 def touched_files(server, sha):
@@ -64,9 +79,13 @@ def touched_files(server, sha):
 
 
 def vault_files(server):
-    """Markdown files in the working tree, vault-relative; the user's view of the data."""
+    """Markdown files in the working tree, vault-relative; the user's view of the data.
+
+    A schedule's `scheduler.md` progress note is mechanism state rather than task data,
+    so it is not part of this view - the catch-up-enabled scan keeps one in every
+    plugin's data directory."""
     return sorted(p.relative_to(server.vault).as_posix() for p in server.vault.rglob("*.md")
-                  if not ({".git", ".ark"} & set(p.parts)))
+                  if not ({".git", ".ark"} & set(p.parts)) and p.name != "scheduler.md")
 
 
 TASK = """---
