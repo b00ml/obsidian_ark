@@ -22,7 +22,7 @@ PARENT_TASK = """---
 id: parent-one
 title: Ship the M2B review
 status: doing
-due_at: '2026-11-20T09:00:00+08:00'
+due_at: '2099-01-07T09:00:00+08:00'
 parent: null
 ---
 Break the review into steps.
@@ -63,7 +63,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         assert split["parent"]["id"] == "parent-one"
         assert split["parent"]["title"] == "Ship the M2B review"
         assert split["parent"]["status"] == "doing"  # the parent is never marked done
-        assert split["parent"]["due_at"] == "2026-11-20T09:00:00+08:00"
+        assert split["parent"]["due_at"] == "2099-01-07T09:00:00+08:00"
         assert split["parent"]["body"] == "Break the review into steps.\n"
         assert [t["title"] for t in split["tasks"]] == ["Collect review feedback", "Draft the summary"]
         for record in split["tasks"]:

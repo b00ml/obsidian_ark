@@ -40,16 +40,16 @@ def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_mani
         grandchild = http.post("/v1/plugins/tasks/tasks", json={"title": "Grandchild"}).json()
         assert len(commits(server, "plugin:tasks")) == 3  # startup context snapshot + two creates
 
-        saved = patch(http, "parent-one", due_at="2026-11-25T18:00:00+08:00",
+        saved = patch(http, "parent-one", due_at="2099-01-04T18:00:00+08:00",
                       description="Edited parent body.\n")
         assert saved.status_code == 200, saved.text
         record = saved.json()
         assert record["id"] == "parent-one" and record["title"] == "Handwritten parent"
         assert record["status"] == "todo" and record["parent"] is None
-        assert record["due_at"] == "2026-11-25T18:00:00+08:00" and record["body"] == "Edited parent body.\n"
+        assert record["due_at"] == "2099-01-04T18:00:00+08:00" and record["body"] == "Edited parent body.\n"
         assert record["path"].startswith("Ark 工作区/tasks/")
         text = (server.vault / record["path"]).read_text(encoding="utf-8")
-        assert "status: todo" in text and "2026-11-25T18:00:00+08:00" in text
+        assert "status: todo" in text and "2099-01-04T18:00:00+08:00" in text
         assert "custom: keep" in text  # unknown frontmatter survives the update
         assert text.endswith("Edited parent body.\n")
 
@@ -69,11 +69,11 @@ def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_mani
         assert json.loads(external.content[0].text) == listed
 
         via_mcp = mcp(server, "tasks_update_task", {
-            "id": grandchild["id"], "changes": {"due_at": "2026-11-26T09:30:00+05:00"}})
+            "id": grandchild["id"], "changes": {"due_at": "2099-01-05T09:30:00+05:00"}})
         assert not via_mcp.is_error
         mcp_record = json.loads(via_mcp.content[0].text)
-        assert mcp_record["due_at"] == "2026-11-26T09:30:00+05:00"
-        assert "2026-11-26T09:30:00+05:00" in (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
+        assert mcp_record["due_at"] == "2099-01-05T09:30:00+05:00"
+        assert "2099-01-05T09:30:00+05:00" in (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
 
         noop = patch(http, child["id"], status="done")
         assert noop.status_code == 400 and "nothing to change" in noop.json()["error"]
@@ -88,7 +88,7 @@ def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_mani
 
         undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})  # the newest snapshot: the MCP reschedule
         assert not undone.is_error
-        assert "2026-11-26T09:30:00+05:00" not in (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
+        assert "2099-01-05T09:30:00+05:00" not in (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
 
         note = server.vault / child["path"]
         note.write_text(note.read_text(encoding="utf-8").replace("status: done", "status: doing"), encoding="utf-8")
@@ -107,19 +107,19 @@ def test_update_lifecycle_reschedule_reparent_status_undo(start_serve, save_mani
         "noop_refused": [noop.status_code, "nothing to change" in noop.json()["error"]],
         "snapshot_count": len(snapshots),
         "history_source_rows": all(sha[:8] in history_rows for sha, _ in snapshots),
-        "undo_restores_due": "2026-11-26T09:30:00+05:00" not in
+        "undo_restores_due": "2099-01-05T09:30:00+05:00" not in
                              (server.vault / mcp_record["path"]).read_text(encoding="utf-8"),
         "hand_edit_authoritative": task_by_id(after_hand_edit, child["id"])["status"],
     }) == {
         "reschedule_kept_body": {"status": "todo", "parent": None,
-                                 "due_at": "2026-11-25T18:00:00+08:00", "body": "Edited parent body.\n"},
+                                 "due_at": "2099-01-04T18:00:00+08:00", "body": "Edited parent body.\n"},
         "unknown_frontmatter_kept": True,
         "snapshot_files_per_update": [[record["path"]], [child["path"]], [child["path"]],
                                       [grandchild["path"]], [grandchild["path"]]],
         "reparent_and_status": ["parent-one", "doing", "done"],
         "renamed": "Renamed grandchild",
         "http_equals_mcp_listing": True,
-        "mcp_reschedule": "2026-11-26T09:30:00+05:00",
+        "mcp_reschedule": "2099-01-05T09:30:00+05:00",
         "noop_refused": [400, True],
         "snapshot_count": 8,
         "history_source_rows": True,
@@ -219,7 +219,7 @@ def test_chat_turn_updates_inherit_agent_operation(start_serve, fake_model, save
     """Updates inside a chat turn join the turn's single ark-agent snapshot."""
     fake_model.script = [
         tool_call("mcp__ark-core__tasks_update_task", "a1", id="parent-one",
-                  changes={"due_at": "2026-12-01T10:00:00+08:00"}),
+                  changes={"due_at": "2099-01-06T10:00:00+08:00"}),
         tool_call("mcp__ark-core__tasks_update_task", "a2", id="parent-one", changes={"status": "waiting"}),
         {"content": "Rescheduled."},
     ]
@@ -229,23 +229,23 @@ def test_chat_turn_updates_inherit_agent_operation(start_serve, fake_model, save
     seen = turn(server, "update-chat")
     results = [data for event, data in seen if event == "ark.tool_result"]
     updated = json.loads(results[0]["result"])
-    assert updated["due_at"] == "2026-12-01T10:00:00+08:00"
+    assert updated["due_at"] == "2099-01-06T10:00:00+08:00"
     assert "status must be todo, doing or done" in results[1]["result"]
     agent_rows = commits(server, "ark-agent")
     assert len(agent_rows) == 1
     assert touched_files(server, agent_rows[0][0]) == [updated["path"]]
     assert commits(server, "plugin:tasks") == plugin_rows_before  # the turn made no plugin snapshot
     note = (server.vault / updated["path"]).read_text(encoding="utf-8")
-    assert "2026-12-01T10:00:00+08:00" in note and "status: todo" in note
+    assert "2099-01-06T10:00:00+08:00" in note and "status: todo" in note
     assert save_manifest({
         "update_result": {"due_at": updated["due_at"], "status": updated["status"]},
         "refusal_visible": "status must be todo, doing or done" in results[1]["result"],
         "one_turn_snapshot": len(agent_rows),
         "snapshot_files": touched_files(server, agent_rows[0][0]),
         "no_plugin_snapshot_in_chat": commits(server, "plugin:tasks") == plugin_rows_before,
-        "file_matches": "2026-12-01T10:00:00+08:00" in note,
+        "file_matches": "2099-01-06T10:00:00+08:00" in note,
     }) == {
-        "update_result": {"due_at": "2026-12-01T10:00:00+08:00", "status": "todo"},
+        "update_result": {"due_at": "2099-01-06T10:00:00+08:00", "status": "todo"},
         "refusal_visible": True,
         "one_turn_snapshot": 1,
         "snapshot_files": [updated["path"]],

@@ -1,4 +1,6 @@
 /** Service-declared trusted frontend modules; the shell owns their view lifecycle. */
+import { ReminderNotification } from './notifications';
+
 export interface PluginView {
   id: string;
   label: string;
@@ -14,6 +16,8 @@ export interface PluginStatus {
   view: string | null;
   /** The plugin declared settings, so `/v1/plugins/<name>/settings` exists. */
   settings: boolean;
+  /** The plugin declared the notification channel, so `/v1/plugins/<name>/notifications` exists. */
+  notifications: boolean;
 }
 
 interface ViewContext {
@@ -41,6 +45,9 @@ export class PluginViews {
   private refreshing = false;
   private readonly disposers: Array<() => void> = [];
   private readonly listeners = new Set<() => void>();
+  private readonly delivered = new Set<string>();
+  /** Called once per newly seen notification; the shell turns it into an Obsidian Notice. */
+  onNotification: (notification: ReminderNotification) => void = () => {};
 
   constructor(
     private readonly settings: () => { serverUrl: string; token: string },
@@ -88,6 +95,31 @@ export class PluginViews {
     }
   }
 
+  /** Poll the plugins the catalog flags as a notification channel, show each pending
+   * notification once per identity and confirm its receipt. A failed poll retries next
+   * cycle; a failed confirmation leaves the record pending on the server for a later
+   * session to deliver again - nothing is recorded as delivered without its confirmation. */
+  private async deliver(plugins: PluginStatus[]): Promise<void> {
+    for (const plugin of plugins) {
+      if (plugin.state !== 'enabled' || !plugin.notifications) continue;
+      try {
+        const result = await this.fetchJson(`/v1/plugins/${plugin.name}/notifications`) as
+          { notifications?: ReminderNotification[] };
+        for (const record of result.notifications ?? []) {
+          const key = `${plugin.name}:${record.id}`;
+          if (this.delivered.has(key)) continue;
+          this.delivered.add(key);
+          this.onNotification(record);
+          await this.request(`/v1/plugins/${plugin.name}/notifications`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: record.id }),
+          }).catch(() => undefined);
+        }
+      } catch { /* this plugin's poll failed; the next cycle tries again */ }
+    }
+  }
+
   async refresh(): Promise<void> {
     if (this.refreshing) return;
     this.refreshing = true;
@@ -95,6 +127,7 @@ export class PluginViews {
     try {
       const catalog = await (await this.request('/v1/plugins')).json() as { plugins: PluginStatus[] };
       if (generation !== this.generation) return;
+      await this.deliver(catalog.plugins);
       const signature = JSON.stringify([this.settings(), catalog.plugins]);
       if (signature === this.signature) return;
       this.clear();

@@ -27,6 +27,7 @@ ARK_PLUGIN_VERSION = "0.1"
 TRUST_NOTICE = "Enabled plugins run with Ark's process permissions; only enable reviewed code."
 SETTINGS_NOTE = "settings.md"
 CONTEXT_NOTE = "context.md"
+NOTIFICATIONS_NOTE = "notifications.md"
 SCHEDULE_NOTE = "scheduler.md"
 SETTING_TYPES = ("string", "number", "boolean")
 
@@ -43,11 +44,13 @@ class Plugin:
     error: str | None = None
     settings_declared: bool = False
     context_declared: bool = False
+    notifications_declared: bool = False
     disposers: list[Callable] = field(default_factory=list)
 
     def status(self):
         return {"name": self.name, "version": self.version, "state": self.state, "error": self.error,
                 "trusted": True, "settings": self.settings_declared,
+                "notifications": self.notifications_declared,
                 "view": f"/v1/plugins/{self.name}/assets/{self.frontend}"
                 if self.state == "enabled" and self.frontend else None}
 
@@ -110,6 +113,69 @@ def _frontmatter_props(text):
         return {}
     props = yaml.safe_load("\n".join(lines[1:end]))
     return props if isinstance(props, dict) else {}
+
+
+def notification_records(result):
+    """The producer's current notifications, refused unless every record is well shaped:
+    exactly an `id` (stable identity for dedup and confirmation), a `body` (display text)
+    and a `path` (the openable location, or null when there is nothing to open)."""
+    if not isinstance(result, list):
+        raise ValueError("the notifications callback must answer with a list of records")
+    records, seen = [], set()
+    for item in result:
+        if not isinstance(item, dict) or set(item) != {"id", "body", "path"}:
+            raise ValueError("every notification record is exactly id, body and path")
+        if not isinstance(item["id"], str) or not item["id"]:
+            raise ValueError("notification id must be nonempty text")
+        if not isinstance(item["body"], str) or not item["body"]:
+            raise ValueError("notification body must be nonempty text")
+        if item["path"] is not None and (not isinstance(item["path"], str) or not item["path"]):
+            raise ValueError("notification path must be a vault path or null")
+        if item["id"] in seen:
+            raise ValueError(f"duplicate notification id: {item['id']}")
+        seen.add(item["id"])
+        records.append({"id": item["id"], "body": item["body"], "path": item["path"]})
+    return records
+
+
+def channel_records(raw):
+    """The records a persisted channel note still parses to; anything hand-damaged reads as
+    gone, so what the channel serves and merges always comes from what still parses. The
+    first of duplicate ids wins."""
+    keep, seen = [], set()
+    for record in raw if isinstance(raw, list) else []:
+        if (isinstance(record, dict) and set(record) == {"id", "body", "path", "state"}
+                and isinstance(record["id"], str) and record["id"]
+                and isinstance(record["body"], str) and record["body"]
+                and (record["path"] is None or (isinstance(record["path"], str) and record["path"]))
+                and record["state"] in ("pending", "confirmed")
+                and record["id"] not in seen):
+            seen.add(record["id"])
+            keep.append(record)
+    return keep
+
+
+def merge_notifications(stored, wanted):
+    """The notification channel's one state rule: a pending record survives only while the
+    producer still asserts it (the current state no longer supports the others), a confirmed
+    record stays retired whatever is asserted again - one confirmation covers its identity
+    forever - and a never-stored id becomes pending. Both sides are well formed
+    (`channel_records` / `notification_records`). Sorted by id, so an unchanged state
+    compares equal and writes nothing."""
+    asserted = {record["id"] for record in wanted}
+    known = {record["id"] for record in stored}
+    merged = [record for record in stored
+              if record["state"] == "confirmed"
+              or (record["state"] == "pending" and record["id"] in asserted)]
+    merged += [{"id": record["id"], "body": record["body"], "path": record["path"], "state": "pending"}
+               for record in wanted if record["id"] not in known]
+    return sorted(merged, key=lambda record: record["id"])
+
+
+def _channel_note(records):
+    """The persisted channel state: one note's frontmatter, nothing else."""
+    body = yaml.safe_dump({"notifications": records}, sort_keys=False, allow_unicode=True)
+    return f"---\n{body}---\n"
 
 
 def discover(config) -> list[Plugin]:
@@ -508,6 +574,78 @@ class PluginContext:
         self.http("/settings", read_settings)
         self.http("/settings", save_settings, method="PUT")
 
+    async def notify(self, current):
+        """Deliver this plugin's notifications to Obsidian, the only first-version channel.
+
+        `current` is this plugin's async callback answering with the notifications that
+        should be in front of the user right now (`notification_records` shape). Calling
+        notify runs one delivery round, so the producing plugin drives it from its own scan:
+        ids the callback newly asserts become pending, pending ids it no longer asserts are
+        invalidated (the current files no longer support them), and confirmed ids stay
+        retired - one confirmation covers a stable identity forever, so an unchanged scan
+        writes nothing. The pending/confirmed state persists in this plugin's own
+        notifications.md as plain Markdown, attributed and undoable like every plugin write;
+        a record without a confirmation stays pending and is never recorded as delivered.
+
+        The first call also serves the receiving protocol under the existing Bearer and
+        Host/Origin rules: GET /v1/plugins/<name>/notifications answers the pending records
+        that still hold at fetch time - the callback is asked again, so the current files
+        decide what may be delivered - and POST confirms one id, which keeps the receipt in
+        the same note so a service restart or receiver reconnect does not re-deliver it.
+        """
+        if not callable(current):
+            raise ValueError("notify takes the plugin's current-notifications callback")
+        name, vault = self.plugin.name, self.vault
+        note_rel = vault._own(NOTIFICATIONS_NOTE)
+        note_path = resolve_in_vault(self.host.server.config.vault, f"{vault.root}/{NOTIFICATIONS_NOTE}")
+
+        async def stored():
+            """The persisted records of this plugin's channel note."""
+            if not note_path.is_file():
+                return []
+            raw = _frontmatter_props(await vault.read(note_rel)).get("notifications")
+            return channel_records(raw)
+
+        async def fetch_pending(request):
+            wanted = {record["id"] for record in notification_records(await current())}
+            pending = sorted((record for record in await stored()
+                              if record["state"] == "pending" and record["id"] in wanted),
+                             key=lambda record: record["id"])
+            return {"notifications": [{key: record[key] for key in ("id", "body", "path")}
+                                      for record in pending]}
+
+        async def confirm(request):
+            try:
+                data = await request.json()
+            except ValueError:
+                raise ValueError("request body must be JSON") from None
+            if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"]:
+                raise ValueError("confirm needs the notification id")
+            records = await stored()
+            record = next((r for r in records if r["id"] == data["id"]), None)
+            if record is None:
+                raise ValueError(f"unknown notification: {data['id']}")
+            if record["state"] == "confirmed":
+                return {"id": record["id"], "state": "confirmed"}  # already retired: no write
+            await vault.write(NOTIFICATIONS_NOTE, _channel_note(
+                [{**r, "state": "confirmed"} if r is record else r for r in records]),
+                mode="overwrite")
+            return {"id": record["id"], "state": "confirmed"}
+
+        if not self.plugin.notifications_declared:
+            self.plugin.notifications_declared = True
+            self.http("/notifications", fetch_pending)
+            self.http("/notifications", confirm, method="POST")
+
+        async def round():
+            old = await stored()
+            merged = merge_notifications(old, notification_records(await current()))
+            if merged == old:
+                return  # nothing moved: no write, no snapshot
+            await vault.write(NOTIFICATIONS_NOTE, _channel_note(merged), mode="overwrite")
+
+        return await self._scoped(round, f"{name} notifications")()
+
 
 class PluginHost:
     def __init__(self, server, usage_tracker, context_sources):
@@ -544,6 +682,7 @@ class PluginHost:
                 await self._dispose(plugin)
                 plugin.settings_declared = False  # the failed setup's registration is undone
                 plugin.context_declared = False
+                plugin.notifications_declared = False
         self.context_sources.set(self._context_entries)
 
     def _context_entries(self):

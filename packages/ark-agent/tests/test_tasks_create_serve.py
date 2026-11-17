@@ -73,7 +73,7 @@ TASK = """---
 id: task-one
 title: Handwritten task
 status: doing
-due_at: '2026-11-17T09:00:00+08:00'
+due_at: '2099-01-02T09:00:00+08:00'
 parent: null
 ---
 Handwritten description.
@@ -84,19 +84,19 @@ def test_create_via_plugin_http_and_external_mcp_without_model(start_serve, save
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files={"Ark 工作区/tasks/keep.md": TASK})
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         created = http.post("/v1/plugins/tasks/tasks", json={
-            "title": " Board item ", "due_at": "2026-11-20T09:00:00+08:00", "description": "From the board form.\n"})
+            "title": " Board item ", "due_at": "2099-01-03T09:00:00+08:00", "description": "From the board form.\n"})
         assert created.status_code == 200
         record = created.json()
         assert record["status"] == "todo" and record["parent"] is None
         assert record["title"] == "Board item"
-        assert record["due_at"] == "2026-11-20T09:00:00+08:00"
+        assert record["due_at"] == "2099-01-03T09:00:00+08:00"
         assert record["body"] == "From the board form.\n"
         assert record["path"].startswith("Ark 工作区/tasks/") and record["path"].endswith(".md")
         note = server.vault / record["path"]
         assert note.is_file()
         text = note.read_text(encoding="utf-8")
         assert text.startswith("---\n") and "status: todo" in text and "parent: null" in text
-        assert "2026-11-20T09:00:00+08:00" in text and text.endswith("From the board form.\n")
+        assert "2099-01-03T09:00:00+08:00" in text and text.endswith("From the board form.\n")
 
         snapshots = commits(server, "plugin:tasks")
         assert len(snapshots) == 2  # the startup context snapshot, then the create
@@ -147,7 +147,7 @@ def test_create_via_plugin_http_and_external_mcp_without_model(start_serve, save
         "undo_restores": sorted(set(vault_files(server)) - {"note.md"}),
     }) == {
         "created_fields": {"status": "todo", "parent": None, "title": "Board item",
-                           "due_at": "2026-11-20T09:00:00+08:00", "body": "From the board form.\n"},
+                           "due_at": "2099-01-03T09:00:00+08:00", "body": "From the board form.\n"},
         "note_shape": {"frontmatter": True, "status_todo": True, "body_last": True},
         "snapshot_count": 3,
         "snapshot_files": [[second["path"]], [record["path"]], ["Ark 工作区/tasks/context.md"]],
