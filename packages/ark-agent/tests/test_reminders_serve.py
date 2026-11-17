@@ -76,14 +76,16 @@ def test_a_real_due_delivers_once_and_the_confirmation_retires_it(start_serve, s
         assert len(startup) == 1
         assert touched_files(server, startup[0][0]) == ["Ark 工作区/tasks/context.md"]
 
-        # the scan after the real due moment delivers one reminder with the stable identity
+        # the scan after the real due moment delivers one reminder with the stable identity;
+        # the run's snapshot also carries its scheduler.md handled-through save (catch-up)
         records = wait_for_served(server, http, [reminder_id], 260)
         assert len(records) == 1
         assert records[0]["id"] == reminder_id
         assert "到期任务" in records[0]["body"] and due.isoformat() in records[0]["body"]
         assert records[0]["path"] == "Ark 工作区/tasks/due-task.md"
         generated = commits(server, "plugin:tasks")
-        assert touched_files(server, generated[0][0]) == ["Ark 工作区/tasks/context.md", NOTE]
+        assert touched_files(server, generated[0][0]) == [
+            "Ark 工作区/tasks/context.md", NOTE, "Ark 工作区/tasks/scheduler.md"]
 
         # without a confirm nothing is recorded as delivered: pending again on the next poll
         assert served(server, http)[0]["id"] == reminder_id
@@ -118,12 +120,12 @@ def test_a_real_due_delivers_once_and_the_confirmation_retires_it(start_serve, s
         unauthenticated = [httpx.get(server.base + "/v1/plugins/tasks/notifications").status_code,
                            httpx.post(server.base + "/v1/plugins/tasks/notifications").status_code]
 
-    assert save_manifest({
-        "startup_wrote_nothing": [len(startup) == 1, startup_files],
-        "served_fields": {key: records[0][key] for key in ("id", "body", "path")},
-        "body_has_title_and_offset": ["到期任务" in records[0]["body"], due.isoformat() in records[0]["body"]],
-        "generation_snapshot_files": touched_files(server, generated[0][0]),
-        "unconfirmed_stays_pending": was_pending,
+        assert save_manifest({
+            "startup_wrote_nothing": [len(startup) == 1, startup_files],
+            "served_fields": {key: records[0][key] for key in ("id", "body", "path")},
+            "body_has_title_and_offset": ["到期任务" in records[0]["body"], due.isoformat() in records[0]["body"]],
+            "generation_snapshot_files": touched_files(server, generated[0][0]),
+            "unconfirmed_stays_pending": was_pending,
         "unauthenticated": unauthenticated,
         "unknown_and_malformed_refused": [400, 400],
         "confirm_snapshot_files": touched_files(server, confirm_commits[0][0]),
@@ -134,7 +136,8 @@ def test_a_real_due_delivers_once_and_the_confirmation_retires_it(start_serve, s
         "served_fields": {"id": reminder_id, "path": "Ark 工作区/tasks/due-task.md",
                           "body": f"任务「到期任务」已到截止时间（{due.isoformat()}）"},
         "body_has_title_and_offset": [True, True],
-        "generation_snapshot_files": ["Ark 工作区/tasks/context.md", NOTE],
+        "generation_snapshot_files": ["Ark 工作区/tasks/context.md", NOTE,
+                                      "Ark 工作区/tasks/scheduler.md"],
         "unconfirmed_stays_pending": True,
         "unauthenticated": [401, 401],
         "unknown_and_malformed_refused": [400, 400],
@@ -235,7 +238,9 @@ def test_one_scan_covers_many_tasks_and_each_due_confirms_alone(start_serve, sav
         created = http.post("/v1/plugins/tasks/tasks",
                             json={"title": "撤销任务", "due_at": due.isoformat()}).json()
         undo_id = f"{created['id']}@{due.isoformat()}"
-        create_sha = commits(server, "plugin:tasks")[0][0]  # the create snapshot, for the undo below
+        # the create snapshot, found by its files (a scan boundary may commit in between)
+        create_sha = next(sha for sha, _ in commits(server, "plugin:tasks")
+                          if created["path"] in touched_files(server, sha))
         assert undo_id in {record["id"] for record in wait_for_served(server, http, [undo_id], 260)}
         undone = mcp(server, "undo", {"commit": create_sha[:8]})
         assert not undone.is_error, undone.content

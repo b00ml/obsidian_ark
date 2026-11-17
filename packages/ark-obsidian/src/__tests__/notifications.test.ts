@@ -71,20 +71,53 @@ it('delivers each pending notification once per id, confirms receipt and dedups 
   expect(fetcher.mock.calls.filter(([url, init]) => url.endsWith('/notifications') &&
     init?.method !== 'POST').length).toBe(1);
 
-  // the same id is never displayed twice, even when the server still lists it pending
+  // the same id is never displayed twice, even when the server still lists it pending,
+  // but the receipt is retried on later cycles until the confirmation lands
   await views.refresh();
   expect(sink.mock.calls.length).toBe(pending.length);
-  expect(posts).toEqual(pending.map(record => record.id));
+  expect(posts).toEqual([...pending.map(record => record.id), ...pending.map(record => record.id)]);
   expect(saveResult('notification-receiver-dedup', {
     delivered: sink.mock.calls.map(call => call[0].id),
     confirms: posts,
     redeliveredAfterRepeatPoll: sink.mock.calls.length > pending.length,
+    confirmsRetriedWhilePending: posts.length === pending.length * 2,
   })).toEqual({
     delivered: pending.map(record => record.id),
-    confirms: pending.map(record => record.id),
+    confirms: [...pending.map(record => record.id), ...pending.map(record => record.id)],
     redeliveredAfterRepeatPoll: false,
+    confirmsRetriedWhilePending: true,
   });
   views.dispose();
+});
+
+it('redelivers an unconfirmed reminder after a reconnect and confirms it again', async () => {
+  // first session: the reminder is shown and its receipt is confirmed
+  const session = harness([reminder]);
+  await session.views.refresh();
+  expect(session.sink.mock.calls.map(call => call[0].id)).toEqual([reminder.id]);
+  expect(session.posts).toEqual([reminder.id]);
+
+  // the receiver went away before the confirmation landed: the reconnect shows the same
+  // stable identity again from the authoritative record and confirms once more
+  const reconnect = harness([reminder]);
+  await reconnect.views.refresh();
+  expect(reconnect.sink.mock.calls.map(call => call[0].id)).toEqual([reminder.id]);
+  expect(reconnect.posts).toEqual([reminder.id]);
+
+  // a confirmed receipt is not served again, so a later reconnect shows nothing
+  const settled = harness([]);
+  await settled.views.refresh();
+  expect(settled.sink).not.toHaveBeenCalled();
+  expect(saveResult('notification-receiver-reconnect', {
+    firstSession: session.sink.mock.calls.length,
+    reconnectShowsAgain: reconnect.sink.mock.calls.map(call => call[0].id),
+    confirmedNotShownAgain: settled.sink.mock.calls.length,
+  })).toEqual({
+    firstSession: 1,
+    reconnectShowsAgain: [reminder.id],
+    confirmedNotShownAgain: 0,
+  });
+  for (const { views } of [session, reconnect, settled]) views.dispose();
 });
 
 it('polls only enabled plugins the catalog flags as a notification channel', async () => {

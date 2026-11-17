@@ -96,9 +96,10 @@ export class PluginViews {
   }
 
   /** Poll the plugins the catalog flags as a notification channel, show each pending
-   * notification once per identity and confirm its receipt. A failed poll retries next
-   * cycle; a failed confirmation leaves the record pending on the server for a later
-   * session to deliver again - nothing is recorded as delivered without its confirmation. */
+   * notification once per identity and keep confirming its receipt while the server still
+   * lists it: a receipt lost to a restart or a failed request converges on a later cycle
+   * without a second display, and nothing is recorded as delivered without its
+   * confirmation. A failed poll retries next cycle. */
   private async deliver(plugins: PluginStatus[]): Promise<void> {
     for (const plugin of plugins) {
       if (plugin.state !== 'enabled' || !plugin.notifications) continue;
@@ -107,9 +108,10 @@ export class PluginViews {
           { notifications?: ReminderNotification[] };
         for (const record of result.notifications ?? []) {
           const key = `${plugin.name}:${record.id}`;
-          if (this.delivered.has(key)) continue;
-          this.delivered.add(key);
-          this.onNotification(record);
+          if (!this.delivered.has(key)) {
+            this.delivered.add(key);
+            this.onNotification(record);
+          }
           await this.request(`/v1/plugins/${plugin.name}/notifications`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
