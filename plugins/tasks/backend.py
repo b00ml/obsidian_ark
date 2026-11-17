@@ -420,7 +420,10 @@ async def setup(ctx):
 
     current = current_reminders(ctx)
     try:
-        await ctx.notify(current)  # arm the channel; a task already due at startup reminds at once
+        # arming registers the receiving routes on this producer and runs one delivery
+        # round; a task already due at startup reminds here as its own plugin operation,
+        # and the scans keep delivering from then on
+        await ctx.notify(current)
     except Exception as e:
         LOG.warning("startup notification round failed: %s", e)
 

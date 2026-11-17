@@ -96,9 +96,9 @@ export class PluginViews {
   }
 
   /** Poll the plugins the catalog flags as a notification channel, show each pending
-   * notification once per identity and confirm its receipt. A failed poll or confirmation
-   * retries next cycle; the server keeps an unconfirmed record pending - nothing is
-   * recorded as delivered without its confirmation. */
+   * notification once per identity and confirm its receipt. A failed poll retries next
+   * cycle; a failed confirmation leaves the record pending on the server for a later
+   * session to deliver again - nothing is recorded as delivered without its confirmation. */
   private async deliver(plugins: PluginStatus[]): Promise<void> {
     for (const plugin of plugins) {
       if (plugin.state !== 'enabled' || !plugin.notifications) continue;

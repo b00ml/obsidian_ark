@@ -229,6 +229,30 @@ def test_one_scan_covers_many_tasks_and_each_due_confirms_alone(start_serve, sav
         assert later_silent
         invalidated_immediately = served(server, http) == []
 
+        # a task created already due reminds at the next scan; undoing the create deletes the
+        # file, so the stored pending is refused at once and dropped by the next scan - the
+        # current file decides, and the fetch rechecks before anything is served
+        created = http.post("/v1/plugins/tasks/tasks",
+                            json={"title": "撤销任务", "due_at": due.isoformat()}).json()
+        undo_id = f"{created['id']}@{due.isoformat()}"
+        create_sha = commits(server, "plugin:tasks")[0][0]  # the create snapshot, for the undo below
+        assert undo_id in {record["id"] for record in wait_for_served(server, http, [undo_id], 260)}
+        undone = mcp(server, "undo", {"commit": create_sha[:8]})
+        assert not undone.is_error, undone.content
+        refused_after_undo = all(record["id"] != undo_id for record in served(server, http))
+        after_undo = wait_channel_until(server, gone=undo_id, present=["state: confirmed"], timeout=120)
+
+        # clearing the due time of a live pending refuses it at once and drops it at the scan
+        cleared = http.post("/v1/plugins/tasks/tasks",
+                            json={"title": "清除任务", "due_at": due.isoformat()}).json()
+        clear_id = f"{cleared['id']}@{due.isoformat()}"
+        assert clear_id in {record["id"] for record in wait_for_served(server, http, [clear_id], 260)}
+        assert http.patch("/v1/plugins/tasks/tasks",
+                          json={"id": cleared["id"], "due_at": None}).status_code == 200
+        refused_after_clear = all(record["id"] != clear_id for record in served(server, http))
+        after_clear = wait_channel_until(server, gone=clear_id, present=["state: confirmed"], timeout=120)
+        assert "state: pending" not in after_clear
+
     assert save_manifest({
         "one_reminder_per_task": [record["id"] for record in records],
         "sorted_by_id": [record["id"] for record in records] == sorted(ids),
@@ -237,6 +261,8 @@ def test_one_scan_covers_many_tasks_and_each_due_confirms_alone(start_serve, sav
         "invalidated_immediately": invalidated_immediately,
         "scan_drops_dead_pendings": "state: pending" not in text and "state: confirmed" in text,
         "later_scans_silent": later_silent,
+        "undo_refuses_stored_pending": [refused_after_undo, undo_id not in after_undo],
+        "clear_due_invalidates": [refused_after_clear, clear_id not in after_clear],
     }) == {
         "one_reminder_per_task": sorted(ids),
         "sorted_by_id": True,
@@ -245,4 +271,6 @@ def test_one_scan_covers_many_tasks_and_each_due_confirms_alone(start_serve, sav
         "invalidated_immediately": True,
         "scan_drops_dead_pendings": True,
         "later_scans_silent": True,
+        "undo_refuses_stored_pending": [True, True],
+        "clear_due_invalidates": [True, True],
     }

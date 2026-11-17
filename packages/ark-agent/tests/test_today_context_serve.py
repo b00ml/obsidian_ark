@@ -50,6 +50,18 @@ def read_context(server):
     return result.content[0].text
 
 
+def wait_for_commits(server, baseline, timeout=60):
+    """A scan writes the file and commits its snapshot as separate moments, so a read that
+    just saw new content may precede the commit; wait until new rows appear above baseline."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        rows = [row for row in commits(server, "plugin:tasks") if row not in baseline]
+        if rows:
+            return rows
+        time.sleep(2)
+    return []
+
+
 def test_startup_operations_manual_edits_and_scans_keep_the_context_current(start_serve, save_manifest):
     zone = day_zone(datetime.now(timezone.utc))
     late_tonight = datetime.now(zone).replace(hour=23, minute=0, second=0, microsecond=0)
@@ -69,8 +81,8 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         assert "## 已逾期" in startup and "上周就该读完" in startup and overdue_stamp in startup
         assert "下周才开工" not in startup and "已完成不占位" not in startup and "没有截止" not in startup
         startup_commits = commits(server, "plugin:tasks")
-        # the already-overdue unfinished fixture is reminded at startup: one context sync
-        # snapshot, then the reminder round's channel note
+        # the already-overdue unfinished fixture is reminded at startup: the arming round
+        # writes the channel note first and the context sync follows (rows newest first)
         assert len(startup_commits) == 2
         assert touched_files(server, startup_commits[0][0]) == ["Ark 工作区/tasks/context.md"]
         assert touched_files(server, startup_commits[1][0]) == ["Ark 工作区/tasks/notifications.md"]
@@ -113,7 +125,7 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         hand_commits = commits(server)
         context = wait_for_text(server, "Ark 工作区/tasks/context.md", "下周才开工", 90)
         assert "## 今日到期" in context
-        scan_rows = [row for row in commits(server, "plugin:tasks") if row not in hand_commits]
+        scan_rows = wait_for_commits(server, hand_commits)  # the write and its commit are separate moments
         assert len(scan_rows) == 1
         assert touched_files(server, scan_rows[0][0]) == ["Ark 工作区/tasks/context.md"]
 
