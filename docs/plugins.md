@@ -1,6 +1,6 @@
-# Ark 插件（M2b，接口仍在形成）
+# Ark 插件（M2b 已随 tasks 插件落地）
 
-插件与 Ark 具有相同的进程权限。只启用自己编写或审查过的代码。代码目录在 Vault 外，不随笔记同步；任务数据仍是 Vault 内的 Markdown，可搜索和撤销。当前不承诺第三方接口兼容。
+插件与 Ark 具有相同的进程权限：插件代码在 `ark serve` 进程内运行，不是安全沙箱。只启用自己编写或审查过的代码——这条提示同时显示在 `ark plugins`、`/v1/plugins` 与 Obsidian 设置页。代码目录在 Vault 外，不随笔记同步；插件数据是 Vault 内的普通 Markdown，可搜索和撤销。当前不承诺第三方接口兼容。
 
 在 Vault 的 `ark.toml` 中手工配置，然后重启 `ark serve`：
 
@@ -10,9 +10,13 @@ enabled = ["tasks"]
 data_dir = "Ark 工作区"
 ```
 
-删除名单里的名字并重启即停用。停用会移除工具、HTTP 接口和界面资产，保留 Markdown。零插件不影响 Core 和已有面板；任务查询也不需要聊天模型。`ark plugins --config <vault>/ark.toml` 列出声明、版本、配置状态和声明错误；Obsidian 设置页显示运行状态。重启后设置页可手动刷新，导航也会在下一次状态检查时更新。
+启用名单由用户手写，修改后重启生效；首版没有在线安装、热加载或界面启停开关。删除名单里的名字并重启即停用：停用会撤回该插件的工具、HTTP 接口、界面资产、设置页与通知接收，保留它的全部 Markdown 数据。零插件不影响 Core 与基础面板；任务的手工管理、查询与提醒也不需要聊天模型。
 
-当前 tasks 切片提供只读看板和 `tasks_list_tasks` MCP 工具；创建、拖动、提醒、规划等由后续工单提供。它读取 `<data_dir>/tasks/**/*.md`，跳过隐藏路径与保留的 `context.md`、`settings.md`、`scheduler.md`、`notifications.md`。例如：
+`ark plugins --config <vault>/ark.toml` 列出发现的插件、版本、启用状态和声明错误；Obsidian 设置页显示同一份运行状态（含加载错误）。加载失败会撤回该插件已完成注册并报告错误，不影响其他插件与基础功能。
+
+## tasks 插件
+
+数据放在 `<data_dir>/tasks/`，每项任务一个 Markdown 笔记；`list_tasks` 跳过保留的 `context.md`、`settings.md`、`scheduler.md`、`notifications.md`。例如：
 
 ```markdown
 ---
@@ -25,10 +29,42 @@ parent: null
 手写描述。
 ```
 
-状态为 `todo`、`doing`、`done`；无截止时间或父任务时使用 `null`。日期必须带 UTC 偏移，也可加引号。重复 ID、无效字段、缺失父任务和父子循环会作为问题显示，不改写笔记。每次查询重新读取文件，手改内容随刷新生效。
+- 状态为 `todo`（待办）、`doing`（进行中）、`done`（已完成），新建默认 `todo`；无截止时间或父任务时用 `null`。系统生成的任务 ID 形如 `t-20261118-1a2b3c4d`。
+- 截止时间必须带 UTC 偏移（也可加引号），它就是提醒时间；无截止时间的任务不提醒。
+- `parent` 指向同插件的任务 ID；父任务必须存在，自引用与成环被拒绝。父子状态互不级联。
+- 重复 ID、无效字段、缺失父任务和循环作为问题（`problems`）报告，不改写笔记；编辑时未知 frontmatter 与手写正文保留。
+- 当前文件始终权威：手工修改、撤销或删除笔记，在下一次查询、扫描或操作中生效。
+
+入口（都写同一份 Markdown；每次独立请求或一轮对话对应一个快照，可整体撤销）：
+
+- MCP 工具：`tasks_list_tasks`、`tasks_today`（今日到期与已逾期，只读、不调模型、不写入）、`tasks_create_task`、`tasks_update_task`、`tasks_plan_tasks`（按目标一次预算内模型调用生成一组待办）、`tasks_split_task`（把一个父任务拆成子任务）。外部宿主与自带 agent 共用同一组工具。
+- 插件 HTTP：`GET /v1/plugins/tasks/tasks` 列表、`POST` 创建、`PATCH` 编辑。
+- Obsidian 任务视图：三列看板、拖动改状态、创建表单、编辑表单（标题/截止时间/父任务/描述）、打开笔记、卡片显示父任务标记。
+- 今日上下文：未完成且有截止的任务按「今日到期 / 已逾期」写进 `context.md`，`resume` 时以常驻层剩余预算注入各宿主；随任务操作与每分钟扫描（UTC cron）同步，内容未变不写入。
+- 提醒：到期的未完成任务在 Obsidian 提醒一次，正文含标题与带偏移的截止时间，可打开笔记位置；按 `任务ID@截止时间` 去重并确认，确认后不再重复；停服期间错过的提醒在重启后合并补发一次，Obsidian 离线时保留为待展示、重连后交付一次。
+
+`plan_tasks` 与 `split_task` 需要聊天模型与 `[budget.agent]` 预算，用量计入与对话共享的预算；未配置模型或预算耗尽时明确报错，不产生虚假成功。手工创建、编辑、查询与提醒不依赖模型。
+
+## 插件设置
+
+插件在代码中声明设置项（类型限 string/number/boolean，含默认值与说明），宿主自动提供 `GET/PUT /v1/plugins/<name>/settings`；Obsidian 设置页按声明生成输入块。保存写入本插件数据目录的 `settings.md` frontmatter，可手改、可撤销；笔记缺失或类型不符时读取默认值。程序不改写 `ark.toml`。tasks 首版未声明任何设置项。
+
+## 开发一个插件
 
 发现位置为仓库 `plugins/<name>/` 和 `~/.ark/plugins/<name>/`。未启用的插件只读声明，不执行代码；重名不会覆盖。声明示例见 `plugins/tasks/ark-plugin.toml`：`name` 必须匹配目录，`version` 为三段版本号，`requires_ark = "0.1"` 指当前草案接口版本，`backend = "backend.py:setup"` 与 `frontend = "view.js"` 可以只声明一项。额外公开文件须列在 `assets` 数组；目录外路径不允许。
 
-已实现的后端接口为 `setup(ctx)`、`ctx.vault.paths()`、`await ctx.vault.read(path)`、`ctx.tools(name, callback, description=..., readonly=True)` 和 `ctx.http(path, callback, method="GET")`。工具自动加插件名前缀，HTTP 自动加 `/v1/plugins/<name>` 前缀。注册返回清理函数，加载失败与退出时按反序撤回。Vault 内容通过 Core MCP 读取；宿主只有一个实例，服务于 HTTP 与 Agent。
+后端入口为 `setup(ctx)`：
+
+- `ctx.vault.paths()/read/write/set_props`：只能读写本插件数据目录内的 Markdown；写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
+- `ctx.tools(name, callback, description=..., readonly=False)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。
+- `ctx.http(path, callback, method="GET")`：注册 `/v1/plugins/<name>/...` 下的路由，路由冲突报错。
+- `ctx.schedule(id, cron, callback, timezone="UTC", catch_up=False)`：注册定时任务；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`。
+- `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。
+- `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
+- `ctx.settings({...})`：声明设置项并获得 settings 路由。
+- `ctx.llm.complete(system, prompt)`：一次预算内的非流式模型补全（共享对话模型配置与 `[budget.agent]`）。
+- `ctx.clock()`：宿主当前时刻（调度与到期判定统一取它）。
+
+每次注册返回清理函数，加载失败与退出时按反序撤回。Vault 内容通过 Core MCP 读写；宿主只有一个实例，服务于 HTTP 与 Agent。
 
 前端是独立 ES module，导出 `setup(ctx)`。`ctx.registerView({id,label,icon,mount})` 返回撤回函数，`mount(container)` 可返回视图清理函数；`ctx.request(path)` 访问自己的已鉴权接口，`ctx.openNote(path)` 打开笔记。后端与前端加载失败均撤回该次注册。插件清单、接口与声明资产使用同一 Bearer、Host/Origin 校验，不公开后端源码。
