@@ -58,7 +58,7 @@ parent: null
 - `ctx.vault.paths()/read/write/set_props`：只能读写本插件数据目录内的 Markdown；写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
 - `ctx.tools(name, callback, description=..., readonly=False)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。
 - `ctx.http(path, callback, method="GET")`：注册 `/v1/plugins/<name>/...` 下的路由，路由冲突报错。
-- `ctx.schedule(id, cron, callback, timezone="UTC", catch_up=False)`：注册定时任务；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`。
+- `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`。
 - `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。
 - `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
 - `ctx.settings({...})`：声明设置项并获得 settings 路由。

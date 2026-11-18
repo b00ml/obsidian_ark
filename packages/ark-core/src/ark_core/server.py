@@ -198,4 +198,5 @@ async def _run(server: ArkServer, app, config: Config, plugin_host=None) -> None
         if plugin_host is not None:
             stack.push_async_callback(plugin_host.stop)
             await plugin_host.start()
+            plugin_host.report_startup()
         await uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port, log_level="info")).serve()

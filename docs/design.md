@@ -109,7 +109,7 @@ M0、M1 的 `ark serve` 只有 `/mcp`；M2a 起 agent 加进同一个进程（`/
 
 HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Bearer token：`ark init` 生成 token 写入 `.env`，宿主配置引用它。本机其他进程和浏览器页面也能访问 `127.0.0.1`，所以本机不免 token。
 
-服务保留 Host / Origin 校验，防 DNS rebinding。默认允许本机地址和 Obsidian 的 `app://obsidian.md`；开放到局域网或 Tailscale 时，在 `ark.toml` 里填监听地址和允许的主机名。
+服务保留 Host / Origin 校验，防 DNS rebinding。校验覆盖服务的全部 HTTP 路由：`/mcp` 与所有 `/v1/*`（含 `/v1/chat/completions`、插件接口与声明的界面资产）共用同一套规则，不只是插件接口与 `/mcp`。默认允许本机地址和 Obsidian 的 `app://obsidian.md`；开放到局域网或 Tailscale 时，在 `ark.toml` 里填监听地址和允许的主机名。
 
 **只有一台机器跑大脑。** 一个知识库的 ark-core 和 git 只在一台主机上运行，其他设备和宿主连接它。笔记内容可独立同步，同步配置需排除 `.git/` 和 `.ark/`；主机离线时，其他设备仍可使用已有笔记，但接续、记忆和 Ark 写入均需等待主机恢复。取舍见 [ADR 0001](adr/0001-single-host-state.md)。
 
@@ -351,7 +351,7 @@ enabled = ["tasks"]           # 不写或为空时不加载任何插件，Ark �
 data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一个子目录
 ```
 
-数字只是示例。两项预算分开计数，每日用量上限是两项之和。M1 的 ark-core 只读 `vault`、`readonly`、`[core]`、`[model] extract`、`[model] extract_api_base` 和 `[budget.extract]`；`chat`、`[budget.agent]`、`[actions]`、`[plugins]` 属于 ark-agent，M2 起才有程序读取。抽取需要的 API key 放在 vault 的 `.env`，`ark serve` 启动时把它载入进程环境；`.env` 里的 `ARK_TOKEN` 是 Core 的 Bearer token。
+数字只是示例。两项预算分开计数，每日用量上限是两项之和。整份 `ark.toml` 由 ark-core 的 `load_config` 统一解析和校验，包括 `[plugins]`（`enabled` 名单与 `data_dir`）——它不属于 ark-agent；其中 `chat`、`[budget.agent]`、`[actions]`、`[plugins]` 的消费方是 ark-agent 的 serve 组合与插件宿主（M1 的 ark-core 只读 `vault`、`readonly`、`[core]`、`[model] extract`、`[model] extract_api_base` 和 `[budget.extract]`）。抽取需要的 API key 放在 vault 的 `.env`，`ark serve` 启动时把它载入进程环境；`.env` 里的 `ARK_TOKEN` 是 Core 的 Bearer token。
 
 ```json
 {
@@ -531,8 +531,6 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 | `ctx.settings` | setup 时一次声明设置项（恰为 type/default/description，类型限 string/number/boolean），宿主自动提供 `GET/PUT /v1/plugins/<name>/settings`。值存本插件数据目录 `settings.md` 的 frontmatter，读取缺失或类型不符回退默认值；保存只更新提交键，其余 frontmatter 与正文保留；可手改、可在 ark-obsidian 自动生成的设置页里改，改动经 Core 写入、可撤销。程序不改写 `ark.toml` |
 
 另有 `ctx.clock`（宿主当前时刻，调度与"今日"判定统一取它）。每次注册都返回一个撤销函数，插件停用时按注册的相反顺序全部撤回。这一点借鉴自 Cordis 的副作用管理，Ark 不引入 Cordis 本身（TS 实现、API 未稳定，依赖注入和热重载用不上）。
-
-每次注册都返回一个撤销函数，插件停用时按注册的相反顺序全部撤回。这一点借鉴自 Cordis 的副作用管理，Ark 不引入 Cordis 本身（TS 实现、API 未稳定，依赖注入和热重载用不上）。
 
 **规则**：
 

@@ -157,14 +157,17 @@ def channel_records(raw):
 
 def merge_notifications(stored, wanted):
     """The notification channel's one state rule: a pending record survives only while the
-    producer still asserts it (the current state no longer supports the others), a confirmed
-    record stays retired whatever is asserted again - one confirmation covers its identity
-    forever - and a never-stored id becomes pending. Both sides are well formed
-    (`channel_records` / `notification_records`). Sorted by id, so an unchanged state
-    compares equal and writes nothing."""
-    asserted = {record["id"] for record in wanted}
+    producer still asserts it (the current state no longer supports the others) and its
+    body and path follow the producer's current answer, so hand-edited task files show up
+    instead of a stale stored text; a confirmed record stays retired whatever is asserted
+    again - one confirmation covers its identity forever - and a never-stored id becomes
+    pending. Both sides are well formed (`channel_records` / `notification_records`).
+    Sorted by id, so an unchanged state compares equal and writes nothing."""
+    asserted = {record["id"]: record for record in wanted}
     known = {record["id"] for record in stored}
-    merged = [record for record in stored
+    merged = [record if record["state"] == "confirmed"
+              else {**asserted[record["id"]], "state": "pending"}
+              for record in stored
               if record["state"] == "confirmed"
               or (record["state"] == "pending" and record["id"] in asserted)]
     merged += [{"id": record["id"], "body": record["body"], "path": record["path"], "state": "pending"}
@@ -607,9 +610,12 @@ class PluginContext:
             return channel_records(raw)
 
         async def fetch_pending(request):
-            wanted = {record["id"] for record in notification_records(await current())}
-            pending = sorted((record for record in await stored()
-                              if record["state"] == "pending" and record["id"] in wanted),
+            """The pending records that still hold at fetch time, answered with the
+            producer's current body and path: the callback is asked again, so the current
+            files decide both what may be delivered and what it says."""
+            fresh = {record["id"]: record for record in notification_records(await current())}
+            pending = sorted((fresh[record["id"]] for record in await stored()
+                              if record["state"] == "pending" and record["id"] in fresh),
                              key=lambda record: record["id"])
             return {"notifications": [{key: record[key] for key in ("id", "body", "path")}
                                       for record in pending]}
@@ -685,11 +691,32 @@ class PluginHost:
                 plugin.notifications_declared = False
         self.context_sources.set(self._context_entries)
 
+    def report_startup(self):
+        """One plain startup line: what was discovered, what runs, what failed to load.
+
+        `ark serve` is a foreground process whose stdout is its service log; the same
+        facts are otherwise only served on /v1/plugins, `ark plugins` and the settings
+        page, none of which a headless start reads.
+        """
+        enabled = [p.name for p in self.plugins if p.state == "enabled"]
+        failed = [f"{p.name} ({p.error})" for p in self.plugins if p.state == "error"]
+        print(f"plugins: discovered {len(self.plugins)} {[p.name for p in self.plugins]}, "
+              f"enabled {enabled}, failed {failed}", flush=True)
+
     def _context_entries(self):
-        """Vault-relative context files of enabled plugins that publish one, in enable order."""
+        """Vault-relative context files of enabled plugins that publish one, in enable order.
+
+        The `[plugins] enabled` list is the order users see and the order the standing
+        layer truncates in, so walk it directly: discovery order follows where a plugin
+        directory sits (repo plugins before `~/.ark/plugins`), not how it is enabled.
+        Enabled names that failed to load or do not exist are skipped in place, keeping
+        the remaining order stable.
+        """
+        by_name = {plugin.name: plugin for plugin in self.plugins}
         entries = []
-        for plugin in self.plugins:
-            if plugin.state != "enabled" or not plugin.context_declared:
+        for name in self.server.config.plugins_enabled:
+            plugin = by_name.get(name)
+            if plugin is None or plugin.state != "enabled" or not plugin.context_declared:
                 continue
             path = resolve_in_vault(self.server.config.vault,
                                     f"{self.server.config.data_dir}/{plugin.name}/{CONTEXT_NOTE}")

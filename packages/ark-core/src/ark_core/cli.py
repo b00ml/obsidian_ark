@@ -105,7 +105,11 @@ def main(argv: list[str] | None = None) -> None:
         return
     try:
         if args.command == "plugins":
-            from ark_agent.plugins import TRUST_NOTICE, discover
+            try:
+                from ark_agent.plugins import TRUST_NOTICE, discover
+            except ImportError:
+                # ark-agent not installed (same combination as serve's /v1/*): say so
+                sys.exit("ark plugins: the ark-agent package is not installed: install ark-agent to list plugins")
             config = load_config(args.config)
             print(TRUST_NOTICE)
             for plugin in discover(config):

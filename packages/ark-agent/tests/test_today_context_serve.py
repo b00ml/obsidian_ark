@@ -239,6 +239,39 @@ def test_resume_carries_enabled_plugin_context_within_the_leftover_budget(
     }
 
 
+def test_context_injection_follows_the_enabled_list_not_the_discovery_order(
+    start_serve, tmp_path, monkeypatch, save_manifest
+):
+    """The enabled list decides the standing-layer order: an enabled home plugin listed
+    before the repo plugin injects first, although discovery scans the repo plugins
+    before `~/.ark/plugins`. Truncation must therefore cut later-listed plugins first."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    directory = home / ".ark" / "plugins" / "echo"
+    directory.mkdir(parents=True)
+    (directory / "backend.py").write_text(ECHO_BACKEND, encoding="utf-8")
+    (directory / "ark-plugin.toml").write_text(
+        'name = "echo"\nversion = "0.1.0"\nrequires_ark = "0.1"\nbackend = "backend.py:setup"\n',
+        encoding="utf-8")
+    zone = day_zone(datetime.now(timezone.utc))
+    late_tonight, files = context_scenario_files(zone)
+    server = start_serve(toml='\n[plugins]\nenabled = ["echo", "tasks"]\n', files=files)
+
+    roomy = resume(server, budget=20000)
+    assert [p["name"] for p in roomy["plugins"]] == ["echo", "tasks"]
+    assert roomy["plugins"][0]["text"].startswith("[echo]")
+    assert "## 已逾期" in roomy["plugins"][1]["text"]
+
+    assert save_manifest({
+        "resume_order": [p["name"] for p in roomy["plugins"]],
+        "echo_first_text": roomy["plugins"][0]["text"][:12],
+    }) == {
+        "resume_order": ["echo", "tasks"],
+        "echo_first_text": "[echo]\n第二插件发",
+    }
+
+
 def test_disabled_plugin_stops_injecting_and_notes_stay_searchable(
     start_serve, tmp_path, monkeypatch, save_manifest
 ):

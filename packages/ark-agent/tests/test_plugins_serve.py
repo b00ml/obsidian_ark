@@ -141,6 +141,30 @@ def test_agent_calls_same_tasks_tool_and_reading_uses_no_model(start_serve, fake
            "agent_tool": "mcp__ark-core__tasks_list_tasks", "agent_matches_mcp": True}
 
 
+def test_serve_startup_logs_a_plugin_summary_line(start_serve, save_manifest):
+    """Story 2: `ark serve` reports the plugin state at startup - one plain line with the
+    discovered plugins, the enabled list and a failure summary, next to the same facts in
+    /v1/plugins, `ark plugins` and the settings page."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks", "ghost"]\n')
+    text = server.log.read_text(errors="replace")
+    lines = [line for line in text.splitlines() if line.lstrip().startswith("plugins:")]
+    assert lines, text
+    line = lines[0]
+    assert "discovered" in line and "tasks" in line
+    assert "enabled" in line and "ghost" in line
+    assert "enabled plugin not found" in line  # the failure summary names the reason
+
+    assert save_manifest({
+        "summary_line": line.strip()[:200],
+        "tasks_enabled": "enabled" in line,
+        "ghost_reason": "enabled plugin not found" in line,
+    }) == {
+        "summary_line": line.strip()[:200],
+        "tasks_enabled": True,
+        "ghost_reason": True,
+    }
+
+
 def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, monkeypatch, save_manifest):
     home = tmp_path / "home"
     monkeypatch.setenv("USERPROFILE", str(home))
