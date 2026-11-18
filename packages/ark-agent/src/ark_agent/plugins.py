@@ -686,10 +686,19 @@ class PluginHost:
         self.context_sources.set(self._context_entries)
 
     def _context_entries(self):
-        """Vault-relative context files of enabled plugins that publish one, in enable order."""
+        """Vault-relative context files of enabled plugins that publish one, in enable order.
+
+        The `[plugins] enabled` list is the order users see and the order the standing
+        layer truncates in, so walk it directly: discovery order follows where a plugin
+        directory sits (repo plugins before `~/.ark/plugins`), not how it is enabled.
+        Enabled names that failed to load or do not exist are skipped in place, keeping
+        the remaining order stable.
+        """
+        by_name = {plugin.name: plugin for plugin in self.plugins}
         entries = []
-        for plugin in self.plugins:
-            if plugin.state != "enabled" or not plugin.context_declared:
+        for name in self.server.config.plugins_enabled:
+            plugin = by_name.get(name)
+            if plugin is None or plugin.state != "enabled" or not plugin.context_declared:
                 continue
             path = resolve_in_vault(self.server.config.vault,
                                     f"{self.server.config.data_dir}/{plugin.name}/{CONTEXT_NOTE}")
