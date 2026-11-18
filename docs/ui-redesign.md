@@ -2,7 +2,7 @@
 
 状态：设计稿，待评审（2026-11-16）
 范围：`packages/ark-obsidian` 的界面，加上为界面服务的最小后端改动（SSE 字段、会话存储与 API）
-不范围：M2b（记忆抽取/线程自动化）不做；`ark-bili`、`ark-article` 不动
+不范围：`ark-bili`、`ark-article` 不动。更正（2026-11-18）：本稿原先把 M2b 写成「记忆抽取/线程自动化」，与实际不符——M2b 实际交付的是调度器、Ark 插件宿主与任务管理插件（`docs/design.md` §10.3），其界面为任务看板（三列 todo/doing/done、拖动改状态）、任务创建/编辑表单、插件设置页与提醒通知的呈现，全部经 ark-obsidian 的插件视图机制（`pluginViews.ts`）动态加载，不在本稿范围；本稿只覆盖聊天、历史、记忆、设置四个基础面板。
 
 配套原型：`.scratch/ui-proto/index.html`（自包含静态页，可点，深/浅两套）
 

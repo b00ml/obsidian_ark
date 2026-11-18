@@ -53,6 +53,20 @@ def next_boundary_plus(base, minutes, seconds=0):
     return base + timedelta(minutes=minutes, seconds=seconds)
 
 
+def wait_new_scans(server, baseline, timeout=40):
+    """Poll git until a scheduled-scan commit lands after `baseline`. Deliveries can become
+    visible (the boot's file-derived state, a receiver poll) before the run's own commit
+    does, so the scan count is only read once the commit has settled."""
+    deadline = time.time() + timeout
+    rows = []
+    while time.time() < deadline:
+        rows = [row for row in scan_commits(server) if row not in baseline]
+        if rows:
+            return rows
+        time.sleep(1)
+    return rows
+
+
 def test_offline_due_stays_pending_then_delivers_once_and_restarts_stay_deduped(
     start_serve, save_manifest
 ):
@@ -154,7 +168,7 @@ def test_downtime_across_periods_and_dues_catches_up_one_scan_per_valid_task(
         # one merged catch-up scan: every still-valid due time reminds exactly once
         records = wait_for_served(server, http, [ids["a-down"], ids["b-down"]], 60)
         catchup_ids = sorted(record["id"] for record in records)
-        scan_runs = [row for row in scan_commits(server) if row not in scans_before_restart]
+        scan_runs = wait_new_scans(server, scans_before_restart)
         schedule_note = mcp(server, "read", {"path": f"{TASKS_DIR}/scheduler.md"})
         handled = None
         if not schedule_note.is_error:

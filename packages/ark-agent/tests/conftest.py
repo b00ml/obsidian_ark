@@ -13,8 +13,12 @@ def fake_model_credentials(monkeypatch):
 
     The agent passes `api_key=None` and lets LiteLLM resolve the key from the environment
     (that is how the real vault `.env` key reaches DeepSeek); no test vault sets one.
+    LiteLLM's remote model-cost-map fetch is also pinned to the bundled copy: a slow or
+    failing fetch (raw.githubusercontent.com) otherwise injects seconds of delay into the
+    first model call of a test, which shifts every timing-sensitive scenario.
     """
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 
 class FakeModel:

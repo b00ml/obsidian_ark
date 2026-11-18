@@ -117,7 +117,14 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
                                          marker_names(server, "skipper", "tick")) == ([], [])
 
         first = wait_for_markers(server, "catcher", "tick", 1, 90)
+        wait_for_settled_runs(server, "catcher", 1, 90)
         wait_for_markers(server, "skipper", "tick", 1, 90)
+        wait_for_settled_runs(server, "skipper", 1, 90)
+        # both first runs settled (marker written AND its handled-through moment or run
+        # commit landed) before the kill: a restart landing inside the marker-to-commit
+        # window is the contract's at-least-once path - the recovered turn commits as
+        # "Incomplete turn from last session" and the catch-up run re-runs the trigger -
+        # correct product behaviour, but it breaks this scenario's own run counting
         first_fire = datetime.fromisoformat(
             (server.vault / "Ark 工作区/catcher" / first[0]).read_text(encoding="utf-8"))
         first_fire_boundary = first_fire.replace(second=0, microsecond=0)
