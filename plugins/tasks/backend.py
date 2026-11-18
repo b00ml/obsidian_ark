@@ -175,11 +175,10 @@ async def update_task(vault, task_id, changes):
     return parse_task(await vault.read(current["path"]), current["path"])
 
 
-PLAN_SYSTEM = (
-    "You turn a goal into a flat list of independent todo tasks. Reply with JSON only, shaped "
-    '{"tasks": [{"title": "...", "description": "..."}]}. Every title is one concrete action; '
-    "descriptions are optional. Do not invent deadlines."
-)
+_PLAN_SHAPE = ("Reply with JSON only, shaped "
+               '{"tasks": [{"title": "...", "description": "..."}]}. Every title is one concrete action; '
+               "descriptions are optional. Do not invent deadlines.")
+PLAN_SYSTEM = "You turn a goal into a flat list of independent todo tasks. " + _PLAN_SHAPE
 
 
 def parse_plan(content, what="task plan"):
@@ -265,11 +264,7 @@ async def sync_today(ctx):
     await ctx.context(render_today(today_lists(records, ctx.clock())))
 
 
-SPLIT_SYSTEM = (
-    "You split an existing parent task into concrete child tasks. Reply with JSON only, shaped "
-    '{"tasks": [{"title": "...", "description": "..."}]}. Every title is one concrete action; '
-    "descriptions are optional. Do not invent deadlines."
-)
+SPLIT_SYSTEM = "You split an existing parent task into concrete child tasks. " + _PLAN_SHAPE
 
 
 async def split_task(vault, llm, task_id, requirements):
