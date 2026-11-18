@@ -197,6 +197,51 @@ def test_rescheduling_replaces_the_pending_reminder(start_serve, save_manifest):
     }
 
 
+def test_a_hand_edited_title_refreshes_the_pending_reminder_body(start_serve, save_manifest):
+    """Delivery, fetch and reconnect all answer from the current task file: after a pending
+    reminder exists, a hand edit of the title (through the Core write tool) changes the
+    body the receiver is served - the stored body is a fallback for dead tasks, never the
+    authority. Invalidation rules (done, deleted, rescheduled) are unchanged: the identity
+    is the task ID and its due time, so a title edit stays the same reminder."""
+    base = (datetime.now(timezone.utc).replace(microsecond=0)
+            + timedelta(seconds=20)).replace(second=0) + timedelta(seconds=20)
+    due = base + timedelta(seconds=90)
+    files = {"Ark 工作区/tasks/due-task.md": note_text("due-task", "到期任务", "todo", due.isoformat())}
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
+                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n", files=files)
+    reminder_id = f"due-task@{due.isoformat()}"
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        records = wait_for_served(server, http, [reminder_id], 260)
+        assert "到期任务" in records[0]["body"]
+
+        # the user renames the task through the Core write tool while the reminder is pending
+        edited = mcp(server, "write", {
+            "path": "Ark 工作区/tasks/due-task.md",
+            "content": note_text("due-task", "改后的任务名", "todo", due.isoformat()),
+            "mode": "overwrite"})
+        assert not edited.is_error, edited.content
+
+        # the fetch re-asks the producer, so the served body follows the current file at once
+        fresh = served(server, http)
+        assert [record["id"] for record in fresh] == [reminder_id]
+        assert "改后的任务名" in fresh[0]["body"]
+        assert "到期任务" not in fresh[0]["body"]
+
+        # the next scan writes the refreshed body into the persisted channel state
+        text = wait_channel_until(server, gone="到期任务", present=["改后的任务名"], timeout=120)
+        assert reminder_id in text  # same identity: still pending, never re-generated as new
+
+        assert save_manifest({
+            "identity_stable_across_title_edit": [record["id"] for record in fresh],
+            "fetch_body_follows_current_file": "改后的任务名" in fresh[0]["body"],
+            "stored_body_refreshed_by_scan": "改后的任务名" in text and "到期任务" not in text,
+        }) == {
+            "identity_stable_across_title_edit": [reminder_id],
+            "fetch_body_follows_current_file": True,
+            "stored_body_refreshed_by_scan": True,
+        }
+
+
 def test_one_scan_covers_many_tasks_and_each_due_confirms_alone(start_serve, save_manifest):
     base = (datetime.now(timezone.utc).replace(microsecond=0)
             + timedelta(seconds=20)).replace(second=0) + timedelta(seconds=20)

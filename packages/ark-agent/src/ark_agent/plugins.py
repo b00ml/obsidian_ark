@@ -157,14 +157,17 @@ def channel_records(raw):
 
 def merge_notifications(stored, wanted):
     """The notification channel's one state rule: a pending record survives only while the
-    producer still asserts it (the current state no longer supports the others), a confirmed
-    record stays retired whatever is asserted again - one confirmation covers its identity
-    forever - and a never-stored id becomes pending. Both sides are well formed
-    (`channel_records` / `notification_records`). Sorted by id, so an unchanged state
-    compares equal and writes nothing."""
-    asserted = {record["id"] for record in wanted}
+    producer still asserts it (the current state no longer supports the others) and its
+    body and path follow the producer's current answer, so hand-edited task files show up
+    instead of a stale stored text; a confirmed record stays retired whatever is asserted
+    again - one confirmation covers its identity forever - and a never-stored id becomes
+    pending. Both sides are well formed (`channel_records` / `notification_records`).
+    Sorted by id, so an unchanged state compares equal and writes nothing."""
+    asserted = {record["id"]: record for record in wanted}
     known = {record["id"] for record in stored}
-    merged = [record for record in stored
+    merged = [record if record["state"] == "confirmed"
+              else {**asserted[record["id"]], "state": "pending"}
+              for record in stored
               if record["state"] == "confirmed"
               or (record["state"] == "pending" and record["id"] in asserted)]
     merged += [{"id": record["id"], "body": record["body"], "path": record["path"], "state": "pending"}
@@ -607,9 +610,12 @@ class PluginContext:
             return channel_records(raw)
 
         async def fetch_pending(request):
-            wanted = {record["id"] for record in notification_records(await current())}
-            pending = sorted((record for record in await stored()
-                              if record["state"] == "pending" and record["id"] in wanted),
+            """The pending records that still hold at fetch time, answered with the
+            producer's current body and path: the callback is asked again, so the current
+            files decide both what may be delivered and what it says."""
+            fresh = {record["id"]: record for record in notification_records(await current())}
+            pending = sorted((fresh[record["id"]] for record in await stored()
+                              if record["state"] == "pending" and record["id"] in fresh),
                              key=lambda record: record["id"])
             return {"notifications": [{key: record[key] for key in ("id", "body", "path")}
                                       for record in pending]}
