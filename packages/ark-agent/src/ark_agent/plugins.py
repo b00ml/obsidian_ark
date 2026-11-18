@@ -691,6 +691,18 @@ class PluginHost:
                 plugin.notifications_declared = False
         self.context_sources.set(self._context_entries)
 
+    def report_startup(self):
+        """One plain startup line: what was discovered, what runs, what failed to load.
+
+        `ark serve` is a foreground process whose stdout is its service log; the same
+        facts are otherwise only served on /v1/plugins, `ark plugins` and the settings
+        page, none of which a headless start reads.
+        """
+        enabled = [p.name for p in self.plugins if p.state == "enabled"]
+        failed = [f"{p.name} ({p.error})" for p in self.plugins if p.state == "error"]
+        print(f"plugins: discovered {len(self.plugins)} {[p.name for p in self.plugins]}, "
+              f"enabled {enabled}, failed {failed}", flush=True)
+
     def _context_entries(self):
         """Vault-relative context files of enabled plugins that publish one, in enable order.
 
