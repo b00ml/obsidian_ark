@@ -48,6 +48,35 @@ it('loads the real tasks asset, renders Markdown records, opens notes and remove
   views.dispose();
 });
 
+it('keeps loading views when the platform requires fetch to be called on the global object', async () => {
+  // Chromium (real Obsidian) throws "Illegal invocation" when fetch is invoked detached
+  // from the global object; jsdom/Node fetch does not, so the default fetcher binding
+  // must be exercised against the platform contract, not just an injected test double.
+  const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
+  const strictFetch = function (this: unknown, url: RequestInfo | URL, _init?: RequestInit) {
+    if (this !== globalThis && this !== undefined && this !== null) {
+      throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+    }
+    const target = String(url);
+    if (target.endsWith('/v1/plugins')) return Promise.resolve(new Response(JSON.stringify({ plugins: [
+      { name: 'tasks', state: 'enabled', version: '0.1.0', error: null, view: '/v1/plugins/tasks/assets/view.js' },
+    ] })));
+    if (target.endsWith('/assets/view.js')) return Promise.resolve(new Response(asset));
+    return Promise.reject(Error(target));
+  } as typeof fetch;
+  vi.stubGlobal('fetch', strictFetch);
+  try {
+    const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+      undefined, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+    await views.refresh();
+    expect(views.error).toBe('');
+    expect(views.statuses[0]?.error).toBeNull();
+    expect(views.views.map(v => v.id)).toEqual(['plugin:tasks/board']);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('rolls back views registered before a frontend setup failure', async () => {
   const fetcher = vi.fn(async (url: string) => new Response(url.endsWith('/v1/plugins')
     ? JSON.stringify({ plugins: [{ name: 'bad', state: 'enabled', view: '/v1/plugins/bad/assets/view.js' }] })

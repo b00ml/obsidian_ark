@@ -52,7 +52,7 @@ export class PluginViews {
   constructor(
     private readonly settings: () => { serverUrl: string; token: string },
     private readonly openNote: (path: string) => void,
-    private readonly fetcher: (url: string, options?: RequestInit) => Promise<Response> = fetch,
+    private readonly fetcher: (url: string, options?: RequestInit) => Promise<Response> = fetch.bind(globalThis),
     private readonly loadModule = browserModule,
   ) {}
 
