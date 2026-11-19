@@ -87,7 +87,7 @@ def test_overdue_and_pending_split_exactly_like_the_today_lists():
     lists = backend.review_lists(records, NOW, backend.review_frame(NOW, "weekly"))
     assert [t["id"] for t in lists["overdue"]] == ["late-one", "earlier-today"]
     assert [t["id"] for t in lists["pending"]] == ["future-one", "nodue-one"]
-    # overdue tasks never repeat in the live list; done tasks appear in neither
+    # overdue tasks never repeat in the pending list; done tasks appear in neither
     assert "late-one" not in [t["id"] for t in lists["pending"]]
 
 

@@ -264,8 +264,10 @@ class PluginVault:
         return resolved.relative_to(root).as_posix()
 
     async def read(self, path):
+        """Read one Markdown note here; `path` is relative to this plugin's directory."""
+        rel = self._own(path)
         async with connect_inprocess(self.server) as client:
-            result = await client.call_tool("read", {"path": path})
+            result = await client.call_tool("read", {"path": rel})
         if result.is_error:
             raise ValueError(result.content[0].text)
         return result.content[0].text
@@ -366,8 +368,7 @@ class _ScheduleProgress:
         """The stored handled-through moment, or None when this registration is fresh."""
         if not self._path().is_file():
             return None
-        note = self.ctx.vault._own(SCHEDULE_NOTE)  # the note's vault-relative path
-        value = _frontmatter_props(await self.ctx.vault.read(note)).get(self.id)
+        value = _frontmatter_props(await self.ctx.vault.read(SCHEDULE_NOTE)).get(self.id)
         if isinstance(value, datetime):
             return value if value.tzinfo else None
         if isinstance(value, str):
@@ -515,12 +516,12 @@ class PluginContext:
         if not isinstance(content, str) or not content.strip():
             raise ValueError("context content must be nonempty text")
         vault, name = self.vault, self.plugin.name
-        rel = vault._own(CONTEXT_NOTE)
+        rel = vault._own(CONTEXT_NOTE)  # the note's vault-relative path, as returned
         self.plugin.context_declared = True
 
         async def publish():
             path = resolve_in_vault(self.host.server.config.vault, f"{vault.root}/{CONTEXT_NOTE}")
-            if path.is_file() and await vault.read(rel) == content:
+            if path.is_file() and await vault.read(CONTEXT_NOTE) == content:
                 return rel  # unchanged: no write, no snapshot
             await vault.write(CONTEXT_NOTE, content, mode="overwrite")
             return rel
@@ -551,7 +552,7 @@ class PluginContext:
             props = {}
             if resolve_in_vault(self.host.server.config.vault, note_path).is_file():
                 note = note_rel
-                props = _frontmatter_props(await vault.read(note_rel))
+                props = _frontmatter_props(await vault.read(SETTINGS_NOTE))
             values = {d["key"]: props[d["key"]] if _matches(d, props.get(d["key"])) else d["default"]
                       for d in declared.values()}
             return {"settings": values, "declarations": list(declared.values()), "note": note}
@@ -573,7 +574,7 @@ class PluginContext:
                 updates[key] = _typed(declared[key], value)
             existing = None
             if resolve_in_vault(self.host.server.config.vault, note_path).is_file():
-                existing = await vault.read(note_rel)
+                existing = await vault.read(SETTINGS_NOTE)
             props = _frontmatter_props(existing) if existing is not None else {}
             if all(props.get(key) == value for key, value in updates.items()):
                 return await state()  # nothing would change, so no write and no snapshot
@@ -609,14 +610,13 @@ class PluginContext:
         if not callable(current):
             raise ValueError("notify takes the plugin's current-notifications callback")
         name, vault = self.plugin.name, self.vault
-        note_rel = vault._own(NOTIFICATIONS_NOTE)
         note_path = resolve_in_vault(self.host.server.config.vault, f"{vault.root}/{NOTIFICATIONS_NOTE}")
 
         async def stored():
             """The persisted records of this plugin's channel note."""
             if not note_path.is_file():
                 return []
-            raw = _frontmatter_props(await vault.read(note_rel)).get("notifications")
+            raw = _frontmatter_props(await vault.read(NOTIFICATIONS_NOTE)).get("notifications")
             return channel_records(raw)
 
         async def fetch_pending(request):
