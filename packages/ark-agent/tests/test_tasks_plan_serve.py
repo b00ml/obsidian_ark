@@ -6,6 +6,7 @@ tools, plugin HTTP, plain git and the vault's `.ark` usage file.
 """
 
 import json
+from datetime import datetime
 
 import httpx
 from test_confirmation import ENV, tool_call
@@ -52,6 +53,8 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
             text = note.read_text(encoding="utf-8")
             assert text.startswith("---\n") and f"id: {record['id']}" in text
             assert "status: todo" in text and "due_at: null" in text and "parent: null" in text
+            assert datetime.fromisoformat(record["created_at"]).utcoffset() is not None
+            assert record["created_at"] in text  # the shared creation path stamps created_at
         assert plan["tasks"][0]["body"] == "Sections 2 and 4."
         assert plan["tasks"][1]["body"] == ""
 
@@ -76,6 +79,9 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
             ["task-one", *(r["id"] for r in plan["tasks"])])
 
         # undo the whole plan as one snapshot
+        created_stamped = all(datetime.fromisoformat(record["created_at"]).utcoffset() is not None
+                              and record["created_at"] in (server.vault / record["path"]).read_text(encoding="utf-8")
+                              for record in plan["tasks"])
         undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})
         assert not undone.is_error
         assert all(not (server.vault / r["path"]).exists() for r in plan["tasks"])
@@ -86,6 +92,7 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
         "goal": plan["goal"],
         "titles": [t["title"] for t in plan["tasks"]],
         "fields": [{key: record[key] for key in ("status", "due_at", "parent")} for record in plan["tasks"]],
+        "created_at_stamped": created_stamped,
         "note_shape": {"frontmatter": True, "due_at_null": "due_at: null" in text},
         "model_requests": {"non_streaming": len(requests), "model": requests[0]["model"],
                            "goal_and_constraints_in_prompt": "Prepare the M2B review" in user},
@@ -97,6 +104,7 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
         "goal": "Prepare the M2B review",
         "titles": ["Read the M2B spec", "Draft the review outline", "Collect open questions"],
         "fields": [{"status": "todo", "due_at": None, "parent": None}] * 3,
+        "created_at_stamped": True,
         "note_shape": {"frontmatter": True, "due_at_null": True},
         "model_requests": {"non_streaming": 1, "model": "fake-chat",
                            "goal_and_constraints_in_prompt": True},
