@@ -6,12 +6,23 @@ import { saveResult } from './fixtures/result';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 vi.stubGlobal('document', dom.window.document);
-afterEach(() => dom.window.document.body.replaceChildren());
+afterEach(() => {
+  dom.window.document.body.replaceChildren();
+  vi.useRealTimers();
+});
 
 const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
-const initial = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
+const pad = (n: number) => String(n).padStart(2, '0');
+/** The same offset spelling the calendar uses: derived from the machine zone. */
+function localOffset(): string {
+  const tz = new Date().getTimezoneOffset();
+  const sign = tz <= 0 ? '+' : '-';
+  const at = Math.abs(tz);
+  return sign + pad(Math.floor(at / 60)) + ':' + pad(at % 60);
+}
 
 function harness(handler: (url: string, init?: RequestInit) => Promise<Response>) {
+  const openNote = vi.fn();
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/v1/plugins')) return new Response(JSON.stringify({ plugins: [
       { name: 'tasks', state: 'enabled', version: '0.1.0', error: null, trusted: true, view: '/v1/plugins/tasks/assets/view.js' },
@@ -19,31 +30,34 @@ function harness(handler: (url: string, init?: RequestInit) => Promise<Response>
     if (url.endsWith('/assets/view.js')) return new Response(asset);
     return await handler(url, init);
   });
-  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), openNote,
     fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
-  return views;
+  return { views, openNote, fetcher };
 }
 
-async function mounted(views: PluginViews, awaitText = 'Existing task'): Promise<HTMLElement> {
-  await views.refresh();
+async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing task'): Promise<HTMLElement> {
+  await h.views.refresh();
   const container = dom.window.document.createElement('div');
   dom.window.document.body.append(container);
-  views.views[0]!.mount(container);
+  h.views.views[0]!.mount(container);
   await vi.waitFor(() => expect(container.textContent).toContain(awaitText));
   return container;
 }
 
+const initial = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
+
 function fill(container: HTMLElement, title: string, dueAt: string, description: string): HTMLButtonElement {
+  (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click(); // the form is collapsed by default
   const input = (selector: string) => container.querySelector(selector) as HTMLInputElement;
   input('input.ark-task-title').value = title;
   input('input.ark-task-due').value = dueAt;
   (container.querySelector('textarea.ark-task-description') as HTMLTextAreaElement).value = description;
-  return [...container.querySelectorAll('button')].find(button => button.className === 'ark-task-create')!;
+  return [...container.querySelectorAll('button')].find(button => button.classList.contains('ark-task-create'))!;
 }
 
-it('creates a task from the board form through the plugin API and shows it after refresh', async () => {
+it('creates a task from the collapsed form through the plugin API and shows it after refresh', async () => {
   let created: { body: string; method: string } | null = null;
-  const views = harness(async (url, init) => {
+  const h = harness(async (url, init) => {
     if (url.endsWith('/tasks') && init?.method === 'POST') {
       created = { body: String(init.body), method: init.method };
       return new Response(JSON.stringify({ id: 'new', title: 'Form task', status: 'todo', due_at: null, path: 'Ark 工作区/tasks/new.md' }));
@@ -56,41 +70,76 @@ it('creates a task from the board form through the plugin API and shows it after
     }
     throw Error(url);
   });
-  const container = await mounted(views);
+  const container = await mounted(h);
+  const form = () => container.querySelector('.ark-tasks-create') as HTMLElement;
+  expect(form().hidden).toBe(true); // collapsed until「＋ 新建任务」
   const submit = fill(container, 'Form task', '2026-11-20T09:00:00+08:00', 'From the form.');
+  expect(form().hidden).toBe(false);
   submit.click();
   await vi.waitFor(() => expect(container.textContent).toContain('Form task'));
   expect(created).not.toBeNull();
   expect(created!.method).toBe('POST');
   expect(JSON.parse(created!.body)).toEqual({ title: 'Form task', due_at: '2026-11-20T09:00:00+08:00', description: 'From the form.' });
   expect((container.querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('');
+  expect(form().hidden).toBe(true);
   expect(container.textContent).not.toContain('任务创建失败');
-  views.dispose();
+  h.views.dispose();
   expect(saveResult('tasks-view-create', { postedMethod: created!.method, formCleared: true })).toEqual({ postedMethod: 'POST', formCleared: true });
 });
 
 it('keeps the entered task and shows the error when the creation fails', async () => {
-  const views = harness(async (url, init) => {
+  const h = harness(async (url, init) => {
     if (url.endsWith('/tasks') && init?.method === 'POST') return new Response(JSON.stringify({ error: 'due_at must include a UTC offset' }), { status: 400 });
     if (url.endsWith('/tasks')) return new Response(JSON.stringify(initial));
     throw Error(url);
   });
-  const container = await mounted(views);
+  const container = await mounted(h);
   const submit = fill(container, 'Broken task', '2026-11-20T09:00:00', 'No offset.');
   submit.click();
   await vi.waitFor(() => expect(container.textContent).toContain('due_at must include a UTC offset'));
+  expect(container.textContent).toContain('任务创建失败');
   expect((container.querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('Broken task');
-  expect(container.textContent).not.toContain('Form task');
   expect(container.querySelectorAll('.ark-tasks-board .ark-task-card').length).toBe(initial.tasks.length);
-  views.dispose();
+  h.views.dispose();
   expect(saveResult('tasks-view-create-error', { errorShown: true, inputKept: true, noFakeCard: true }))
     .toEqual({ errorShown: true, inputKept: true, noFakeCard: true });
 });
 
+it('submits the create form with Enter and closes it with Escape keeping the values', async () => {
+  let created: string | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'POST') {
+      created = String(init.body);
+      return new Response(JSON.stringify({ id: 'quick', title: 'Quick task', status: 'todo', due_at: null, path: 'q.md' }));
+    }
+    if (url.endsWith('/tasks')) {
+      const tasks = created ? [...initial.tasks, { id: 'quick', title: 'Quick task', status: 'todo', due_at: null, path: 'q.md' }] : initial.tasks;
+      return new Response(JSON.stringify({ tasks, problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h);
+  (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click();
+  const title = container.querySelector('input.ark-task-title') as HTMLInputElement;
+  title.value = 'Quick task';
+  title.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await vi.waitFor(() => expect(container.textContent).toContain('Quick task'));
+  expect(JSON.parse(created!)).toEqual({ title: 'Quick task', due_at: null, description: null });
+
+  // Escape closes the form again, keeping what was typed so nothing is lost
+  (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click();
+  title.value = 'Draft only';
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+  const form = container.querySelector('.ark-tasks-create') as HTMLElement;
+  expect(form.hidden).toBe(true);
+  expect((form.querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('Draft only');
+  h.views.dispose();
+});
+
 const dragged = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, parent: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
 
-function column(container: HTMLElement, status: string): HTMLElement {
-  return container.querySelector(`.ark-tasks-board section[data-status="${status}"]`) as HTMLElement;
+function column(container: HTMLElement, state: string): HTMLElement {
+  return container.querySelector(`.ark-tasks-board section[data-state="${state}"]`) as HTMLElement;
 }
 
 function dragCard(container: HTMLElement, to: string): void {
@@ -101,7 +150,7 @@ function dragCard(container: HTMLElement, to: string): void {
 
 it('moves a card to another column by dragging and shows the saved status afterwards', async () => {
   let patched: { body: string; method: string } | null = null;
-  const views = harness(async (url, init) => {
+  const h = harness(async (url, init) => {
     if (url.endsWith('/tasks') && init?.method === 'PATCH') {
       patched = { body: String(init.body), method: init.method };
       return new Response(JSON.stringify({ id: 'one', title: 'Existing task', status: 'todo', due_at: null, parent: null, path: 'Ark 工作区/tasks/one.md' }));
@@ -112,7 +161,7 @@ it('moves a card to another column by dragging and shows the saved status afterw
     }
     throw Error(url);
   });
-  const container = await mounted(views);
+  const container = await mounted(h);
   expect(column(container, 'doing').textContent).toContain('Existing task');
   dragCard(container, 'todo');
   await vi.waitFor(() => expect(patched).not.toBeNull());
@@ -121,24 +170,24 @@ it('moves a card to another column by dragging and shows the saved status afterw
   await vi.waitFor(() => expect(column(container, 'todo').textContent).toContain('Existing task'));
   expect(column(container, 'doing').textContent).not.toContain('Existing task');
   expect(container.textContent).not.toContain('任务更新失败');
-  views.dispose();
+  h.views.dispose();
   expect(saveResult('tasks-view-drag', { patchedMethod: patched!.method, savedStatusShown: true }))
     .toEqual({ patchedMethod: 'PATCH', savedStatusShown: true });
 });
 
 it('restores the authoritative column and shows the error when a drag update fails', async () => {
-  const views = harness(async (url, init) => {
+  const h = harness(async (url, init) => {
     if (url.endsWith('/tasks') && init?.method === 'PATCH') return new Response(JSON.stringify({ error: 'task does not exist: one' }), { status: 400 });
     if (url.endsWith('/tasks')) return new Response(JSON.stringify(dragged));
     throw Error(url);
   });
-  const container = await mounted(views);
+  const container = await mounted(h);
   dragCard(container, 'done');
   await vi.waitFor(() => expect(container.textContent).toContain('任务更新失败'));
   expect(container.textContent).toContain('task does not exist: one');
   await vi.waitFor(() => expect(column(container, 'done').textContent).not.toContain('Existing task'));
   expect(column(container, 'doing').textContent).toContain('Existing task');
-  views.dispose();
+  h.views.dispose();
   expect(saveResult('tasks-view-drag-error', { errorShown: true, cardRestored: true }))
     .toEqual({ errorShown: true, cardRestored: true });
 });
@@ -148,21 +197,33 @@ const family = { tasks: [
   { id: 'c', title: 'Child task', status: 'doing', due_at: '2026-11-20T09:00:00+08:00', parent: null, path: 'Ark 工作区/tasks/c.md' },
 ], problems: [] };
 
-it('edits title, due time, parent and description from the card editor', async () => {
+function cardOf(container: HTMLElement, title: string): HTMLElement {
+  return [...container.querySelectorAll('.ark-task-card')]
+    .find(card => card.textContent!.includes(title)) as HTMLElement;
+}
+
+it('edits title, due time, parent and description from the inline card editor', async () => {
   let patched: { body: string; method: string } | null = null;
-  const views = harness(async (url, init) => {
+  const h = harness(async (url, init) => {
     if (url.endsWith('/tasks') && init?.method === 'PATCH') {
       patched = { body: String(init.body), method: init.method };
       return new Response(JSON.stringify({ id: 'c', title: 'Renamed child', status: 'doing', due_at: '2026-11-25T18:00:00+08:00', parent: 'p', path: 'Ark 工作区/tasks/c.md' }));
     }
-    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    if (url.endsWith('/tasks')) {
+      const saved = patched
+        ? family.tasks.map(task => task.id === 'c' ? { ...task, title: 'Renamed child', due_at: '2026-11-25T18:00:00+08:00', parent: 'p' } : task)
+        : family.tasks;
+      return new Response(JSON.stringify({ tasks: saved, problems: [] }));
+    }
     throw Error(url);
   });
-  const container = await mounted(views, 'Child task');
-  const cards = [...container.querySelectorAll('.ark-task-card')];
-  (cards[1].querySelector('.ark-task-edit') as HTMLButtonElement).click();
-  const editor = () => container.querySelector('.ark-task-editor') as HTMLElement;
-  await vi.waitFor(() => expect(editor().hidden).toBe(false));
+  const container = await mounted(h, 'Child task');
+  const child = cardOf(container, 'Child task');
+  child.click(); // card click = inline edit
+  expect(child.classList.contains('editing')).toBe(true);
+  expect(child.draggable).toBe(false); // dragging stops while the editor is open
+  const editor = () => child.querySelector('.ark-task-editor') as HTMLElement;
+  expect(editor().hidden).toBe(false);
   expect((editor().querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('Child task');
   expect((editor().querySelector('input.ark-task-due') as HTMLInputElement).value).toBe('2026-11-20T09:00:00+08:00');
   const options = [...editor().querySelectorAll('select.ark-task-parent option')].map(o => (o as HTMLOptionElement).value);
@@ -179,34 +240,78 @@ it('edits title, due time, parent and description from the card editor', async (
     id: 'c', title: 'Renamed child', due_at: '2026-11-25T18:00:00+08:00',
     parent: 'p', description: 'New body.',
   });
-  await vi.waitFor(() => expect(editor().hidden).toBe(true));
+  await vi.waitFor(() => expect(container.textContent).toContain('Renamed child'));
+  expect(container.querySelector('.ark-task-card.editing')).toBeNull();
   expect(container.textContent).not.toContain('任务更新失败');
-  views.dispose();
+  h.views.dispose();
   expect(saveResult('tasks-view-edit', { patchedFields: Object.keys(JSON.parse(patched!.body)).sort(), editorClosed: true }))
     .toEqual({ patchedFields: ['description', 'due_at', 'id', 'parent', 'title'], editorClosed: true });
 });
 
-it('keeps the editor open with the entered values when the update fails', async () => {
-  const views = harness(async (url, init) => {
-    if (url.endsWith('/tasks') && init?.method === 'PATCH') return new Response(JSON.stringify({ error: 'due_at must include a UTC offset' }), { status: 400 });
-    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+it('reloads the authoritative card and shows the error when a card edit fails', async () => {
+  let patches = 0;
+  let loads = 0;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'PATCH') {
+      patches++;
+      return new Response(JSON.stringify({ error: 'due_at must include a UTC offset' }), { status: 400 });
+    }
+    if (url.endsWith('/tasks')) {
+      loads++;
+      return new Response(JSON.stringify(family));
+    }
     throw Error(url);
   });
-  const container = await mounted(views, 'Child task');
-  const cards = [...container.querySelectorAll('.ark-task-card')];
-  (cards[1].querySelector('.ark-task-edit') as HTMLButtonElement).click();
-  const editor = () => container.querySelector('.ark-task-editor') as HTMLElement;
-  await vi.waitFor(() => expect(editor().hidden).toBe(false));
+  const container = await mounted(h, 'Child task');
+  const child = cardOf(container, 'Child task');
+  child.click();
+  const editor = () => child.querySelector('.ark-task-editor') as HTMLElement;
+  expect(editor().hidden).toBe(false);
+  (editor().querySelector('input.ark-task-title') as HTMLInputElement).value = 'Should not persist';
   (editor().querySelector('input.ark-task-due') as HTMLInputElement).value = '2026-11-25T18:00:00';
   (editor().querySelector('button.ark-task-save') as HTMLButtonElement).click();
   await vi.waitFor(() => expect(container.textContent).toContain('任务更新失败'));
   expect(container.textContent).toContain('due_at must include a UTC offset');
-  expect(editor().hidden).toBe(false);
-  expect((editor().querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('Child task');
-  expect((editor().querySelector('input.ark-task-due') as HTMLInputElement).value).toBe('2026-11-25T18:00:00');
-  views.dispose();
-  expect(saveResult('tasks-view-edit-error', { errorShown: true, inputKept: true, editorOpen: true }))
-    .toEqual({ errorShown: true, inputKept: true, editorOpen: true });
+  await vi.waitFor(() => expect(loads).toBeGreaterThan(1)); // the authoritative list is re-read
+  expect(container.querySelector('.ark-task-card.editing')).toBeNull(); // the editor does not keep a stale draft
+  expect(container.textContent).toContain('Child task');
+  expect(container.textContent).not.toContain('Should not persist');
+  h.views.dispose();
+  expect(saveResult('tasks-view-edit-error', { errorShown: true, authoritativeReload: true, editorClosed: true }))
+    .toEqual({ errorShown: true, authoritativeReload: true, editorClosed: true });
+});
+
+it('restores the card when the inline editor is cancelled or Escape is pressed', async () => {
+  let patches = 0;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'PATCH') {
+      patches++;
+      return new Response(JSON.stringify({ id: 'c', title: 'Renamed child', status: 'doing', due_at: null, parent: null, path: 'Ark 工作区/tasks/c.md' }));
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  const child = cardOf(container, 'Child task');
+  child.click();
+  let editor = child.querySelector('.ark-task-editor') as HTMLElement;
+  expect(editor.hidden).toBe(false);
+  (editor.querySelector('input.ark-task-title') as HTMLInputElement).value = 'Discarded';
+  (editor.querySelector('button.ark-task-cancel') as HTMLButtonElement).click();
+  expect(editor.hidden).toBe(true);
+  expect(child.classList.contains('editing')).toBe(false);
+  expect(child.textContent).toContain('Child task');
+  expect(patches).toBe(0);
+
+  child.click();
+  editor = child.querySelector('.ark-task-editor') as HTMLElement;
+  expect(editor.hidden).toBe(false);
+  (editor.querySelector('input.ark-task-title') as HTMLInputElement).value = 'Discarded again';
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+  expect(editor.hidden).toBe(true);
+  expect(child.textContent).toContain('Child task');
+  expect(patches).toBe(0);
+  h.views.dispose();
 });
 
 it('shows the parent relation on the child card after a split', async () => {
@@ -214,11 +319,11 @@ it('shows the parent relation on the child card after a split', async () => {
     { id: 'p', title: 'Parent task', status: 'doing', due_at: null, parent: null, path: 'Ark 工作区/tasks/p.md' },
     { id: 'c1', title: 'Child task', status: 'todo', due_at: null, parent: 'p', path: 'Ark 工作区/tasks/c1.md' },
   ], problems: [] };
-  const views = harness(async url => {
+  const h = harness(async url => {
     if (url.endsWith('/tasks')) return new Response(JSON.stringify(split));
     throw Error(url);
   });
-  const container = await mounted(views, 'Child task');
+  const container = await mounted(h, 'Child task');
   const cards = [...container.querySelectorAll('.ark-task-card')];
   expect(cards).toHaveLength(2);
   // exactly one relation label, on the child card; the parent card carries none
@@ -227,7 +332,264 @@ it('shows the parent relation on the child card after a split', async () => {
   expect(labels[0].textContent).toBe('↳ Parent task');
   const childCard = cards.find(card => card.textContent!.includes('Child task'))!;
   expect(childCard.querySelector('.ark-task-parent-label')).not.toBeNull();
-  views.dispose();
+  h.views.dispose();
   expect(saveResult('tasks-view-parent-relation', { childShowsParent: true, parentShowsNone: true }))
     .toEqual({ childShowsParent: true, parentShowsNone: true });
+});
+
+/* --------------------------------------------------------- 统计与聚焦条 -- */
+
+/** Fixture judged against the frozen clock 2026-11-19T18:00 local: two overdue
+ * (one of them earlier today), one due later today, one future, one no due, one done. */
+function focusFixture(offset: string) {
+  return { tasks: [
+    { id: 't1', title: 'Overdue task', status: 'todo', due_at: `2026-11-17T09:00:00${offset}`, path: 'p1.md' },
+    { id: 't2', title: 'Past-today task', status: 'doing', due_at: `2026-11-19T09:00:00${offset}`, path: 'p2.md' },
+    { id: 't3', title: 'Today task', status: 'doing', due_at: `2026-11-19T20:00:00${offset}`, path: 'p3.md' },
+    { id: 't4', title: 'Future task', status: 'todo', due_at: `2026-11-25T09:00:00${offset}`, path: 'p4.md' },
+    { id: 't5', title: 'No due task', status: 'todo', due_at: null, path: 'p5.md' },
+    { id: 't6', title: 'Done task', status: 'done', due_at: `2026-11-16T09:00:00${offset}`, path: 'p6.md' },
+  ], problems: [] };
+}
+
+const FROZEN_NOW = () => new Date('2026-11-19T18:00:00'); // parsed in the machine zone
+
+function chipCount(container: HTMLElement, stat: string): string {
+  const b = container.querySelector(`.ark-tasks-chip[data-stat="${stat}"] b`);
+  return b ? b.textContent! : 'missing';
+}
+
+it('counts overdue, today, todo, doing and all tasks like tasks_today', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const fixture = focusFixture(localOffset());
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(fixture));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Overdue task');
+  expect(chipCount(container, 'over')).toBe('2'); // unfinished with due before now (earlier days and earlier today)
+  expect(chipCount(container, 'today')).toBe('1'); // unfinished due later on today's own-offset calendar day
+  expect(chipCount(container, 'todo')).toBe('3');
+  expect(chipCount(container, 'doing')).toBe('2');
+  expect(chipCount(container, 'all')).toBe('6');
+  h.views.dispose();
+});
+
+it('renders the focus bar for overdue and due-today tasks with relative times', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(focusFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Overdue task');
+  const focus = container.querySelector('.ark-tasks-focus') as HTMLElement;
+  expect(focus).not.toBeNull();
+  expect(focus.classList.contains('critical')).toBe(true); // an overdue item makes it critical
+  expect(focus.querySelector('.ark-tasks-focus-head')!.textContent).toContain('逾期 2');
+  expect(focus.querySelector('.ark-tasks-focus-head')!.textContent).toContain('今日到期 1');
+  const items = [...container.querySelectorAll('.ark-tasks-focus-item')];
+  expect(items).toHaveLength(3);
+  expect(items[0].classList.contains('over')).toBe(true);
+  expect(items[0].textContent).toContain('Overdue task');
+  expect(items[0].textContent).toContain('逾期 2 天');
+  expect(items[0].querySelector('.ark-tasks-when')!.getAttribute('title')).toBe(`2026-11-17T09:00:00${offset}`);
+  expect(items[1].textContent).toContain('Past-today task');
+  expect(items[1].textContent).toContain('已过期');
+  expect(items[2].classList.contains('today')).toBe(true);
+  expect(items[2].textContent).toContain('Today task');
+  expect(items[2].textContent).toContain('20:00 · 2 小时后');
+
+  const head = focus.querySelector('.ark-tasks-focus-head') as HTMLElement;
+  head.click();
+  expect(focus.classList.contains('closed')).toBe(true);
+  head.click();
+  expect(focus.classList.contains('closed')).toBe(false);
+  h.views.dispose();
+});
+
+it('hides the focus bar when nothing is overdue or due today', async () => {
+  const offset = localOffset();
+  const calm = { tasks: focusFixture(offset).tasks.filter(t => ['t4', 't5', 't6'].includes(t.id)), problems: [] };
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(calm));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Future task');
+  expect(container.querySelector('.ark-tasks-focus')).toBeNull();
+  h.views.dispose();
+});
+
+it('marks a focus item done from the check button', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  let patched: { body: string; method: string } | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'PATCH') {
+      patched = { body: String(init.body), method: init.method };
+      return new Response(JSON.stringify({ id: 't1', title: 'Overdue task', status: 'done', due_at: `2026-11-17T09:00:00${offset}`, path: 'p1.md' }));
+    }
+    if (url.endsWith('/tasks')) {
+      const tasks = focusFixture(offset).tasks.map(t => patched && t.id === 't1' ? { ...t, status: 'done' } : t);
+      return new Response(JSON.stringify({ tasks, problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Overdue task');
+  const check = [...container.querySelectorAll('.ark-tasks-focus-item')]
+    .find(item => item.textContent!.includes('Overdue task'))!
+    .querySelector('.ark-tasks-check') as HTMLButtonElement;
+  check.click();
+  await vi.waitFor(() => expect(patched).not.toBeNull());
+  expect(patched!.method).toBe('PATCH');
+  expect(JSON.parse(patched!.body)).toEqual({ id: 't1', status: 'done' });
+  await vi.waitFor(() => expect(container.querySelectorAll('.ark-tasks-focus-item')).toHaveLength(2));
+  expect(container.textContent).not.toContain('任务更新失败');
+  h.views.dispose();
+});
+
+it('shows the error and reloads when marking a focus item done fails', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'PATCH') return new Response(JSON.stringify({ error: 'task does not exist: t1' }), { status: 400 });
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(focusFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Overdue task');
+  const check = container.querySelector('.ark-tasks-check') as HTMLButtonElement;
+  check.click();
+  await vi.waitFor(() => expect(container.textContent).toContain('任务更新失败'));
+  expect(container.textContent).toContain('task does not exist: t1');
+  expect(container.querySelectorAll('.ark-tasks-focus-item')).toHaveLength(3); // authoritative list is shown again
+  h.views.dispose();
+});
+
+/* --------------------------------------------------------- 已完成收敛 -- */
+
+it('collapses the done column to the latest five cards with an expand entry', async () => {
+  const many = { tasks: [
+    ...['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'].map((id, index) => ({
+      id, title: `Done ${index + 1}`, status: 'done', due_at: null, path: `${id}.md`,
+    })),
+    { id: 'a1', title: 'Open task', status: 'todo', due_at: null, path: 'a1.md' },
+  ], problems: [] };
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(many));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Open task');
+  const doneColumn = () => column(container, 'done');
+  const cards = () => doneColumn().querySelectorAll('.ark-task-card');
+  expect(cards().length).toBe(5); // the latest five by list order
+  const more = doneColumn().querySelector('.ark-tasks-more-done') as HTMLButtonElement;
+  expect(more.textContent).toContain('显示更早');
+  expect(more.textContent).toContain('2');
+  more.click();
+  expect(cards().length).toBe(7); // expanded re-renders the column
+  expect(doneColumn().querySelector('.ark-tasks-more-done')!.textContent).toContain('收起');
+  (doneColumn().querySelector('.ark-tasks-more-done') as HTMLButtonElement).click();
+  expect(cards().length).toBe(5);
+  h.views.dispose();
+});
+
+/* --------------------------------------------------------- 日历选择器 -- */
+
+it('fills due inputs with an offset timestamp from the calendar and clears it', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  const offset = localOffset();
+  const now = new Date();
+  const month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+  const cal = () => container.querySelector('.ark-tasks-cal') as HTMLElement;
+
+  // the create form's due input opens the shared calendar
+  const dueInput = container.querySelector('input.ark-task-due') as HTMLInputElement;
+  dueInput.click();
+  expect(cal().hidden).toBe(false);
+  const day = (n: string) => [...container.querySelectorAll('.ark-tasks-cal-day')]
+    .find(button => button.textContent === n) as HTMLButtonElement;
+  day('15').click();
+  expect(dueInput.value).toBe(`${month}-15T09:00:00${offset}`);
+
+  // the picked time is included when another day is chosen
+  (container.querySelector('.ark-tasks-cal-time') as HTMLInputElement).value = '10:30';
+  day('16').click();
+  expect(dueInput.value).toBe(`${month}-16T10:30:00${offset}`);
+
+  // today composes the current calendar day
+  (container.querySelector('.ark-tasks-cal-today') as HTMLButtonElement).click();
+  expect(dueInput.value).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T10:30:00${offset}`);
+
+  // clear empties the field (no due) and closes the calendar
+  (container.querySelector('.ark-tasks-cal-clear') as HTMLButtonElement).click();
+  expect(dueInput.value).toBe('');
+  expect(cal().hidden).toBe(true);
+
+  // the inline editor's due input shares the same calendar; it opens on the
+  // month of the value it already holds (2026-11 from the family fixture)
+  const child = cardOf(container, 'Child task');
+  child.click();
+  const editorDue = child.querySelector('input.ark-task-due') as HTMLInputElement;
+  editorDue.click();
+  expect(cal().hidden).toBe(false);
+  day('25').click();
+  expect(editorDue.value).toBe(`2026-11-25T09:00:00${offset}`);
+  h.views.dispose();
+});
+
+/* --------------------------------------------------------- 打开笔记 / 刷新 -- */
+
+it('opens the task note from the card title and the editor from the card body', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(initial));
+    throw Error(url);
+  });
+  const container = await mounted(h);
+  const card = container.querySelector('.ark-task-card') as HTMLElement;
+  (card.querySelector('.ark-tasks-card-title') as HTMLButtonElement).click();
+  expect(h.openNote).toHaveBeenCalledWith('Ark 工作区/tasks/one.md');
+  expect(container.querySelector('.ark-task-card.editing')).toBeNull();
+
+  card.click(); // body click edits in place, it does not navigate
+  expect(h.openNote).toHaveBeenCalledTimes(1);
+  expect(card.classList.contains('editing')).toBe(true);
+  h.views.dispose();
+});
+
+it('reloads the authoritative list when the refresh button is clicked', async () => {
+  let title = 'Existing task';
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) {
+      return new Response(JSON.stringify({ tasks: [{ id: 'one', title, status: 'doing', due_at: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h);
+  title = 'Edited in Markdown';
+  (container.querySelector('.ark-tasks-refresh') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('Edited in Markdown'));
+  h.views.dispose();
+});
+
+it('renders file problems from the list response', async () => {
+  const broken = { tasks: initial.tasks, problems: [{ path: 'Ark 工作区/tasks/broken.md', error: 'invalid frontmatter' }] };
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(broken));
+    throw Error(url);
+  });
+  const container = await mounted(h);
+  expect(container.textContent).toContain('Ark 工作区/tasks/broken.md: invalid frontmatter');
+  h.views.dispose();
+});
+
+/* --------------------------------------------------------- 令牌纪律 -- */
+
+it('uses only --ark-* tokens: the view source has no hardcoded colors', () => {
+  expect(asset).toMatch(/var\(--ark-/); // tokens are actually used
+  expect(asset).not.toMatch(/#[0-9a-fA-F]{3,8}/); // no hex colors anywhere
+  expect(asset).not.toMatch(/\b(rgba?|hsla?)\(/i); // no rgb/rgba/hsl/hsl literals either
 });

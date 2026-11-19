@@ -1,216 +1,695 @@
 // Standalone ES module served only while this trusted Ark plugin is enabled.
+// Visual contract: ui-prototypes/v4-hybrid-wide.html, with every value taken from
+// the Ark shell tokens (--ark-*) so the board follows the user's Obsidian theme.
+
+const VIEW_CSS = `
+.ark-tasks-view{display:flex;flex-direction:column;gap:var(--ark-space-4);color:var(--ark-text);font-size:var(--ark-text-base)}
+.ark-tasks-view :focus-visible{outline:2px solid var(--ark-accent)}
+
+/* toolbar: stat chips + actions */
+.ark-tasks-toolbar{display:flex;align-items:center;gap:var(--ark-space-2)}
+.ark-tasks-title{font-size:var(--ark-text-md);font-weight:600;margin:0}
+.ark-tasks-chips{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
+.ark-tasks-chip{display:inline-flex;align-items:center;gap:var(--ark-space-1);border:1px solid var(--ark-border);border-radius:999px;padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);color:var(--ark-text-muted)}
+.ark-tasks-chip b{font-weight:700;color:var(--ark-text)}
+.ark-tasks-chip-over{color:var(--ark-danger);border-color:color-mix(in srgb,var(--ark-danger) 45%,transparent)}
+.ark-tasks-chip-over b{color:var(--ark-danger)}
+.ark-tasks-chip-today{color:var(--ark-warn);border-color:color-mix(in srgb,var(--ark-warn) 45%,transparent)}
+.ark-tasks-chip-today b{color:var(--ark-warn)}
+.ark-tasks-spacer{flex:1}
+.ark-tasks-btn{border:1px solid var(--ark-border);background:var(--ark-bg-sunken);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+.ark-tasks-btn:hover{border-color:var(--ark-text-faint)}
+.ark-tasks-btn-primary{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600}
+.ark-tasks-btn-primary:hover{background:color-mix(in srgb,var(--ark-accent) 85%,var(--ark-text))}
+.ark-tasks-btn-ghost{background:transparent}
+
+/* focus bar: what needs attention now */
+.ark-tasks-focus{border:1px solid var(--ark-border);border-left:3px solid var(--ark-warn);border-radius:var(--ark-radius);background:var(--ark-bg-sunken);padding:var(--ark-space-2) var(--ark-space-3)}
+.ark-tasks-focus.critical{border-left-color:var(--ark-danger)}
+.ark-tasks-focus-head{display:flex;align-items:center;gap:var(--ark-space-2);color:var(--ark-text-muted);font-size:var(--ark-text-xs);cursor:pointer;user-select:none}
+.ark-tasks-focus-head b{color:var(--ark-text)}
+.ark-tasks-caret{transition:transform var(--ark-motion)}
+.ark-tasks-focus.closed .ark-tasks-caret{transform:rotate(-90deg)}
+.ark-tasks-focus.closed .ark-tasks-focus-items{display:none}
+.ark-tasks-focus-items{display:flex;flex-direction:column;margin-top:var(--ark-space-1)}
+.ark-tasks-focus-item{display:flex;align-items:center;gap:var(--ark-space-3);padding:var(--ark-space-1) 0}
+.ark-tasks-focus-item .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.ark-tasks-focus-item.over .dot{background:var(--ark-danger)}
+.ark-tasks-focus-item.today .dot{background:var(--ark-warn)}
+.ark-tasks-focus-main{flex:1;min-width:0}
+.ark-tasks-focus-main b{font-weight:600}
+.ark-tasks-focus-sub{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);margin-left:var(--ark-space-2)}
+.ark-tasks-when{font-size:var(--ark-text-sm);white-space:nowrap}
+.ark-tasks-focus-item.over .ark-tasks-when{color:var(--ark-danger);font-weight:600}
+.ark-tasks-focus-item.today .ark-tasks-when{color:var(--ark-warn)}
+.ark-tasks-check{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--ark-text-faint);cursor:pointer;flex:none;display:grid;place-items:center;background:transparent;color:transparent;font-size:var(--ark-text-xs);transition:all var(--ark-motion);padding:0}
+.ark-tasks-check:hover{border-color:var(--ark-ok);color:var(--ark-ok)}
+
+/* collapsed create form */
+.ark-tasks-create{border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-4)}
+.ark-tasks-create-row{display:grid;grid-template-columns:1fr 280px;gap:var(--ark-space-2);margin-bottom:var(--ark-space-2)}
+.ark-tasks-create input,.ark-tasks-create textarea{width:100%;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-2);font:inherit;transition:border-color var(--ark-motion)}
+.ark-tasks-create textarea{grid-column:1/-1;resize:vertical;min-height:56px}
+.ark-tasks-create input:focus,.ark-tasks-create textarea:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
+.ark-tasks-create-actions{display:flex;justify-content:flex-end;gap:var(--ark-space-2)}
+
+/* board */
+.ark-tasks-board{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--ark-space-3);align-items:start}
+.ark-tasks-col{background:var(--ark-bg-sunken);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg);padding:var(--ark-space-3);min-height:280px;display:flex;flex-direction:column;gap:var(--ark-space-2);transition:border-color var(--ark-motion)}
+.ark-tasks-col.drag-over{border-color:var(--ark-accent);border-style:dashed}
+.ark-tasks-col-head{display:flex;align-items:center;gap:var(--ark-space-2);padding:0 var(--ark-space-1) var(--ark-space-2);border-bottom:1px solid var(--ark-border-soft);margin-bottom:var(--ark-space-1)}
+.ark-tasks-col-head .dot{width:8px;height:8px;border-radius:50%;background:var(--ark-text-faint)}
+.ark-tasks-col[data-state=doing] .dot{background:var(--ark-accent);box-shadow:0 0 6px color-mix(in srgb,var(--ark-accent) 60%,transparent)}
+.ark-tasks-col[data-state=done] .dot{background:var(--ark-ok)}
+.ark-tasks-col-name{font-weight:600;font-size:var(--ark-text-md)}
+.ark-tasks-col-count{background:var(--ark-bg);border:1px solid var(--ark-border);border-radius:999px;font-size:var(--ark-text-xs);color:var(--ark-text-muted);padding:0 var(--ark-space-2);line-height:var(--ark-leading)}
+
+/* cards */
+.ark-task-card{background:var(--ark-bg);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-3);transition:all var(--ark-motion)}
+.ark-task-card:hover{border-color:var(--ark-text-faint);transform:translateY(-1px)}
+.ark-task-card.dragging{opacity:.45;cursor:grab}
+.ark-task-card.editing{cursor:default;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 20%,transparent)}
+.ark-tasks-card-title{display:block;width:100%;text-align:left;background:none;border:none;padding:0;color:var(--ark-text);font:inherit;font-weight:600;line-height:var(--ark-leading);cursor:pointer}
+.ark-tasks-card-title:hover{color:var(--ark-accent);text-decoration:underline}
+.ark-task-card[data-state=done] .ark-tasks-card-title{color:var(--ark-text-faint);text-decoration:line-through}
+.ark-tasks-card-meta{display:flex;flex-wrap:wrap;gap:var(--ark-space-1);margin-top:var(--ark-space-2)}
+.ark-tasks-tag{font-size:var(--ark-text-xs);border-radius:999px;padding:0 var(--ark-space-2);border:1px solid var(--ark-border);color:var(--ark-text-muted);display:inline-flex;align-items:center;gap:var(--ark-space-1)}
+.ark-tasks-tag-over{color:var(--ark-danger);border-color:color-mix(in srgb,var(--ark-danger) 45%,transparent);background:color-mix(in srgb,var(--ark-danger) 12%,transparent);cursor:help}
+.ark-tasks-tag-today{color:var(--ark-warn);border-color:color-mix(in srgb,var(--ark-warn) 45%,transparent);background:color-mix(in srgb,var(--ark-warn) 12%,transparent);cursor:help}
+.ark-task-parent-label{color:var(--ark-accent);border-color:color-mix(in srgb,var(--ark-accent) 45%,transparent)}
+.ark-tasks-tag-id{font-family:var(--ark-font-mono);color:var(--ark-text-faint);border-style:dashed;margin-left:auto;cursor:help}
+.ark-tasks-tag-nodue{color:var(--ark-text-faint)}
+.ark-tasks-card-desc{color:var(--ark-text-muted);font-size:var(--ark-text-sm);margin-top:var(--ark-space-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+/* inline card editor */
+.ark-task-editor{display:none;grid-template-columns:1fr 200px;gap:var(--ark-space-2);margin-top:var(--ark-space-2)}
+.ark-task-card.editing .ark-task-editor{display:grid}
+.ark-task-editor input,.ark-task-editor select,.ark-task-editor textarea{width:100%;background:var(--ark-bg-sunken);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius-sm);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-task-editor textarea{grid-column:1/-1;resize:vertical;min-height:44px}
+.ark-task-editor select{grid-column:1/-1}
+.ark-task-editor .actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:var(--ark-space-1)}
+.ark-task-editor .ark-tasks-btn{padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm)}
+
+/* done column collapse */
+.ark-tasks-more-done{border:none;background:transparent;color:var(--ark-text-faint);font-size:var(--ark-text-xs);cursor:pointer;padding:var(--ark-space-1);text-align:left}
+.ark-tasks-more-done:hover{color:var(--ark-accent)}
+
+/* guidance and problems */
+.ark-tasks-focus-slot:empty{display:none}
+.ark-tasks-empty{border:1px dashed var(--ark-border);border-radius:var(--ark-radius);color:var(--ark-text-faint);text-align:center;padding:var(--ark-space-6) var(--ark-space-3);font-size:var(--ark-text-sm)}
+.ark-task-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm)}
+.ark-task-error:empty{display:none}
+.ark-tasks-problems{margin:0;color:var(--ark-warn);font-size:var(--ark-text-xs)}
+.ark-tasks-problems p{margin:0}
+.ark-tasks-problems:empty{display:none}
+
+/* calendar picker (shared by the create form and the inline editor) */
+.ark-tasks-cal{position:fixed;z-index:50;background:var(--ark-bg-raised);border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);padding:var(--ark-space-3);width:260px}
+.ark-tasks-cal[hidden]{display:none}
+.ark-tasks-cal-head{display:flex;align-items:center;gap:var(--ark-space-1);margin-bottom:var(--ark-space-2)}
+.ark-tasks-cal-title{font-weight:600;font-size:var(--ark-text-md);flex:1;text-align:center}
+.ark-tasks-cal-nav{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-sm);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);cursor:pointer;font-family:var(--ark-font)}
+.ark-tasks-cal-nav:hover{color:var(--ark-text);border-color:var(--ark-text-faint)}
+.ark-tasks-cal-nav.ark-tasks-cal-clear{color:var(--ark-danger)}
+.ark-tasks-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1)}
+.ark-tasks-cal-wd{color:var(--ark-text-faint);font-size:var(--ark-text-xs);text-align:center}
+.ark-tasks-cal-day{border:none;background:transparent;color:var(--ark-text);border-radius:var(--ark-radius-sm);padding:var(--ark-space-1) 0;font-size:var(--ark-text-sm);cursor:pointer;position:relative;font-family:var(--ark-font)}
+.ark-tasks-cal-day:hover{background:var(--ark-bg-sunken)}
+.ark-tasks-cal-day.sel{background:var(--ark-accent);color:var(--ark-accent-text)}
+.ark-tasks-cal-day.today:not(.sel)::after{content:"";position:absolute;bottom:2px;left:50%;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--ark-accent)}
+.ark-tasks-cal-foot{display:flex;align-items:center;gap:var(--ark-space-2);margin-top:var(--ark-space-2);padding-top:var(--ark-space-2);border-top:1px solid var(--ark-border-soft);font-size:var(--ark-text-sm)}
+.ark-tasks-cal-time{background:var(--ark-bg);border:1px solid var(--ark-border);border-radius:var(--ark-radius-sm);color:var(--ark-text);padding:0 var(--ark-space-1);font:inherit;font-size:var(--ark-text-sm)}
+`;
+
+const pad2 = n => String(n).padStart(2, '0');
+const DUE_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|z|[+-]\d{2}:?\d{2})?/;
+
+/** The machine zone offset in the `±HH:MM` spelling the calendar fills in. */
+function tzOffsetString(date) {
+  const minutes = date.getTimezoneOffset();
+  const sign = minutes <= 0 ? '+' : '-';
+  const at = Math.abs(minutes);
+  return sign + pad2(Math.floor(at / 60)) + ':' + pad2(at % 60);
+}
+
+/** Explicit-offset due timestamps only; anything else stays unclassified (no guessing). */
+function parseDue(value) {
+  if (!value) return null;
+  const match = DUE_RE.exec(String(value));
+  if (!match) return null;
+  const [, y, mo, d, h, mi, s, zone] = match;
+  let offMin = 0;
+  if (zone && /^[+-]/.test(zone)) {
+    const sign = zone[0] === '-' ? -1 : 1;
+    const [zh, zm] = zone.slice(1).split(':');
+    offMin = sign * (Number(zh) * 60 + Number(zm || 0));
+  }
+  const due = { y: Number(y), mo: Number(mo), d: Number(d), h: Number(h), mi: Number(mi), s: s ? Number(s) : 0, offMin };
+  due.instant = Date.UTC(due.y, due.mo - 1, due.d, due.h, due.mi, due.s) - offMin * 60000;
+  return due;
+}
+
+const daySerial = (y, mo, d) => Math.floor(Date.UTC(y, mo - 1, d) / 86400000);
+const hhmm = due => `${pad2(due.h)}:${pad2(due.mi)}`;
+
+/** Mirrors the backend today_lists rule: overdue is the absolute comparison
+ * due < now; today means the task's own UTC offset puts its due date on the
+ * day that same offset gives the scanning now. Done or undated tasks never
+ * appear in either list. */
+function dueState(task, now) {
+  if (task.status === 'done' || !task.due_at) return null;
+  const due = parseDue(task.due_at);
+  if (!due) return null;
+  if (due.instant < now.getTime()) return { kind: 'over', due };
+  const shifted = new Date(now.getTime() - due.offMin * 60000);
+  const nowDay = daySerial(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, shifted.getUTCDate());
+  const dueDay = daySerial(due.y, due.mo, due.d);
+  return { kind: dueDay === nowDay ? 'today' : 'future', due };
+}
+
+function classify(tasks, now) {
+  const overdue = [];
+  const today = [];
+  for (const task of tasks) {
+    const state = dueState(task, now);
+    if (!state) continue;
+    if (state.kind === 'over') overdue.push({ task, due: state.due });
+    else if (state.kind === 'today') today.push({ task, due: state.due });
+  }
+  const byDue = (a, b) => a.due.instant - b.due.instant || String(a.task.id).localeCompare(String(b.task.id));
+  overdue.sort(byDue);
+  today.sort(byDue);
+  return { overdue, today };
+}
+
+/** Relative wording, same source as the classification: overdue counts the
+ * calendar-day difference in the task's own offset, today counts hours/minutes. */
+function overdueText(item, now) {
+  const shifted = new Date(now.getTime() - item.due.offMin * 60000);
+  const nowDay = daySerial(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, shifted.getUTCDate());
+  const dueDay = daySerial(item.due.y, item.due.mo, item.due.d);
+  if (dueDay === nowDay) return `今天 ${hhmm(item.due)} · 已过期`;
+  return `逾期 ${nowDay - dueDay} 天`;
+}
+
+function todayText(item, now) {
+  const minutes = Math.floor((item.due.instant - now.getTime()) / 60000);
+  const relative = minutes >= 60 ? `${Math.round(minutes / 60)} 小时后`
+    : minutes >= 1 ? `${minutes} 分钟后` : '1 分钟内';
+  return `${hhmm(item.due)} · ${relative}`;
+}
+
+function shortId(id) {
+  const parts = String(id || '').split('-');
+  return parts.length >= 3 ? `${parts[0]}-${parts[2].slice(0, 4)}` : String(id || '');
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function btn(className, text) {
+  const node = el('button', className, text);
+  node.type = 'button';
+  return node;
+}
+
+function badge(className, text, title) {
+  const node = el('span', 'ark-tasks-tag' + (className ? ' ' + className : ''), text);
+  if (title) node.title = title;
+  return node;
+}
+
+const DONE_SHOWN = 5; // the collapsed done column keeps the latest five entries
+
 export function setup(ctx) {
   return ctx.registerView({
     id: 'board', label: '任务', icon: 'list-checks',
     mount(container) {
-      const heading = document.createElement('h2');
-      heading.textContent = '任务';
-      const refresh = document.createElement('button');
-      refresh.textContent = '刷新任务';
-      const title = document.createElement('input');
-      title.className = 'ark-task-title';
-      title.placeholder = '任务标题';
-      const due = document.createElement('input');
-      due.className = 'ark-task-due';
-      due.placeholder = '截止时间（可选，含 UTC 偏移，如 2026-11-20T09:00:00+08:00）';
-      const description = document.createElement('textarea');
-      description.className = 'ark-task-description';
-      description.placeholder = '描述（可选）';
-      const create = document.createElement('button');
-      create.type = 'button';
-      create.className = 'ark-task-create';
-      create.textContent = '新建任务';
-      const problem = document.createElement('p');
-      problem.className = 'ark-task-error';
-      const editor = document.createElement('div');
-      editor.className = 'ark-task-editor';
-      editor.hidden = true;
-      const body = document.createElement('div');
-      body.className = 'ark-tasks-board';
-      body.style.display = 'grid';
-      body.style.gridTemplateColumns = 'repeat(auto-fit, minmax(180px, 1fr))';
-      body.style.gap = '12px';
-      container.append(heading, refresh, title, due, description, create, problem, editor, body);
+      const style = el('style');
+      style.textContent = VIEW_CSS;
+      container.classList.add('ark-tasks-view');
+      const toolbar = el('div', 'ark-tasks-toolbar');
+      const heading = el('h2', 'ark-tasks-title', '任务');
+      const chips = el('div', 'ark-tasks-chips');
+      const spacer = el('span', 'ark-tasks-spacer');
+      const refresh = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-refresh', '⟳');
+      refresh.title = '刷新（操作后会自动刷新，此为兜底）';
+      const newBtn = btn('ark-tasks-btn ark-tasks-btn-primary ark-tasks-new', '＋ 新建任务');
+      toolbar.append(heading, chips, spacer, refresh, newBtn);
+
+      const problem = el('p', 'ark-task-error');
+      const problemsBox = el('div', 'ark-tasks-problems');
+      const focusSlot = el('div', 'ark-tasks-focus-slot');
+      const board = el('div', 'ark-tasks-board');
+
+      const create = el('div', 'ark-tasks-create');
+      create.hidden = true;
+      const createRow = el('div', 'ark-tasks-create-row');
+      const createTitle = document.createElement('input');
+      createTitle.className = 'ark-task-title';
+      createTitle.placeholder = '任务标题';
+      const createDue = document.createElement('input');
+      createDue.className = 'ark-task-due ark-tasks-due-input';
+      createDue.placeholder = '截止时间（可选，点选日历或手填带 UTC 偏移的 ISO 时间）';
+      createRow.append(createTitle, createDue);
+      const createDesc = document.createElement('textarea');
+      createDesc.className = 'ark-task-description';
+      createDesc.placeholder = '描述（可选）';
+      const createActions = el('div', 'ark-tasks-create-actions');
+      const createCancel = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-create-cancel', '取消');
+      const createSubmit = btn('ark-tasks-btn ark-tasks-btn-primary ark-task-create', '创建任务');
+      createActions.append(createCancel, createSubmit);
+      create.append(createRow, createDesc, createActions);
+
+      container.append(style, toolbar, problem, problemsBox, focusSlot, create, board);
+
       let disposed = false;
-      let dragging = null; // the card currently dragged; jsdom and drag events carry no payload
-      let editing = null; // the task loaded into the editor
       let tasks = [];
+      let dragging = null;
+      let doneExpanded = false;
 
-      const editorTitle = document.createElement('input');
-      editorTitle.className = 'ark-task-title';
-      editorTitle.placeholder = '任务标题';
-      const editorDue = document.createElement('input');
-      editorDue.className = 'ark-task-due';
-      editorDue.placeholder = '截止时间（含 UTC 偏移，留空清除）';
-      const editorParent = document.createElement('select');
-      editorParent.className = 'ark-task-parent';
-      const editorDescription = document.createElement('textarea');
-      editorDescription.className = 'ark-task-description';
-      editorDescription.placeholder = '描述';
-      const save = document.createElement('button');
-      save.type = 'button';
-      save.className = 'ark-task-save';
-      save.textContent = '保存修改';
-      const cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'ark-task-cancel';
-      cancel.textContent = '取消';
-      editor.append(editorTitle, editorDue, editorParent, editorDescription, save, cancel);
+      /* -------- calendar picker: one floating instance, shared by every due input -- */
+      const cal = (() => {
+        const root = el('div', 'ark-tasks-cal');
+        root.hidden = true;
+        const prev = btn('ark-tasks-cal-nav ark-tasks-cal-prev', '◀');
+        const title = el('span', 'ark-tasks-cal-title');
+        const next = btn('ark-tasks-cal-nav ark-tasks-cal-next', '▶');
+        const head = el('div', 'ark-tasks-cal-head');
+        head.append(prev, title, next);
+        const grid = el('div', 'ark-tasks-cal-grid');
+        const time = document.createElement('input');
+        time.type = 'time';
+        time.className = 'ark-tasks-cal-time';
+        time.value = '09:00';
+        const todayBtn = btn('ark-tasks-cal-nav ark-tasks-cal-today', '今天');
+        const clearBtn = btn('ark-tasks-cal-nav ark-tasks-cal-clear', '清除');
+        const foot = el('div', 'ark-tasks-cal-foot');
+        const timeLabel = el('label');
+        timeLabel.append('时间 ', time);
+        foot.append(timeLabel, todayBtn, clearBtn);
+        root.append(head, grid, foot);
 
-      function openEditor(task) {
-        editing = task;
-        editorTitle.value = task.title;
-        editorDue.value = task.due_at || '';
-        editorDescription.value = task.body || '';
-        editorParent.replaceChildren(...tasks.filter(other => other.id !== task.id).map(other => {
+        let active = null;
+        let view = new Date();
+        let sel = null;
+
+        function compose() {
+          if (!active) return;
+          if (!sel) { active.value = ''; return; }
+          active.value = `${sel.getFullYear()}-${pad2(sel.getMonth() + 1)}-${pad2(sel.getDate())}` +
+            `T${time.value || '09:00'}:00${tzOffsetString(new Date())}`;
+        }
+
+        function render() {
+          title.textContent = `${view.getFullYear()} 年 ${view.getMonth() + 1} 月`;
+          grid.replaceChildren();
+          for (const name of ['一', '二', '三', '四', '五', '六', '日']) grid.append(el('span', 'ark-tasks-cal-wd', name));
+          const shift = (new Date(view.getFullYear(), view.getMonth(), 1).getDay() + 6) % 7; // Monday first
+          for (let i = 0; i < shift; i++) grid.append(el('span'));
+          const days = new Date(view.getFullYear(), view.getMonth() + 1, 0).getDate();
+          const now = new Date();
+          for (let d = 1; d <= days; d++) {
+            const day = btn('ark-tasks-cal-day', String(d));
+            const date = new Date(view.getFullYear(), view.getMonth(), d);
+            if (sel && date.getFullYear() === sel.getFullYear() && date.getMonth() === sel.getMonth() && date.getDate() === sel.getDate()) day.classList.add('sel');
+            if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) day.classList.add('today');
+            day.onclick = () => { sel = date; compose(); render(); };
+            grid.append(day);
+          }
+        }
+
+        function open(input) {
+          active = input;
+          const rect = input.getBoundingClientRect();
+          const viewport = document.defaultView ? document.defaultView.innerWidth : 1024;
+          root.style.left = `${Math.min(rect.left, Math.max(viewport - 260, 0))}px`;
+          root.style.top = `${rect.bottom + 4}px`;
+          const match = DUE_RE.exec(String(input.value || ''));
+          if (match) {
+            view = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+            sel = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+            time.value = `${match[4]}:${match[5]}`;
+          } else {
+            view = new Date();
+            sel = null;
+            time.value = '09:00';
+          }
+          root.hidden = false;
+          render();
+        }
+
+        function hide() {
+          root.hidden = true;
+          active = null;
+        }
+
+        prev.onclick = () => { view = new Date(view.getFullYear(), view.getMonth() - 1, 1); render(); };
+        next.onclick = () => { view = new Date(view.getFullYear(), view.getMonth() + 1, 1); render(); };
+        todayBtn.onclick = () => {
+          const now = new Date();
+          view = new Date(now.getFullYear(), now.getMonth(), 1);
+          sel = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+          compose();
+          render();
+        };
+        clearBtn.onclick = () => { sel = null; if (active) active.value = ''; hide(); };
+        time.onchange = () => { if (sel) compose(); };
+
+        return { root, open, hide, visible: () => !root.hidden, holds: target => root.contains(target) };
+      })();
+      container.append(cal.root);
+
+      /* ------------------------------------------------------------ requests -- */
+      const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+      async function patch(body) {
+        return ctx.request('/tasks', { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) });
+      }
+
+      async function load() {
+        let result;
+        try {
+          result = await ctx.request('/tasks');
+        } catch (error) {
+          if (!disposed) {
+            problem.textContent = `任务读取失败：${error.message}`;
+            chips.replaceChildren();
+            focusSlot.replaceChildren();
+            board.replaceChildren();
+          }
+          return;
+        }
+        if (disposed) return;
+        tasks = result.tasks || [];
+        problemsBox.replaceChildren(...(result.problems || []).map(issue => el('p', null, `${issue.path}: ${issue.error}`)));
+        const now = new Date();
+        renderChips(now);
+        renderFocus(now);
+        renderBoard(now);
+      }
+
+      /* ------------------------------------------------------------- toolbar -- */
+      function renderChips(now) {
+        const { overdue, today } = classify(tasks, now);
+        const counts = {
+          over: overdue.length,
+          today: today.length,
+          todo: tasks.filter(task => task.status === 'todo').length,
+          doing: tasks.filter(task => task.status === 'doing').length,
+          all: tasks.length,
+        };
+        const labels = [['over', '已逾期'], ['today', '今天'], ['todo', '待办'], ['doing', '进行中'], ['all', '全部']];
+        chips.replaceChildren(...labels.map(([stat, label]) => {
+          const chip = el('span', 'ark-tasks-chip' + (stat === 'over' ? ' ark-tasks-chip-over' : stat === 'today' ? ' ark-tasks-chip-today' : ''));
+          chip.dataset.stat = stat;
+          chip.append(el('span', null, label), el('b', null, String(counts[stat])));
+          return chip;
+        }));
+      }
+
+      /* ------------------------------------------------------------ focus bar -- */
+      function renderFocus(now) {
+        const { overdue, today } = classify(tasks, now);
+        if (!overdue.length && !today.length) { focusSlot.replaceChildren(); return; }
+        const focus = el('section', 'ark-tasks-focus' + (overdue.length ? ' critical' : ''));
+        const head = el('div', 'ark-tasks-focus-head');
+        head.append(el('span', 'ark-tasks-caret', '▾'), el('b', null, '需要现在看'),
+          el('span', null, `· 逾期 ${overdue.length} · 今日到期 ${today.length}（按各任务偏移判定）`));
+        const items = el('div', 'ark-tasks-focus-items');
+        for (const [item, kind] of [...overdue.map(item => [item, 'over']), ...today.map(item => [item, 'today'])]) {
+          const row = el('div', `ark-tasks-focus-item ${kind}`);
+          const main = el('span', 'ark-tasks-focus-main');
+          main.append(el('b', null, item.task.title), el('span', 'ark-tasks-focus-sub', String(item.task.id)));
+          const when = el('span', 'ark-tasks-when', kind === 'over' ? overdueText(item, now) : todayText(item, now));
+          when.title = item.task.due_at;
+          const check = btn('ark-tasks-check', '✓');
+          check.title = '标记完成';
+          check.onclick = async () => {
+            problem.textContent = '';
+            try {
+              await patch({ id: item.task.id, status: 'done' });
+              await load();
+            } catch (error) {
+              if (!disposed) {
+                problem.textContent = `任务更新失败：${error.message}`;
+                await load(); // the file is authoritative: show it, never a stale entry
+              }
+            }
+          };
+          row.append(el('span', 'dot'), main, when, check);
+          items.append(row);
+        }
+        head.onclick = () => focus.classList.toggle('closed');
+        focus.append(head, items);
+        focusSlot.replaceChildren(focus);
+      }
+
+      /* --------------------------------------------------------------- board -- */
+      function openEditor(card, task) {
+        const editor = card.querySelector('.ark-task-editor');
+        const fields = {
+          title: editor.querySelector('input.ark-task-title'),
+          due: editor.querySelector('input.ark-task-due'),
+          parent: editor.querySelector('select.ark-task-parent'),
+          description: editor.querySelector('textarea.ark-task-description'),
+        };
+        fields.title.value = task.title || '';
+        fields.due.value = task.due_at || '';
+        fields.description.value = task.description || '';
+        const others = tasks.filter(other => other.id !== task.id);
+        const options = others.map(other => {
           const option = document.createElement('option');
           option.value = other.id;
           option.textContent = other.title;
           return option;
-        }), (() => {
-          const none = document.createElement('option');
-          none.value = '';
-          none.textContent = '无父任务';
-          return none;
-        })());
-        editorParent.value = tasks.some(other => other.id === task.parent) ? task.parent : '';
+        });
+        const none = document.createElement('option');
+        none.value = '';
+        none.textContent = '无父任务';
+        fields.parent.replaceChildren(...options, none);
+        fields.parent.value = others.some(other => other.id === task.parent) ? task.parent : '';
         editor.hidden = false;
+        card.classList.add('editing');
+        card.draggable = false; // dragging stops while the editor is open
+        fields.title.focus();
       }
 
-      async function load() {
-        try {
-          const result = await ctx.request('/tasks');
-          if (disposed) return;
-          tasks = result.tasks;
-          body.replaceChildren();
-          const labels = { todo: '待办', doing: '进行中', done: '已完成' };
-          for (const status of ['todo', 'doing', 'done']) {
-            const column = document.createElement('section');
-            column.dataset.status = status;
-            const columnTitle = document.createElement('h3');
-            columnTitle.textContent = labels[status];
-            column.append(columnTitle);
-            column.ondragover = event => event.preventDefault();
-            column.ondrop = async event => {
-              event.preventDefault();
-              const task = dragging;
-              dragging = null;
-              if (!task || task.status === status) return;
-              problem.textContent = '';
-              try {
-                await ctx.request('/tasks', {
-                  method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: task.id, status }),
-                });
-                await load();
-              } catch (error) {
-                if (!disposed) {
-                  problem.textContent = `任务更新失败：${error.message}`;
-                  await load(); // the file is authoritative: show it, never a stale card
-                }
-              }
-            };
-            for (const task of tasks.filter(task => task.status === status)) {
-              const card = document.createElement('div');
-              card.className = 'ark-task-card';
-              card.draggable = true;
-              card.style.whiteSpace = 'normal';
-              card.style.textAlign = 'left';
-              const open = document.createElement('button');
-              open.type = 'button';
-              open.style.display = 'block';
-              open.style.width = '100%';
-              open.textContent = task.title + (task.due_at ? ' · ' + task.due_at : '');
-              open.onclick = () => ctx.openNote(task.path);
-              const edit = document.createElement('button');
-              edit.type = 'button';
-              edit.className = 'ark-task-edit';
-              edit.textContent = '编辑';
-              edit.onclick = () => openEditor(task);
-              card.ondragstart = event => {
-                dragging = task;
-                event.dataTransfer?.setData('text/plain', task.id);
-              };
-              card.append(open, edit);
-              const parentTask = tasks.find(other => other.id === task.parent);
-              if (parentTask) {
-                const from = document.createElement('p');
-                from.className = 'ark-task-parent-label';
-                from.textContent = '↳ ' + parentTask.title;
-                card.append(from);
-              }
-              column.append(card);
+      function closeEditor(card) {
+        const editor = card.querySelector('.ark-task-editor');
+        if (editor) editor.hidden = true;
+        card.classList.remove('editing');
+        card.draggable = true;
+      }
+
+      function closeAllEditors() {
+        for (const card of [...board.querySelectorAll('.ark-task-card.editing')]) closeEditor(card);
+      }
+
+      function renderCard(task, now) {
+        const card = el('article', 'ark-task-card');
+        card.dataset.state = task.status;
+        card.draggable = true;
+
+        const open = btn('ark-tasks-card-title', task.title || '(无标题)');
+        open.onclick = event => {
+          event.stopPropagation();
+          ctx.openNote(task.path);
+        };
+        card.append(open);
+
+        const meta = el('div', 'ark-tasks-card-meta');
+        const state = dueState(task, now);
+        if (state && state.kind === 'over') meta.append(badge('ark-tasks-tag-over', '⚠ ' + overdueText({ task, due: state.due }, now), task.due_at));
+        else if (state && state.kind === 'today') meta.append(badge('ark-tasks-tag-today', '◷ ' + todayText({ task, due: state.due }, now), task.due_at));
+        else if (state) meta.append(badge(null, `${state.due.y}-${pad2(state.due.mo)}-${pad2(state.due.d)} ${hhmm(state.due)}`, task.due_at));
+        else if (task.status !== 'done') meta.append(badge('ark-tasks-tag-nodue', '无截止 · 不提醒'));
+        const parentTask = tasks.find(other => other.id === task.parent);
+        if (parentTask) meta.append(badge('ark-task-parent-label', '↳ ' + parentTask.title));
+        meta.append(badge('ark-tasks-tag-id', shortId(task.id), String(task.id)));
+        card.append(meta);
+
+        if (task.description) card.append(el('div', 'ark-tasks-card-desc', task.description));
+
+        const editor = el('div', 'ark-task-editor');
+        editor.hidden = true;
+        const editorTitle = document.createElement('input');
+        editorTitle.className = 'ark-task-title';
+        const editorDue = document.createElement('input');
+        editorDue.className = 'ark-task-due ark-tasks-due-input';
+        editorDue.placeholder = '无截止';
+        const editorParent = document.createElement('select');
+        editorParent.className = 'ark-task-parent';
+        const editorDesc = document.createElement('textarea');
+        editorDesc.className = 'ark-task-description';
+        editorDesc.placeholder = '描述';
+        const actions = el('div', 'actions');
+        const cancel = btn('ark-tasks-btn ark-tasks-btn-ghost ark-task-cancel', '取消');
+        const save = btn('ark-tasks-btn ark-tasks-btn-primary ark-task-save', '保存');
+        actions.append(cancel, save);
+        editor.append(editorTitle, editorDue, editorParent, editorDesc, actions);
+        card.append(editor);
+
+        card.onclick = event => {
+          const target = event.target;
+          if (target && target.closest && (target.closest('.ark-tasks-card-title') || target.closest('.ark-task-editor'))) return;
+          if (card.classList.contains('dragging')) return;
+          closeAllEditors();
+          openEditor(card, task);
+        };
+        card.ondragstart = event => {
+          dragging = task;
+          card.classList.add('dragging');
+          if (event.dataTransfer) event.dataTransfer.setData('text/plain', String(task.id));
+        };
+        card.ondragend = () => {
+          card.classList.remove('dragging');
+          dragging = null;
+        };
+        cancel.onclick = event => {
+          event.stopPropagation();
+          closeEditor(card);
+        };
+        save.onclick = async event => {
+          event.stopPropagation();
+          problem.textContent = '';
+          try {
+            await patch({
+              id: task.id,
+              title: editorTitle.value,
+              due_at: editorDue.value || null,
+              parent: editorParent.value || null,
+              description: editorDesc.value,
+            });
+            await load();
+          } catch (error) {
+            if (!disposed) {
+              problem.textContent = `任务更新失败：${error.message}`;
+              await load(); // the authoritative card replaces the failed draft
             }
-            body.append(column);
           }
-          for (const issue of result.problems) {
-            const note = document.createElement('p');
-            note.style.gridColumn = '1 / -1';
-            note.textContent = `${issue.path}: ${issue.error}`;
-            body.append(note);
-          }
-        } catch (error) {
-          if (!disposed) body.textContent = `任务读取失败：${error.message}`;
-        }
+        };
+        return card;
       }
 
-      create.onclick = async () => {
+      function renderBoard(now) {
+        board.replaceChildren();
+        const labels = { todo: '待办', doing: '进行中', done: '已完成' };
+        for (const state of ['todo', 'doing', 'done']) {
+          const column = el('section', 'ark-tasks-col');
+          column.dataset.state = state;
+          const head = el('div', 'ark-tasks-col-head');
+          head.append(el('span', 'dot'), el('span', 'ark-tasks-col-name', labels[state]),
+            el('span', 'ark-tasks-col-count', String(tasks.filter(task => task.status === state).length)));
+          column.append(head);
+          const columnTasks = tasks.filter(task => task.status === state);
+          const visible = state === 'done' && !doneExpanded ? columnTasks.slice(0, DONE_SHOWN) : columnTasks;
+          for (const task of visible) column.append(renderCard(task, now));
+          if (state === 'done' && columnTasks.length > DONE_SHOWN) {
+            const more = btn('ark-tasks-more-done', doneExpanded ? '收起' : `显示更早的 ${columnTasks.length - DONE_SHOWN} 条已完成…`);
+            more.onclick = () => { doneExpanded = !doneExpanded; renderBoard(new Date()); };
+            column.append(more);
+          }
+          if (!columnTasks.length) column.append(el('div', 'ark-tasks-empty', '拖动卡片到这里 · 也可以在对话里让 agent 帮你规划'));
+          column.ondragover = event => {
+            event.preventDefault();
+            column.classList.add('drag-over');
+          };
+          column.ondragleave = () => column.classList.remove('drag-over');
+          column.ondrop = async event => {
+            event.preventDefault();
+            column.classList.remove('drag-over');
+            const task = dragging;
+            dragging = null;
+            if (!task || task.status === state) return;
+            problem.textContent = '';
+            try {
+              await patch({ id: task.id, status: state });
+              await load();
+            } catch (error) {
+              if (!disposed) {
+                problem.textContent = `任务更新失败：${error.message}`;
+                await load(); // the file is authoritative: show it, never a stale card
+              }
+            }
+          };
+          board.append(column);
+        }
+        bindDueInputs(); // re-rendered cards carry fresh due inputs for the shared calendar
+      }
+
+      /* -------------------------------------------------------- create form -- */
+      async function createTask() {
         problem.textContent = '';
         try {
           await ctx.request('/tasks', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: JSON_HEADERS,
             body: JSON.stringify({
-              title: title.value,
-              due_at: due.value || null,
-              description: description.value || null,
+              title: createTitle.value,
+              due_at: createDue.value || null,
+              description: createDesc.value || null,
             }),
           });
-          title.value = '';
-          due.value = '';
-          description.value = '';
+          createTitle.value = '';
+          createDue.value = '';
+          createDesc.value = '';
+          create.hidden = true;
           await load();
         } catch (error) {
-          if (!disposed) problem.textContent = `任务创建失败：${error.message}`;
+          if (!disposed) problem.textContent = `任务创建失败：${error.message}`; // the entered values stay
         }
-      };
+      }
 
-      save.onclick = async () => {
-        if (!editing) return;
-        problem.textContent = '';
-        try {
-          await ctx.request('/tasks', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: editing.id,
-              title: editorTitle.value,
-              due_at: editorDue.value || null,
-              parent: editorParent.value || null,
-              description: editorDescription.value,
-            }),
-          });
-          editing = null;
-          editor.hidden = true;
-          await load();
-        } catch (error) {
-          if (!disposed) problem.textContent = `任务更新失败：${error.message}`; // the editor stays open with the entered values
+      newBtn.onclick = () => {
+        create.hidden = !create.hidden;
+        if (!create.hidden) createTitle.focus();
+      };
+      createCancel.onclick = () => { create.hidden = true; };
+      createSubmit.onclick = createTask;
+      create.onkeydown = event => {
+        if (event.key === 'Enter' && event.target && event.target.tagName === 'INPUT') {
+          event.preventDefault();
+          createTask();
         }
       };
-      cancel.onclick = () => {
-        editing = null;
-        editor.hidden = true;
-        problem.textContent = '';
+      refresh.onclick = () => load();
+
+      /* -------------------------------------------- global Escape / outside click -- */
+      const onKeydown = event => {
+        if (event.key !== 'Escape') return;
+        if (cal.visible()) { cal.hide(); return; } // layered: the calendar closes first
+        closeAllEditors();
+        create.hidden = true;
       };
-      refresh.onclick = load;
+      const onClick = event => {
+        if (!cal.visible()) return;
+        const target = event.target;
+        if (cal.holds(target) || (target && target.closest && target.closest('.ark-tasks-due-input'))) return;
+        cal.hide();
+      };
+      document.addEventListener('keydown', onKeydown);
+      document.addEventListener('click', onClick, true);
+      bindDueInputs();
+
+      function bindDueInputs() {
+        for (const input of container.querySelectorAll('.ark-tasks-due-input')) input.onclick = () => cal.open(input);
+      }
+
       void load();
       return () => {
         disposed = true;
         refresh.onclick = null;
-        create.onclick = null;
-        save.onclick = null;
-        cancel.onclick = null;
+        newBtn.onclick = null;
+        createCancel.onclick = null;
+        createSubmit.onclick = null;
+        create.onkeydown = null;
+        document.removeEventListener('keydown', onKeydown);
+        document.removeEventListener('click', onClick, true);
       };
     },
   });
