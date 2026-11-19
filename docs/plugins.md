@@ -16,7 +16,7 @@ data_dir = "Ark 工作区"
 
 ## tasks 插件
 
-数据放在 `<data_dir>/tasks/`，每项任务一个 Markdown 笔记；`list_tasks` 跳过保留的 `context.md`、`settings.md`、`scheduler.md`、`notifications.md`。例如：
+数据放在 `<data_dir>/tasks/`，每项任务一个 Markdown 笔记；`list_tasks` 跳过保留的 `context.md`、`settings.md`、`scheduler.md`、`notifications.md` 与整个 `reviews/` 保留树（周报与月报目录，见下）。例如：
 
 ```markdown
 ---
@@ -41,6 +41,7 @@ parent: null
 - 插件 HTTP：`GET /v1/plugins/tasks/tasks` 列表、`POST` 创建、`PATCH` 编辑。
 - Obsidian 任务视图：三列看板、拖动改状态、创建表单、编辑表单（标题/截止时间/父任务/描述）、打开笔记、卡片显示父任务标记。
 - 今日上下文：未完成且有截止的任务按「今日到期 / 已逾期」写进 `context.md`，`resume` 时以常驻层剩余预算注入各宿主；随任务操作与每分钟扫描（UTC cron）同步，内容未变不写入。
+- 周报与月报（回顾笔记）：定时任务 `reviews-weekly`（每周一 00:03 UTC）与 `reviews-monthly`（每月 1 日 00:07 UTC，均补跑）各生成一篇回顾笔记到 `<data_dir>/tasks/reviews/<周期>.md`（周报如 `2026-W48.md`，月报如 `2026-11.md`），覆盖刚完整结束的一个 ISO 周 / 日历月；完成清单按任务 `completed_at` 自身 UTC 偏移换算的日历日归期，正文条目是可点击的 `[[任务ID|标题]]` 链接，正文未变不写入、手改过的正文由下一次运行重写纠正。
 - 提醒：到期的未完成任务在 Obsidian 提醒一次，正文含标题与带偏移的截止时间，可打开笔记位置；按 `任务ID@截止时间` 去重并确认，确认后不再重复；停服期间错过的提醒在重启后合并补发一次，Obsidian 离线时保留为待展示、重连后交付一次。
 
 `plan_tasks` 与 `split_task` 需要聊天模型与 `[budget.agent]` 预算，用量计入与对话共享的预算；未配置模型或预算耗尽时明确报错，不产生虚假成功。手工创建、编辑、查询与提醒不依赖模型。
@@ -55,7 +56,7 @@ parent: null
 
 后端入口为 `setup(ctx)`：
 
-- `ctx.vault.paths()/read/write/set_props`：只能读写本插件数据目录内的 Markdown；写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
+- `ctx.vault.paths()/relative/read/write/set_props`：只能读写本插件数据目录内的 Markdown。`paths()` 列出目录内笔记的 vault 相对路径（用于打开与展示）；`read`、`write`、`set_props` 的 `path` 是本插件目录内的相对路径；`relative()` 把 vault 相对路径转成插件相对路径。写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
 - `ctx.tools(name, callback, description=..., readonly=False)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。
 - `ctx.http(path, callback, method="GET")`：注册 `/v1/plugins/<name>/...` 下的路由，路由冲突报错。
 - `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`。
