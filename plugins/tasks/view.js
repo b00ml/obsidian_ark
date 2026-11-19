@@ -10,7 +10,7 @@ const VIEW_CSS = `
 .ark-tasks-toolbar{display:flex;align-items:center;gap:var(--ark-space-2)}
 .ark-tasks-title{font-size:var(--ark-text-md);font-weight:600;margin:0}
 .ark-tasks-chips{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
-.ark-tasks-chip{display:inline-flex;align-items:center;gap:var(--ark-space-1);border:1px solid var(--ark-border);border-radius:999px;padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);color:var(--ark-text-muted)}
+.ark-tasks-chip{display:inline-flex;align-items:center;gap:var(--ark-space-1);border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);color:var(--ark-text-muted)}
 .ark-tasks-chip b{font-weight:700;color:var(--ark-text)}
 .ark-tasks-chip-over{color:var(--ark-danger);border-color:color-mix(in srgb,var(--ark-danger) 45%,transparent)}
 .ark-tasks-chip-over b{color:var(--ark-danger)}
@@ -54,6 +54,9 @@ const VIEW_CSS = `
 .ark-tasks-create-actions{display:flex;justify-content:flex-end;gap:var(--ark-space-2)}
 
 /* board */
+/* minmax(220px,1fr) is a layout breakpoint (responsive column floor), not a theme
+   token: the token discipline covers colors, font sizes, spacing and radii, so this
+   grid measure is deliberately exempt. */
 .ark-tasks-board{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--ark-space-3);align-items:start}
 .ark-tasks-col{background:var(--ark-bg-sunken);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg);padding:var(--ark-space-3);min-height:280px;display:flex;flex-direction:column;gap:var(--ark-space-2);transition:border-color var(--ark-motion)}
 .ark-tasks-col.drag-over{border-color:var(--ark-accent);border-style:dashed}
@@ -62,7 +65,7 @@ const VIEW_CSS = `
 .ark-tasks-col[data-state=doing] .dot{background:var(--ark-accent);box-shadow:0 0 6px color-mix(in srgb,var(--ark-accent) 60%,transparent)}
 .ark-tasks-col[data-state=done] .dot{background:var(--ark-ok)}
 .ark-tasks-col-name{font-weight:600;font-size:var(--ark-text-md)}
-.ark-tasks-col-count{background:var(--ark-bg);border:1px solid var(--ark-border);border-radius:999px;font-size:var(--ark-text-xs);color:var(--ark-text-muted);padding:0 var(--ark-space-2);line-height:var(--ark-leading)}
+.ark-tasks-col-count{background:var(--ark-bg);border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);font-size:var(--ark-text-xs);color:var(--ark-text-muted);padding:0 var(--ark-space-2);line-height:var(--ark-leading)}
 
 /* cards */
 .ark-task-card{background:var(--ark-bg);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-3);transition:all var(--ark-motion)}
@@ -73,7 +76,7 @@ const VIEW_CSS = `
 .ark-tasks-card-title:hover{color:var(--ark-accent);text-decoration:underline}
 .ark-task-card[data-state=done] .ark-tasks-card-title{color:var(--ark-text-faint);text-decoration:line-through}
 .ark-tasks-card-meta{display:flex;flex-wrap:wrap;gap:var(--ark-space-1);margin-top:var(--ark-space-2)}
-.ark-tasks-tag{font-size:var(--ark-text-xs);border-radius:999px;padding:0 var(--ark-space-2);border:1px solid var(--ark-border);color:var(--ark-text-muted);display:inline-flex;align-items:center;gap:var(--ark-space-1)}
+.ark-tasks-tag{font-size:var(--ark-text-xs);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);border:1px solid var(--ark-border);color:var(--ark-text-muted);display:inline-flex;align-items:center;gap:var(--ark-space-1)}
 .ark-tasks-tag-over{color:var(--ark-danger);border-color:color-mix(in srgb,var(--ark-danger) 45%,transparent);background:color-mix(in srgb,var(--ark-danger) 12%,transparent);cursor:help}
 .ark-tasks-tag-today{color:var(--ark-warn);border-color:color-mix(in srgb,var(--ark-warn) 45%,transparent);background:color-mix(in srgb,var(--ark-warn) 12%,transparent);cursor:help}
 .ark-task-parent-label{color:var(--ark-accent);border-color:color-mix(in srgb,var(--ark-accent) 45%,transparent)}
@@ -460,7 +463,7 @@ export function setup(ctx) {
         };
         fields.title.value = task.title || '';
         fields.due.value = task.due_at || '';
-        fields.description.value = task.description || '';
+        fields.description.value = task.body || ''; // the backend serves the note body as `body`
         const others = tasks.filter(other => other.id !== task.id);
         const options = others.map(other => {
           const option = document.createElement('option');
@@ -513,7 +516,7 @@ export function setup(ctx) {
         meta.append(badge('ark-tasks-tag-id', shortId(task.id), String(task.id)));
         card.append(meta);
 
-        if (task.description) card.append(el('div', 'ark-tasks-card-desc', task.description));
+        if (task.body) card.append(el('div', 'ark-tasks-card-desc', task.body));
 
         const editor = el('div', 'ark-task-editor');
         editor.hidden = true;

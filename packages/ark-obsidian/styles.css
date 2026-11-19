@@ -22,6 +22,7 @@ body {
   --ark-radius-sm: 4px;
   --ark-radius: 8px;
   --ark-radius-lg: 12px;
+  --ark-radius-pill: 999px; /* capsule chips and count badges */
 
   --ark-font: var(--font-interface, -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif);
   --ark-font-mono: var(--font-monospace, ui-monospace, SFMono-Regular, Menlo, monospace);
