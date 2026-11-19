@@ -72,7 +72,7 @@ async def list_tasks(vault):
                 or "reviews" in parts[:-1]:
             continue  # reserved plugin notes and the whole reserved reviews/ tree: never tasks
         try:
-            task = parse_task(await vault.read(path), path)
+            task = parse_task(await vault.read(vault.relative(path)), path)
             if task["id"] in records:
                 duplicate.add(task["id"])
                 raise ValueError(f"duplicate task ID: {task['id']}")
@@ -182,13 +182,13 @@ async def update_task(vault, task_id, changes):
         if changes["description"] is not None and not isinstance(changes["description"], str):
             raise ValueError("description must be text or null")
         body = "" if changes["description"] is None else changes["description"]
-    text = await vault.read(current["path"])
+    text = await vault.read(vault.relative(current["path"]))
     props, _ = _split(text)
     if clear_completed:
         props = {key: value for key, value in props.items() if key != "completed_at"}
     note = f"---\n{yaml.safe_dump({**props, **updates}, sort_keys=False, allow_unicode=True)}---\n{body}"
     await vault.write(vault.relative(current["path"]), note, mode="overwrite")
-    return parse_task(await vault.read(current["path"]), current["path"])
+    return parse_task(await vault.read(vault.relative(current["path"])), current["path"])
 
 
 _PLAN_SHAPE = ("Reply with JSON only, shaped "
@@ -244,7 +244,7 @@ def _by_due(record):
 
 
 def _by_activity(record):
-    """Sort key for the live list: dated tasks by due time first, undated after, by ID.
+    """Sort key for the pending list: dated tasks by due time first, undated after, by ID.
 
     The first element separates the dated group from the undated one, so the `None`
     second element is only ever compared against another `None` (equal, never ordered).
@@ -294,14 +294,13 @@ def review_frame(now, kind):
 
 
 def review_lists(records, now, frame):
-    """The three deterministic sections of one review: completed, overdue, still live.
+    """The three deterministic sections of one review: completed, overdue, pending.
 
     A completion belongs to the period by the calendar date its own `completed_at` offset
     gives it - the same own-offset principle the today lists apply to due times - and a
     done note without that stamp stays out of the list rather than being guessed into one.
     Overdue is the unfinished with `due < now` (absolute comparison, as in `today_lists`);
-    the live list is the rest of the unfinished, so a task shows up in exactly one of the
-    two.
+    pending is the rest of the unfinished, so a task shows up in exactly one of the two.
     """
     completed, overdue, pending = [], [], []
     for record in records:
@@ -390,7 +389,7 @@ async def write_review(ctx, kind):
     body = render_review(frame, review_lists(records, now, frame))
     rel = f"reviews/{frame['label']}.md"
     try:
-        stored = _split(await ctx.vault.read(ctx.vault._own(rel)))[1]
+        stored = _split(await ctx.vault.read(rel))[1]
     except (ValueError, yaml.YAMLError, OSError):
         stored = None  # absent or damaged: the next write regenerates it
     if stored == body:

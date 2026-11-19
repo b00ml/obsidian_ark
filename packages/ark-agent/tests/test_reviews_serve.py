@@ -162,6 +162,44 @@ def test_a_repeated_generation_over_unchanged_content_writes_nothing(start_serve
     }
 
 
+def test_a_hand_edited_review_body_is_regenerated_exactly_once(start_serve, save_manifest):
+    server = start_serve(toml=TASKS_TOML, env=f"ARK_CLOCK_BASE={BASE_SUNDAY.isoformat()}\n", files=WEEK_FILES)
+    wait_for_anchors(server)
+    rebase_clock(server, MONDAY_AFTER)
+    server.restart()
+    note = wait_for_note(server, W48)
+    (sha,) = wait_for_review_row(server, W48)
+
+    # the stored body is authoritative Markdown read back through the public vault
+    # face: a hand edit is compared against the deterministic body and corrected by
+    # exactly one regeneration on the next catch-up run
+    damaged = note.replace("## 本周期完成", "## 手改过的标题\n\n## 本周期完成", 1)
+    (server.vault / W48).write_text(damaged, encoding="utf-8", newline="\n")
+    rewind_schedule(server, "reviews-weekly", datetime(2026, 11, 30, 0, 2, tzinfo=timezone.utc))
+    rebase_clock(server, datetime(2026, 11, 30, 0, 6, tzinfo=timezone.utc))
+    server.restart()
+    rows = wait_for_review_row(server, W48, count=2)  # the regeneration's snapshot first...
+    restored = (server.vault / W48).read_text(encoding="utf-8")  # ...then the file it carries
+    time.sleep(15)
+    settled = (server.vault / W48).read_text(encoding="utf-8")
+
+    assert save_manifest({
+        "hand_edit_left_the_file": restored != damaged and "手改过的标题" not in restored,
+        "body_restored": note_body(restored) == note_body(note),
+        "stamp_is_new": note_props(restored)["generated_at"] != note_props(note)["generated_at"],
+        "exactly_one_regeneration": len(rows) == 2,
+        "settled_no_further_write": settled == restored,
+        "no_scheduled_failures": no_scheduled_failures(server),
+    }) == {
+        "hand_edit_left_the_file": True,
+        "body_restored": True,
+        "stamp_is_new": True,
+        "exactly_one_regeneration": True,
+        "settled_no_further_write": True,
+        "no_scheduled_failures": True,
+    }
+
+
 def test_monthly_catchup_across_the_month_boundary_generates_exactly_once(start_serve, save_manifest):
     base = datetime(2026, 11, 30, 23, 58, tzinfo=timezone.utc)  # Monday; the monthly fire is Dec 1 00:07Z
     server = start_serve(toml=TASKS_TOML, env=f"ARK_CLOCK_BASE={base.isoformat()}\n", files=MONTH_FILES)

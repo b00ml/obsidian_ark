@@ -44,7 +44,8 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing task
   return container;
 }
 
-const initial = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
+const initial = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, body: 'Existing body.',
+  created_at: '2026-11-18T09:00:00+08:00', completed_at: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
 
 function fill(container: HTMLElement, title: string, dueAt: string, description: string): HTMLButtonElement {
   (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click(); // the form is collapsed by default
@@ -193,8 +194,10 @@ it('restores the authoritative column and shows the error when a drag update fai
 });
 
 const family = { tasks: [
-  { id: 'p', title: 'Parent task', status: 'todo', due_at: null, parent: null, path: 'Ark 工作区/tasks/p.md' },
-  { id: 'c', title: 'Child task', status: 'doing', due_at: '2026-11-20T09:00:00+08:00', parent: null, path: 'Ark 工作区/tasks/c.md' },
+  { id: 'p', title: 'Parent task', status: 'todo', due_at: null, parent: null, body: 'Parent body.',
+    created_at: '2026-11-18T09:00:00+08:00', completed_at: null, path: 'Ark 工作区/tasks/p.md' },
+  { id: 'c', title: 'Child task', status: 'doing', due_at: '2026-11-20T09:00:00+08:00', parent: null,
+    body: 'Child body.', created_at: '2026-11-18T09:00:00+08:00', completed_at: null, path: 'Ark 工作区/tasks/c.md' },
 ], problems: [] };
 
 function cardOf(container: HTMLElement, title: string): HTMLElement {
@@ -226,6 +229,8 @@ it('edits title, due time, parent and description from the inline card editor', 
   expect(editor().hidden).toBe(false);
   expect((editor().querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('Child task');
   expect((editor().querySelector('input.ark-task-due') as HTMLInputElement).value).toBe('2026-11-20T09:00:00+08:00');
+  // the editor refills the description from the note body the backend serves
+  expect((editor().querySelector('textarea.ark-task-description') as HTMLTextAreaElement).value).toBe('Child body.');
   const options = [...editor().querySelectorAll('select.ark-task-parent option')].map(o => (o as HTMLOptionElement).value);
   expect(options).toContain('p');
   expect(options).not.toContain('c');
@@ -246,6 +251,25 @@ it('edits title, due time, parent and description from the inline card editor', 
   h.views.dispose();
   expect(saveResult('tasks-view-edit', { patchedFields: Object.keys(JSON.parse(patched!.body)).sort(), editorClosed: true }))
     .toEqual({ patchedFields: ['description', 'due_at', 'id', 'parent', 'title'], editorClosed: true });
+});
+
+it('renders the note body as the card description and refills the editor from it', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  // GET /tasks serves the note body as `body`; the card shows it as the description
+  const child = cardOf(container, 'Child task');
+  const desc = child.querySelector('.ark-tasks-card-desc');
+  expect(desc).not.toBeNull();
+  expect(desc!.textContent).toBe('Child body.');
+  const parent = cardOf(container, 'Parent task');
+  expect(parent.querySelector('.ark-tasks-card-desc')!.textContent).toBe('Parent body.');
+  // the inline editor refills from the same served field
+  child.click();
+  expect((child.querySelector('textarea.ark-task-description') as HTMLTextAreaElement).value).toBe('Child body.');
+  h.views.dispose();
 });
 
 it('reloads the authoritative card and shows the error when a card edit fails', async () => {
@@ -588,8 +612,10 @@ it('renders file problems from the list response', async () => {
 
 /* --------------------------------------------------------- 令牌纪律 -- */
 
-it('uses only --ark-* tokens: the view source has no hardcoded colors', () => {
+it('uses only --ark-* tokens: no hardcoded colors, font sizes or radii', () => {
   expect(asset).toMatch(/var\(--ark-/); // tokens are actually used
   expect(asset).not.toMatch(/#[0-9a-fA-F]{3,8}/); // no hex colors anywhere
   expect(asset).not.toMatch(/\b(rgba?|hsla?)\(/i); // no rgb/rgba/hsl/hsl literals either
+  expect(asset).not.toMatch(/font-size:\s*\d/); // every font size is a --ark-text-* token
+  expect(asset).not.toMatch(/border-radius:\s*\d+px/); // radii are --ark-radius-* tokens; 50% is dot geometry
 });
