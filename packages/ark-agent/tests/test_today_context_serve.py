@@ -92,7 +92,8 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         listed = json.loads(today.content[0].text)
         assert listed == {"today": [], "overdue": [
             {"id": "overdue", "title": "上周就该读完", "status": "todo", "due_at": overdue_stamp,
-             "parent": None, "path": "Ark 工作区/tasks/overdue.md", "body": "上周就该读完 的说明。\n"}]}
+             "parent": None, "created_at": None, "completed_at": None,
+             "path": "Ark 工作区/tasks/overdue.md", "body": "上周就该读完 的说明。\n"}]}
         query_commits = commits(server)
         http.get("/v1/plugins/tasks/tasks")
         mcp(server, "tasks_list_tasks", {})

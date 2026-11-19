@@ -3,7 +3,7 @@
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
 import yaml
@@ -67,8 +67,10 @@ def parse_task(text, path):
 async def list_tasks(vault):
     records, problems, duplicate = {}, [], set()
     for path in vault.paths():
-        if PurePosixPath(path).name in ("context.md", "settings.md", "scheduler.md", "notifications.md"):
-            continue
+        parts = PurePosixPath(path).parts
+        if parts[-1] in ("context.md", "settings.md", "scheduler.md", "notifications.md") \
+                or "reviews" in parts[:-1]:
+            continue  # reserved plugin notes and the whole reserved reviews/ tree: never tasks
         try:
             task = parse_task(await vault.read(path), path)
             if task["id"] in records:
@@ -236,6 +238,21 @@ async def plan_tasks(vault, llm, goal, constraints):
     return {"goal": goal.strip(), "tasks": tasks}
 
 
+def _by_due(record):
+    """Sort key for due-timed lists: the absolute due time, then the stable ID."""
+    return (parse_offset_at(record["due_at"], "due_at"), record["id"])
+
+
+def _by_activity(record):
+    """Sort key for the live list: dated tasks by due time first, undated after, by ID.
+
+    The first element separates the dated group from the undated one, so the `None`
+    second element is only ever compared against another `None` (equal, never ordered).
+    """
+    due = parse_offset_at(record["due_at"], "due_at")
+    return (due is None, due, record["id"])
+
+
 def today_lists(tasks, now):
     """Unfinished due-timed tasks split into due-today and overdue.
 
@@ -253,9 +270,90 @@ def today_lists(tasks, now):
             overdue.append(record)
         elif due.date() == now.astimezone(due.tzinfo).date():
             today.append(record)
-    def by_due(record):
-        return (parse_offset_at(record["due_at"], "due_at"), record["id"])
-    return {"today": sorted(today, key=by_due), "overdue": sorted(overdue, key=by_due)}
+    return {"today": sorted(today, key=_by_due), "overdue": sorted(overdue, key=_by_due)}
+
+
+def review_frame(now, kind):
+    """The period a review run at `now` covers: the one that has just fully ended.
+
+    A weekly run covers the ISO week (Monday first) one week back from `now` - the last
+    week whose Sunday has passed - so the fire just after the boundary, a catch-up run
+    days later and a run minutes before the boundary all name the same file and dedupe
+    against it. A monthly run covers the previous calendar month the same way. `label`
+    is the file stem under `reviews/`.
+    """
+    if kind == "weekly":
+        year, week, _ = (now - timedelta(days=7)).isocalendar()
+        return {"kind": kind, "label": f"{year}-W{week:02d}",
+                "start": date.fromisocalendar(year, week, 1), "end": date.fromisocalendar(year, week, 7)}
+    if kind == "monthly":
+        last = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        return {"kind": kind, "label": f"{last.year}-{last.month:02d}",
+                "start": last.replace(day=1).date(), "end": last.date()}
+    raise ValueError(f"unknown review kind: {kind}")
+
+
+def review_lists(records, now, frame):
+    """The three deterministic sections of one review: completed, overdue, still live.
+
+    A completion belongs to the period by the calendar date its own `completed_at` offset
+    gives it - the same own-offset principle the today lists apply to due times - and a
+    done note without that stamp stays out of the list rather than being guessed into one.
+    Overdue is the unfinished with `due < now` (absolute comparison, as in `today_lists`);
+    the live list is the rest of the unfinished, so a task shows up in exactly one of the
+    two.
+    """
+    completed, overdue, pending = [], [], []
+    for record in records:
+        if record["status"] == "done":
+            stamp = parse_offset_at(record["completed_at"], "completed_at")
+            if stamp is not None and frame["start"] <= stamp.date() <= frame["end"]:
+                completed.append((stamp, record))
+        elif record["due_at"] is not None and parse_offset_at(record["due_at"], "due_at") < now:
+            overdue.append(record)
+        else:
+            pending.append(record)
+    return {"completed": [record for _, record in sorted(completed, key=lambda pair: (pair[0], pair[1]["id"]))],
+            "overdue": sorted(overdue, key=_by_due),
+            "pending": sorted(pending, key=_by_activity)}
+
+
+def render_review(frame, lists):
+    """The deterministic body of one review note: stats line, three sections, 口径 note.
+
+    The generation moment is deliberately not part of the body: it stamps the
+    frontmatter once when the note actually moves, so an unchanged body compares equal
+    against the stored note and a repeated run writes nothing.
+    """
+    def link(record):
+        return f"[[{record['id']}|{record['title']}]]"
+
+    lines = [f"# {frame['label']} 任务{'周报' if frame['kind'] == 'weekly' else '月报'}", "",
+             f"覆盖 {frame['start']} 至 {frame['end']}。", "",
+             f"本周期完成 {len(lists['completed'])} · 当前逾期 {len(lists['overdue'])} · "
+             f"当前未完成 {len(lists['overdue']) + len(lists['pending'])}", ""]
+
+    def section(heading, rows):
+        lines.append(heading)
+        lines.append("")
+        lines.extend(rows or ["（无）"])
+        lines.append("")
+
+    section("## 本周期完成",
+            [f"- {link(t)}（完成于 {parse_offset_at(t['completed_at'], 'completed_at').date()}）"
+             for t in lists["completed"]])
+    section("## 当前逾期",
+            [f"- {link(t)}（截止 {t['due_at']}）" for t in lists["overdue"]])
+    section("## 待办与进行中",
+            [f"- [{t['status']}] {link(t)}" + (f"（截止 {t['due_at']}）" if t["due_at"] else "")
+             for t in lists["pending"]])
+    lines.append("## 口径")
+    lines.append("")
+    lines.append("- 完成时间取任务笔记的 `completed_at`（插件在任务经 API 置为 done 时写入），"
+                 "按该时刻自身 UTC 偏移换算的日历日归入周期。")
+    lines.append("- 手工完成的任务文件若缺失 `completed_at`，不在完成清单中。")
+    lines.append("- 「当前逾期」与「待办与进行中」互斥：逾期任务只列在逾期一节。")
+    return "\n".join(lines)
 
 
 def render_today(lists):
@@ -276,6 +374,32 @@ async def sync_today(ctx):
     """
     records = (await list_tasks(ctx.vault))["tasks"]
     await ctx.context(render_today(today_lists(records, ctx.clock())))
+
+
+async def write_review(ctx, kind):
+    """Write one review note for the period that just ended, or leave the stored one as it is.
+
+    The period and the three sections come from the serving clock and the current task
+    files; the frontmatter stamps the generation moment with the machine offset when the
+    body actually moves, so a repeated run over an unchanged period writes nothing at
+    all. Inside a scheduled run the write joins that run's `plugin:tasks` operation.
+    """
+    records = (await list_tasks(ctx.vault))["tasks"]
+    now = ctx.clock()
+    frame = review_frame(now, kind)
+    body = render_review(frame, review_lists(records, now, frame))
+    rel = f"reviews/{frame['label']}.md"
+    try:
+        stored = _split(await ctx.vault.read(ctx.vault._own(rel)))[1]
+    except (ValueError, yaml.YAMLError, OSError):
+        stored = None  # absent or damaged: the next write regenerates it
+    if stored == body:
+        return rel  # unchanged: no write, no snapshot
+    stamp = yaml.safe_dump({"generated_at": datetime.now().astimezone().isoformat(),
+                            "period": frame["label"], "kind": kind},
+                           sort_keys=False, allow_unicode=True)
+    await ctx.vault.write(rel, f"---\n{stamp}---\n{body}", mode="overwrite")
+    return rel
 
 
 SPLIT_SYSTEM = "You split an existing parent task into concrete child tasks. " + _PLAN_SHAPE
@@ -449,3 +573,16 @@ async def setup(ctx):
     # context.md; reminders default to catch-up, so downtime folds into exactly one scan
     # whose handled-through progress lives in scheduler.md
     ctx.schedule("scan", "* * * * *", scan, catch_up=True)
+
+    async def weekly_review():
+        await write_review(ctx, "weekly")
+
+    async def monthly_review():
+        await write_review(ctx, "monthly")
+
+    # the reviews fire minutes into the boundary day (the scan runs every minute, so
+    # minutes 3 and 7 only keep the two reviews from firing together); both carry
+    # catch-up, so downtime across a week or month edge folds into one run, and a first
+    # enable never replays history
+    ctx.schedule("reviews-weekly", "3 0 * * 1", weekly_review, catch_up=True)
+    ctx.schedule("reviews-monthly", "7 0 1 * *", monthly_review, catch_up=True)

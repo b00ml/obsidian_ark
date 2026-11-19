@@ -1,5 +1,6 @@
 """One service-owned Ark plugin host. Disabled plugins are declaration-only."""
 
+import asyncio
 import functools
 import importlib.util
 import inspect
@@ -381,7 +382,10 @@ class _ScheduleProgress:
         """Record the handled-through moment inside the calling operation, or a fresh one.
 
         A run's save joins that run's `plugin:<name>` operation, so the progress lands in
-        the same snapshot as the work it settles; the startup anchor opens its own.
+        the same snapshot as the work it settles; the startup anchor opens its own. One
+        plugin's registrations share this one note, so the saves serialize through the
+        finish of their operation - concurrent saves from two operations would conflict
+        on the note (Core refuses a write another active operation holds).
         """
         async def write():
             if self._path().is_file():
@@ -390,7 +394,11 @@ class _ScheduleProgress:
                 body = yaml.safe_dump({self.id: moment.isoformat()}, sort_keys=False, allow_unicode=True)
                 await self.ctx.vault.write(SCHEDULE_NOTE, f"---\n{body}---\n", mode="overwrite")
 
-        await self.ctx._scoped(write, f"scheduled {self.id} progress")()
+        async def serialized():
+            async with self.ctx.progress_lock:
+                await self.ctx._scoped(write, f"scheduled {self.id} progress")()
+
+        await serialized()
 
 
 class PluginContext:
@@ -399,6 +407,8 @@ class PluginContext:
         self.vault = PluginVault(host.server, plugin.name)
         self.llm = PluginLLM(host.server.config, host.usage_tracker, plugin.name)
         self.clock = host.scheduler.clock
+        # one plugin, one progress note: its saves (anchors and handled-through) go one at a time
+        self.progress_lock = asyncio.Lock()
 
     def _retain(self, disposer):
         self.plugin.disposers.append(disposer)
