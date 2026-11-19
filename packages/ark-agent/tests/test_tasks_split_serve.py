@@ -6,6 +6,7 @@ tools, plugin HTTP, plain git and the vault's `.ark` usage file.
 """
 
 import json
+from datetime import datetime
 
 import httpx
 from test_confirmation import ENV, tool_call
@@ -76,6 +77,8 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
             text = note.read_text(encoding="utf-8")
             assert text.startswith("---\n") and f"id: {record['id']}" in text
             assert "status: todo" in text and "due_at: null" in text and "parent: parent-one" in text
+            assert datetime.fromisoformat(record["created_at"]).utcoffset() is not None
+            assert record["created_at"] in text  # the shared creation path stamps created_at
         assert split["tasks"][0]["body"] == "Ask two readers."
         assert split["tasks"][1]["body"] == ""
 
@@ -106,6 +109,9 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
             assert children[record["id"]]["parent"] == "parent-one"
 
         # undo the whole split as one snapshot
+        created_stamped = all(datetime.fromisoformat(record["created_at"]).utcoffset() is not None
+                              and record["created_at"] in (server.vault / record["path"]).read_text(encoding="utf-8")
+                              for record in split["tasks"])
         undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})
         assert not undone.is_error
         assert all(not (server.vault / r["path"]).exists() for r in split["tasks"])
@@ -117,6 +123,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         "parent_fields": {key: split["parent"][key] for key in ("id", "status", "parent")},
         "child_titles": [t["title"] for t in split["tasks"]],
         "child_fields": [{key: record[key] for key in ("status", "due_at", "parent")} for record in split["tasks"]],
+        "created_at_stamped": created_stamped,
         "parent_note_untouched": (server.vault / parent_path).read_text(encoding="utf-8") == PARENT_TASK,
         "existing_child_untouched":
             (server.vault / "Ark 工作区/tasks/child-existing.md").read_text(encoding="utf-8") == EXISTING_CHILD,
@@ -130,6 +137,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         "parent_fields": {"id": "parent-one", "status": "doing", "parent": None},
         "child_titles": ["Collect review feedback", "Draft the summary"],
         "child_fields": [{"status": "todo", "due_at": None, "parent": "parent-one"}] * 2,
+        "created_at_stamped": True,
         "parent_note_untouched": True,
         "existing_child_untouched": True,
         "model_requests": {"non_streaming": 1, "parent_and_requirements_in_prompt": True},

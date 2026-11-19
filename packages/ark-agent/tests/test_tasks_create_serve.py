@@ -6,6 +6,7 @@ All scenarios run a real `ark serve`; the only doubled boundary is the chat mode
 
 import json
 import subprocess
+from datetime import datetime
 
 import httpx
 from test_confirmation import CORE_TOML, ENV, tool_call
@@ -272,6 +273,52 @@ def test_agent_turn_and_plugin_calls_share_one_snapshot(start_serve, fake_model,
         "steal_absent": True,
         "no_plugin_snapshot_in_chat": True,
         "snapshot_event": {"files": 2, "has_commit": True},
+    }
+
+
+def test_created_at_stamped_on_create_hand_notes_left_alone(start_serve, save_manifest):
+    """Every API-created task carries an offset created_at; hand-written notes are never backfilled."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files={"Ark 工作区/tasks/keep.md": TASK})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        keep_path = server.vault / "Ark 工作区/tasks/keep.md"
+        keep_before = keep_path.read_text(encoding="utf-8")
+
+        created = http.post("/v1/plugins/tasks/tasks", json={"title": "Stamped"})
+        assert created.status_code == 200
+        record = created.json()
+        stamp = datetime.fromisoformat(record["created_at"])
+        assert stamp.tzinfo is not None and stamp.utcoffset() is not None
+        text = (server.vault / record["path"]).read_text(encoding="utf-8")
+        assert record["created_at"] in text
+
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        manual = next(t for t in listed["tasks"] if t["id"] == "task-one")
+        assert manual["created_at"] is None and not listed["problems"]
+        assert keep_path.read_text(encoding="utf-8") == keep_before
+
+        snapshots = commits(server, "plugin:tasks")
+        assert touched_files(server, snapshots[0][0]) == [record["path"]]
+        undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})
+        assert not undone.is_error
+        assert not (server.vault / record["path"]).exists()
+        assert keep_path.read_text(encoding="utf-8") == keep_before
+
+    assert save_manifest({
+        "created_at_has_offset": stamp.tzinfo is not None and stamp.utcoffset() is not None,
+        "frontmatter_carries_stamp": record["created_at"] in text,
+        "manual_created_at": manual["created_at"],
+        "manual_problems": listed["problems"],
+        "manual_note_untouched": keep_path.read_text(encoding="utf-8") == keep_before,
+        "create_snapshot_files": touched_files(server, snapshots[0][0]),
+        "undo_removes_note": not (server.vault / record["path"]).exists(),
+    }) == {
+        "created_at_has_offset": True,
+        "frontmatter_carries_stamp": True,
+        "manual_created_at": None,
+        "manual_problems": [],
+        "manual_note_untouched": True,
+        "create_snapshot_files": [record["path"]],
+        "undo_removes_note": True,
     }
 
 

@@ -13,21 +13,21 @@ STATUSES = ("todo", "doing", "done")
 LOG = logging.getLogger("ark.plugins.tasks")
 
 
-def parse_due_at(value):
-    """A nullable offset-aware timestamp, refused rather than guessed."""
+def parse_offset_at(value, field):
+    """A nullable offset-aware timestamp, refused rather than guessed; `field` names it in errors."""
     if value is None:
         return None
     if isinstance(value, datetime):
         value = value.isoformat()
     if not isinstance(value, str):
-        raise ValueError("due_at must be an offset ISO timestamp or null")
+        raise ValueError(f"{field} must be an offset ISO timestamp or null")
     try:
-        due = datetime.fromisoformat(value)
+        stamp = datetime.fromisoformat(value)
     except ValueError:
-        raise ValueError("due_at must be an offset ISO timestamp or null") from None
-    if due.tzinfo is None or due.utcoffset() is None:
-        raise ValueError("due_at must include a UTC offset")
-    return due
+        raise ValueError(f"{field} must be an offset ISO timestamp or null") from None
+    if stamp.tzinfo is None or stamp.utcoffset() is None:
+        raise ValueError(f"{field} must include a UTC offset")
+    return stamp
 
 
 def _split(text):
@@ -51,12 +51,16 @@ def parse_task(text, path):
             raise ValueError(f"{field} must be nonempty text")
     if props.get("status") not in STATUSES:
         raise ValueError("status must be todo, doing or done")
-    due = parse_due_at(props.get("due_at"))
+    due = parse_offset_at(props.get("due_at"), "due_at")
+    created = parse_offset_at(props.get("created_at"), "created_at")
+    completed = parse_offset_at(props.get("completed_at"), "completed_at")
     parent = props.get("parent")
     if parent is not None and (not isinstance(parent, str) or not parent.strip()):
         raise ValueError("parent must be a task ID or null")
     return {"id": props["id"], "title": props["title"], "status": props["status"],
             "due_at": None if due is None else due.isoformat(), "parent": parent,
+            "created_at": None if created is None else created.isoformat(),
+            "completed_at": None if completed is None else completed.isoformat(),
             "path": path, "body": body}
 
 
@@ -108,10 +112,11 @@ async def create_task(vault, title, due_at, description, parent=None):
         raise ValueError("title must be nonempty text")
     if description is not None and not isinstance(description, str):
         raise ValueError("description must be text or null")
-    due = parse_due_at(due_at)
+    due = parse_offset_at(due_at, "due_at")
     record = {"id": _new_id({task["id"] for task in (await list_tasks(vault))["tasks"]}),
               "title": title.strip(), "status": "todo",
-              "due_at": None if due is None else due.isoformat(), "parent": parent}
+              "due_at": None if due is None else due.isoformat(), "parent": parent,
+              "created_at": datetime.now().astimezone().isoformat()}
     body = "" if description is None else description
     note = f"---\n{yaml.safe_dump(record, sort_keys=False, allow_unicode=True)}---\n{body}"
     path = await vault.write(f"{record['id']}.md", note)
@@ -137,6 +142,7 @@ async def update_task(vault, task_id, changes):
     if current is None:
         raise ValueError(f"task does not exist: {task_id}")
     updates, body = {}, current["body"]
+    clear_completed = False
     if "title" in changes:
         if not isinstance(changes["title"], str) or not changes["title"].strip():
             raise ValueError("title must be nonempty text")
@@ -144,9 +150,15 @@ async def update_task(vault, task_id, changes):
     if "status" in changes:
         if changes["status"] not in STATUSES:
             raise ValueError("status must be todo, doing or done")
+        if changes["status"] == "done":
+            # an explicit API completion stamps the moment; a hand-written value is kept
+            if current["completed_at"] is None:
+                updates["completed_at"] = datetime.now().astimezone().isoformat()
+        elif current["status"] == "done":
+            clear_completed = True  # leaving done removes the completion time
         updates["status"] = changes["status"]
     if "due_at" in changes:
-        due = parse_due_at(changes["due_at"])
+        due = parse_offset_at(changes["due_at"], "due_at")
         updates["due_at"] = None if due is None else due.isoformat()
     if "parent" in changes:
         parent = changes["parent"]
@@ -170,6 +182,8 @@ async def update_task(vault, task_id, changes):
         body = "" if changes["description"] is None else changes["description"]
     text = await vault.read(current["path"])
     props, _ = _split(text)
+    if clear_completed:
+        props = {key: value for key, value in props.items() if key != "completed_at"}
     note = f"---\n{yaml.safe_dump({**props, **updates}, sort_keys=False, allow_unicode=True)}---\n{body}"
     await vault.write(vault.relative(current["path"]), note, mode="overwrite")
     return parse_task(await vault.read(current["path"]), current["path"])
@@ -234,13 +248,13 @@ def today_lists(tasks, now):
     for record in tasks:
         if record["status"] == "done" or record["due_at"] is None:
             continue
-        due = parse_due_at(record["due_at"])
+        due = parse_offset_at(record["due_at"], "due_at")
         if due < now:
             overdue.append(record)
         elif due.date() == now.astimezone(due.tzinfo).date():
             today.append(record)
     def by_due(record):
-        return (parse_due_at(record["due_at"]), record["id"])
+        return (parse_offset_at(record["due_at"], "due_at"), record["id"])
     return {"today": sorted(today, key=by_due), "overdue": sorted(overdue, key=by_due)}
 
 
@@ -303,8 +317,8 @@ def due_tasks(records, now):
     `due <= now`, so the due moment itself reminds. No due time, no reminder; done, no
     reminder. Sorted by absolute due time then ID, one reminder each."""
     due = [record for record in records if record["status"] != "done"
-           and record["due_at"] is not None and parse_due_at(record["due_at"]) <= now]
-    return sorted(due, key=lambda record: (parse_due_at(record["due_at"]), record["id"]))
+           and record["due_at"] is not None and parse_offset_at(record["due_at"], "due_at") <= now]
+    return sorted(due, key=lambda record: (parse_offset_at(record["due_at"], "due_at"), record["id"]))
 
 
 def render_reminder(record):

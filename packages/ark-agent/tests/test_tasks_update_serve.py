@@ -6,6 +6,7 @@ from HTTP/MCP responses, the note text itself, public `undo` and plain git.
 """
 
 import json
+from datetime import datetime
 
 import httpx
 from test_confirmation import CORE_TOML, ENV, tool_call
@@ -21,6 +22,49 @@ parent: null
 custom: keep
 ---
 Handwritten parent body.
+"""
+
+HAND_DONE = """---
+id: hand-done
+title: Done by hand
+status: done
+due_at: null
+parent: null
+---
+Handwritten finished task.
+"""
+
+HAND_STAMPED = """---
+id: hand-stamped
+title: Completed by hand
+status: todo
+due_at: null
+parent: null
+completed_at: '2030-06-01T12:00:00+08:00'
+---
+A hand-set completion time.
+"""
+
+HAND_BROKEN = """---
+id: hand-broken
+title: Broken completion stamp
+status: todo
+due_at: null
+parent: null
+completed_at: '2030-06-01T12:00:00'
+---
+No offset on the completion time.
+"""
+
+HAND_GIBBERISH = """---
+id: hand-gibberish
+title: Gibberish completion stamp
+status: todo
+due_at: null
+parent: null
+completed_at: not-a-timestamp
+---
+A malformed completion time.
 """
 
 
@@ -251,4 +295,130 @@ def test_chat_turn_updates_inherit_agent_operation(start_serve, fake_model, save
         "snapshot_files": [updated["path"]],
         "no_plugin_snapshot_in_chat": True,
         "file_matches": True,
+    }
+
+
+def test_completed_at_written_cleared_and_restored(start_serve, save_manifest):
+    """A done transition stamps completed_at, leaving done removes the key, undo restores the file."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n')
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        child = http.post("/v1/plugins/tasks/tasks", json={"title": "Child"}).json()
+        created_at = child["created_at"]
+        assert datetime.fromisoformat(created_at).utcoffset() is not None
+
+        done = patch(http, child["id"], status="done")
+        assert done.status_code == 200, done.text
+        record = done.json()
+        completed_first = record["completed_at"]
+        assert datetime.fromisoformat(completed_first).utcoffset() is not None
+        assert record["created_at"] == created_at  # the creation stamp survives the transition
+        done_text = (server.vault / record["path"]).read_text(encoding="utf-8")
+        assert completed_first in done_text and created_at in done_text
+
+        reopened = patch(http, child["id"], status="todo")
+        assert reopened.status_code == 200
+        reopened_record = reopened.json()
+        assert reopened_record["completed_at"] is None and reopened_record["created_at"] == created_at
+        reopened_text = (server.vault / reopened_record["path"]).read_text(encoding="utf-8")
+        assert "completed_at" not in reopened_text  # the key is removed, not nulled
+
+        again = patch(http, child["id"], status="done")
+        assert again.status_code == 200
+        completed_second = again.json()["completed_at"]
+        assert completed_second != completed_first
+
+        snapshots = commits(server, "plugin:tasks")
+        undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})  # the second done transition
+        assert not undone.is_error
+        after_undo = (server.vault / record["path"]).read_text(encoding="utf-8")
+        assert after_undo == reopened_text  # the file is back to the reopened state
+
+    assert save_manifest({
+        "created_at_offset": datetime.fromisoformat(created_at).utcoffset() is not None,
+        "done_writes_completed_at": datetime.fromisoformat(completed_first).utcoffset() is not None,
+        "created_at_survives": record["created_at"] == created_at,
+        "both_stamps_in_file": [completed_first in done_text, created_at in done_text],
+        "reopen_clears_key": [reopened_record["completed_at"], "completed_at" not in reopened_text],
+        "second_stamp_differs": completed_second != completed_first,
+        "undo_restores_file": after_undo == reopened_text,
+    }) == {
+        "created_at_offset": True,
+        "done_writes_completed_at": True,
+        "created_at_survives": True,
+        "both_stamps_in_file": [True, True],
+        "reopen_clears_key": [None, True],
+        "second_stamp_differs": True,
+        "undo_restores_file": True,
+    }
+
+
+def test_hand_completed_at_boundaries(start_serve, save_manifest):
+    """Hand-written completion times are kept, never invented, and refused when malformed."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
+                         files={"Ark 工作区/tasks/hand-done.md": HAND_DONE,
+                                "Ark 工作区/tasks/hand-stamped.md": HAND_STAMPED,
+                                "Ark 工作区/tasks/hand-broken.md": HAND_BROKEN,
+                                "Ark 工作区/tasks/hand-gibberish.md": HAND_GIBBERISH})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        done_path = server.vault / "Ark 工作区/tasks/hand-done.md"
+        stamped_path = server.vault / "Ark 工作区/tasks/hand-stamped.md"
+        done_before, stamped_before = done_path.read_text(encoding="utf-8"), stamped_path.read_text(encoding="utf-8")
+
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert sorted(t["id"] for t in listed["tasks"]) == ["hand-done", "hand-stamped"]
+        assert [p["path"] for p in listed["problems"]] == [
+            "Ark 工作区/tasks/hand-broken.md", "Ark 工作区/tasks/hand-gibberish.md"]
+        assert "must include a UTC offset" in listed["problems"][0]["error"]
+        assert "must be an offset ISO timestamp" in listed["problems"][1]["error"]
+        assert task_by_id(listed, "hand-done")["status"] == "done"
+        assert task_by_id(listed, "hand-done")["completed_at"] is None
+        assert task_by_id(listed, "hand-stamped")["completed_at"] == "2030-06-01T12:00:00+08:00"
+        assert done_path.read_text(encoding="utf-8") == done_before  # nothing rewritten, nothing invented
+        hand_files_untouched = [done_path.read_text(encoding="utf-8") == done_before,
+                                stamped_path.read_text(encoding="utf-8") == stamped_before]
+
+        retitled = patch(http, "hand-done", title="Renamed by API")
+        assert retitled.status_code == 200, retitled.text
+        retitled_record = retitled.json()
+        assert retitled_record["completed_at"] is None  # a plain update never invents a completion time
+        assert "completed_at" not in (server.vault / retitled_record["path"]).read_text(encoding="utf-8")
+
+        stamped = patch(http, "hand-stamped", status="done")
+        assert stamped.status_code == 200, stamped.text
+        stamped_record = stamped.json()
+        assert stamped_record["status"] == "done"
+        assert stamped_record["completed_at"] == "2030-06-01T12:00:00+08:00"  # the hand value is kept
+        assert stamped_path.read_text(encoding="utf-8") == stamped_before.replace(
+            "status: todo", "status: done")  # byte-wise: only the status moved
+
+        completed = patch(http, "hand-done", status="done")
+        assert completed.status_code == 200, completed.text
+        completed_record = completed.json()
+        assert datetime.fromisoformat(completed_record["completed_at"]).utcoffset() is not None
+        assert "completed_at" in (server.vault / completed_record["path"]).read_text(encoding="utf-8")
+
+    assert save_manifest({
+        "hand_tasks": sorted(t["id"] for t in listed["tasks"]),
+        "problem_paths": [p["path"] for p in listed["problems"]],
+        "problem_reasons": ["must include a UTC offset" in listed["problems"][0]["error"],
+                            "must be an offset ISO timestamp" in listed["problems"][1]["error"]],
+        "hand_done_completed_at": task_by_id(listed, "hand-done")["completed_at"],
+        "hand_stamped_completed_at": task_by_id(listed, "hand-stamped")["completed_at"],
+        "hand_files_untouched": hand_files_untouched,
+        "retitle_no_invention": retitled_record["completed_at"],
+        "stamp_kept_on_done": stamped_record["completed_at"],
+        "stamp_file_only_status_moved": stamped_path.read_text(encoding="utf-8") == stamped_before.replace(
+            "status: todo", "status: done"),
+        "api_done_stamps": datetime.fromisoformat(completed_record["completed_at"]).utcoffset() is not None,
+    }) == {
+        "hand_tasks": ["hand-done", "hand-stamped"],
+        "problem_paths": ["Ark 工作区/tasks/hand-broken.md", "Ark 工作区/tasks/hand-gibberish.md"],
+        "problem_reasons": [True, True],
+        "hand_done_completed_at": None,
+        "hand_stamped_completed_at": "2030-06-01T12:00:00+08:00",
+        "hand_files_untouched": [True, True],
+        "retitle_no_invention": None,
+        "stamp_kept_on_done": "2030-06-01T12:00:00+08:00",
+        "stamp_file_only_status_moved": True,
+        "api_done_stamps": True,
     }
