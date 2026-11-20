@@ -6,7 +6,11 @@ import { saveResult } from './fixtures/result';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 vi.stubGlobal('document', dom.window.document);
+/** The view's mount disposer: the shell owns it in production, the tests call it here. */
+let disposeMount: (() => void) | null = null;
 afterEach(() => {
+  disposeMount?.();
+  disposeMount = null;
   dom.window.document.body.replaceChildren();
   vi.useRealTimers();
 });
@@ -39,7 +43,7 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing task
   await h.views.refresh();
   const container = dom.window.document.createElement('div');
   dom.window.document.body.append(container);
-  h.views.views[0]!.mount(container);
+  disposeMount = h.views.views[0]!.mount(container) || null;
   await vi.waitFor(() => expect(container.textContent).toContain(awaitText));
   return container;
 }
@@ -528,28 +532,28 @@ it('fills due inputs with an offset timestamp from the calendar and clears it', 
   const offset = localOffset();
   const now = new Date();
   const month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
-  const cal = () => container.querySelector('.ark-tasks-cal') as HTMLElement;
+  const cal = () => dom.window.document.querySelector('.ark-tasks-cal') as HTMLElement;
 
   // the create form's due input opens the shared calendar
   const dueInput = container.querySelector('input.ark-task-due') as HTMLInputElement;
   dueInput.click();
   expect(cal().hidden).toBe(false);
-  const day = (n: string) => [...container.querySelectorAll('.ark-tasks-cal-day')]
+  const day = (n: string) => [...dom.window.document.querySelectorAll('.ark-tasks-cal-day')]
     .find(button => button.textContent === n) as HTMLButtonElement;
   day('15').click();
   expect(dueInput.value).toBe(`${month}-15T09:00:00${offset}`);
 
   // the picked time is included when another day is chosen
-  (container.querySelector('.ark-tasks-cal-time') as HTMLInputElement).value = '10:30';
+  (dom.window.document.querySelector('.ark-tasks-cal-time') as HTMLInputElement).value = '10:30';
   day('16').click();
   expect(dueInput.value).toBe(`${month}-16T10:30:00${offset}`);
 
   // today composes the current calendar day
-  (container.querySelector('.ark-tasks-cal-today') as HTMLButtonElement).click();
+  (dom.window.document.querySelector('.ark-tasks-cal-today') as HTMLButtonElement).click();
   expect(dueInput.value).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T10:30:00${offset}`);
 
   // clear empties the field (no due) and closes the calendar
-  (container.querySelector('.ark-tasks-cal-clear') as HTMLButtonElement).click();
+  (dom.window.document.querySelector('.ark-tasks-cal-clear') as HTMLButtonElement).click();
   expect(dueInput.value).toBe('');
   expect(cal().hidden).toBe(true);
 
@@ -563,6 +567,45 @@ it('fills due inputs with an offset timestamp from the calendar and clears it', 
   day('25').click();
   expect(editorDue.value).toBe(`2026-11-25T09:00:00${offset}`);
   h.views.dispose();
+});
+
+it('mounts the shared calendar on document.body so a transformed panel cannot hijack the fixed positioning', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  const cal = dom.window.document.querySelector('.ark-tasks-cal') as HTMLElement;
+  expect(cal).not.toBeNull();
+  // the real defect: appended to the view container, a transformed Obsidian panel
+  // becomes the containing block for `position:fixed` and the picker disappears
+  expect(cal.parentElement).toBe(dom.window.document.body);
+  expect(container.querySelector('.ark-tasks-cal')).toBeNull(); // exactly one instance, outside the view
+  disposeMount!(); // what mount added to the document, mount's disposer removes again
+  expect(dom.window.document.querySelector('.ark-tasks-cal')).toBeNull();
+});
+
+it('opens the calendar for a due input that was created after the last bind pass (event delegation)', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  // a freshly re-rendered editor carries a due input no bind pass ever saw;
+  // only delegation on the document can catch it (the second real defect)
+  const fresh = document.createElement('input');
+  fresh.className = 'ark-task-due ark-tasks-due-input';
+  container.querySelector('.ark-tasks-board')!.append(fresh);
+  fresh.click();
+  const cal = dom.window.document.querySelector('.ark-tasks-cal') as HTMLElement;
+  expect(cal).not.toBeNull();
+  expect(cal.hidden).toBe(false);
+  // the delegated calendar fills the fresh input like any other
+  const day = [...dom.window.document.querySelectorAll('.ark-tasks-cal-day')]
+    .find(button => button.textContent === '21') as HTMLButtonElement;
+  day.click();
+  const now = new Date();
+  expect(fresh.value).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-21T09:00:00${localOffset()}`);
 });
 
 /* --------------------------------------------------------- 打开笔记 / 刷新 -- */

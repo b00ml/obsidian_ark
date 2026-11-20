@@ -365,7 +365,11 @@ export function setup(ctx) {
 
         return { root, open, hide, visible: () => !root.hidden, holds: target => root.contains(target) };
       })();
-      container.append(cal.root);
+      // The picker lives on document.body: inside the view container a transformed
+      // Obsidian panel would become the containing block for `position:fixed` and
+      // the picker would render nowhere. The input rect is still viewport-relative,
+      // so the coordinates stay valid from here.
+      document.body.append(cal.root);
 
       /* ------------------------------------------------------------ requests -- */
       const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -622,7 +626,6 @@ export function setup(ctx) {
           };
           board.append(column);
         }
-        bindDueInputs(); // re-rendered cards carry fresh due inputs for the shared calendar
       }
 
       /* -------------------------------------------------------- create form -- */
@@ -670,18 +673,18 @@ export function setup(ctx) {
         create.hidden = true;
       };
       const onClick = event => {
-        if (!cal.visible()) return;
         const target = event.target;
-        if (cal.holds(target) || (target && target.closest && target.closest('.ark-tasks-due-input'))) return;
+        // Delegated open: any `.ark-tasks-due-input` under the document opens the
+        // shared picker, including inputs created by a later re-render that no bind
+        // pass ever saw. Clicks inside the open picker keep it; everything else closes.
+        const due = target && target.closest ? target.closest('.ark-tasks-due-input') : null;
+        if (due) { cal.open(due); return; }
+        if (!cal.visible()) return;
+        if (cal.holds(target)) return;
         cal.hide();
       };
       document.addEventListener('keydown', onKeydown);
       document.addEventListener('click', onClick, true);
-      bindDueInputs();
-
-      function bindDueInputs() {
-        for (const input of container.querySelectorAll('.ark-tasks-due-input')) input.onclick = () => cal.open(input);
-      }
 
       void load();
       return () => {
@@ -693,6 +696,7 @@ export function setup(ctx) {
         create.onkeydown = null;
         document.removeEventListener('keydown', onKeydown);
         document.removeEventListener('click', onClick, true);
+        cal.root.remove(); // the picker lives on document.body, so the disposer reclaims it
       };
     },
   });
