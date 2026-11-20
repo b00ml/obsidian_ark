@@ -52,6 +52,7 @@ def parse_task(text, path):
     if props.get("status") not in STATUSES:
         raise ValueError("status must be todo, doing or done")
     due = parse_offset_at(props.get("due_at"), "due_at")
+    start = parse_offset_at(props.get("start_at"), "start_at")
     created = parse_offset_at(props.get("created_at"), "created_at")
     completed = parse_offset_at(props.get("completed_at"), "completed_at")
     parent = props.get("parent")
@@ -59,6 +60,7 @@ def parse_task(text, path):
         raise ValueError("parent must be a task ID or null")
     return {"id": props["id"], "title": props["title"], "status": props["status"],
             "due_at": None if due is None else due.isoformat(), "parent": parent,
+            "start_at": None if start is None else start.isoformat(),
             "created_at": None if created is None else created.isoformat(),
             "completed_at": None if completed is None else completed.isoformat(),
             "path": path, "body": body}
@@ -105,19 +107,23 @@ def _new_id(existing):
     raise ValueError("could not generate an unused task ID")
 
 
-async def create_task(vault, title, due_at, description, parent=None):
+async def create_task(vault, title, due_at, description, parent=None, start_at=None):
     """Create one task note: system ID, default todo, explicit-offset due time, body description.
 
-    `parent` is an internal seam for split_task; the public create entry always starts orphans.
+    `parent` is an internal seam for split_task; the public create entry always starts
+    orphans. `start_at` is only written when the caller passes one (plan and split never
+    do - no start window is inferred); the reminder contract stays due_at's alone.
     """
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title must be nonempty text")
     if description is not None and not isinstance(description, str):
         raise ValueError("description must be text or null")
     due = parse_offset_at(due_at, "due_at")
+    start = parse_offset_at(start_at, "start_at")
     record = {"id": _new_id({task["id"] for task in (await list_tasks(vault))["tasks"]}),
               "title": title.strip(), "status": "todo",
               "due_at": None if due is None else due.isoformat(), "parent": parent,
+              "start_at": None if start is None else start.isoformat(),
               "created_at": datetime.now().astimezone().isoformat()}
     body = "" if description is None else description
     note = f"---\n{yaml.safe_dump(record, sort_keys=False, allow_unicode=True)}---\n{body}"
@@ -136,7 +142,7 @@ async def update_task(vault, task_id, changes):
         raise ValueError("id must be a task ID")
     if not isinstance(changes, dict) or not changes:
         raise ValueError("changes must be a nonempty object of fields to change")
-    unknown = sorted(set(changes) - {"title", "status", "due_at", "parent", "description"})
+    unknown = sorted(set(changes) - {"title", "status", "due_at", "start_at", "parent", "description"})
     if unknown:
         raise ValueError(f"unknown change fields: {unknown}")
     tasks = (await list_tasks(vault))["tasks"]
@@ -162,6 +168,9 @@ async def update_task(vault, task_id, changes):
     if "due_at" in changes:
         due = parse_offset_at(changes["due_at"], "due_at")
         updates["due_at"] = None if due is None else due.isoformat()
+    if "start_at" in changes:
+        start = parse_offset_at(changes["start_at"], "start_at")
+        updates["start_at"] = None if start is None else start.isoformat()
     if "parent" in changes:
         parent = changes["parent"]
         if parent is not None:
@@ -274,13 +283,14 @@ def today_lists(tasks, now):
 
 
 def review_frame(now, kind):
-    """The period a review run at `now` covers: the one that has just fully ended.
+    """The period a review at `now` covers.
 
-    A weekly run covers the ISO week (Monday first) one week back from `now` - the last
-    week whose Sunday has passed - so the fire just after the boundary, a catch-up run
-    days later and a run minutes before the boundary all name the same file and dedupe
-    against it. A monthly run covers the previous calendar month the same way. `label`
-    is the file stem under `reviews/`.
+    Weekly and monthly reviews cover the period that has just fully ended - the ISO week
+    (Monday first) one week back from `now`, or the previous calendar month - so a click
+    after the boundary, days later, names the same file the scheduled runs used to write.
+    A yearly review covers the whole year `now` is in: the ticket defines it as the full
+    year's aggregation (the completed list of the current year), a living snapshot a
+    later click overwrites. `label` is the file stem under `reviews/`.
     """
     if kind == "weekly":
         year, week, _ = (now - timedelta(days=7)).isocalendar()
@@ -290,6 +300,9 @@ def review_frame(now, kind):
         last = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
         return {"kind": kind, "label": f"{last.year}-{last.month:02d}",
                 "start": last.replace(day=1).date(), "end": last.date()}
+    if kind == "yearly":
+        return {"kind": kind, "label": str(now.year), "start": date(now.year, 1, 1),
+                "end": date(now.year, 12, 31)}
     raise ValueError(f"unknown review kind: {kind}")
 
 
@@ -321,13 +334,13 @@ def render_review(frame, lists):
     """The deterministic body of one review note: stats line, three sections, 口径 note.
 
     The generation moment is deliberately not part of the body: it stamps the
-    frontmatter once when the note actually moves, so an unchanged body compares equal
-    against the stored note and a repeated run writes nothing.
+    frontmatter, so the aggregated content itself is reproducible byte for byte.
     """
     def link(record):
         return f"[[{record['id']}|{record['title']}]]"
 
-    lines = [f"# {frame['label']} 任务{'周报' if frame['kind'] == 'weekly' else '月报'}", "",
+    titles = {"weekly": "周报", "monthly": "月报", "yearly": "年报"}
+    lines = [f"# {frame['label']} 任务{titles[frame['kind']]}", "",
              f"覆盖 {frame['start']} 至 {frame['end']}。", "",
              f"本周期完成 {len(lists['completed'])} · 当前逾期 {len(lists['overdue'])} · "
              f"当前未完成 {len(lists['overdue']) + len(lists['pending'])}", ""]
@@ -375,30 +388,30 @@ async def sync_today(ctx):
     await ctx.context(render_today(today_lists(records, ctx.clock())))
 
 
-async def write_review(ctx, kind):
-    """Write one review note for the period that just ended, or leave the stored one as it is.
+PERIOD_KINDS = {"week": "weekly", "month": "monthly", "year": "yearly"}
 
-    The period and the three sections come from the serving clock and the current task
-    files; the frontmatter stamps the generation moment with the machine offset when the
-    body actually moves, so a repeated run over an unchanged period writes nothing at
-    all. Inside a scheduled run the write joins that run's `plugin:tasks` operation.
+
+async def generate_review(ctx, period):
+    """Generate one review note on demand for `period` (week, month or year), computed at
+    the serving clock's current moment over the current task files.
+
+    Every generation overwrites the period's file with a fresh frontmatter stamp, so one
+    request is exactly one undoable `plugin:tasks` snapshot; the deterministic body means
+    a repeat differs only in that stamp. There is no daily period and no model call.
+    Returns the note's vault-relative path.
     """
+    kind = PERIOD_KINDS.get(period) if isinstance(period, str) else None
+    if kind is None:
+        raise ValueError("period must be week, month or year")
     records = (await list_tasks(ctx.vault))["tasks"]
     now = ctx.clock()
     frame = review_frame(now, kind)
     body = render_review(frame, review_lists(records, now, frame))
-    rel = f"reviews/{frame['label']}.md"
-    try:
-        stored = _split(await ctx.vault.read(rel))[1]
-    except (ValueError, yaml.YAMLError, OSError):
-        stored = None  # absent or damaged: the next write regenerates it
-    if stored == body:
-        return rel  # unchanged: no write, no snapshot
     stamp = yaml.safe_dump({"generated_at": datetime.now().astimezone().isoformat(),
                             "period": frame["label"], "kind": kind},
                            sort_keys=False, allow_unicode=True)
-    await ctx.vault.write(rel, f"---\n{stamp}---\n{body}", mode="overwrite")
-    return rel
+    return await ctx.vault.write(f"reviews/{frame['label']}.md", f"---\n{stamp}---\n{body}",
+                                 mode="overwrite")
 
 
 SPLIT_SYSTEM = "You split an existing parent task into concrete child tasks. " + _PLAN_SHAPE
@@ -480,8 +493,8 @@ async def setup(ctx):
         "each judged by the task's own UTC offset and sorted by due time then ID. Read "
         "only; no model, no writes. Tasks without a due time stay in the full listing."))
 
-    async def create(title, due_at=None, description=None) -> dict:
-        record = await create_task(ctx.vault, title, due_at, description)
+    async def create(title, due_at=None, description=None, start_at=None) -> dict:
+        record = await create_task(ctx.vault, title, due_at, description, start_at=start_at)
         await sync_today(ctx)
         return record
 
@@ -492,14 +505,16 @@ async def setup(ctx):
             raise ValueError("request body must be JSON") from None
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
-        record = await create_task(ctx.vault, data.get("title"), data.get("due_at"), data.get("description"))
+        record = await create_task(ctx.vault, data.get("title"), data.get("due_at"),
+                                   data.get("description"), start_at=data.get("start_at"))
         await sync_today(ctx)
         return record
 
     ctx.tools("create_task", create, description=(
         "Create a Markdown task in the vault. Returns the task ID, note path and final fields. "
-        "The system generates the ID; the task starts as todo; `due_at` is optional and must carry "
-        "an explicit UTC offset; the description becomes the note body."))
+        "The system generates the ID; the task starts as todo; `due_at` and `start_at` are "
+        "optional and must carry an explicit UTC offset (start_at is the board's start window, "
+        "never a reminder time); the description becomes the note body."))
     ctx.http("/tasks", http_create, method="POST")
 
     async def update(id: str, changes: dict) -> dict:
@@ -521,10 +536,11 @@ async def setup(ctx):
 
     ctx.tools("update_task", update, description=(
         "Update one Markdown task by `id`. `changes` holds only the fields to move: title, "
-        "status (todo/doing/done), due_at (offset ISO timestamp; null clears it), parent "
-        "(an existing task ID; null clears it), description (the note body; null clears it). "
-        "Unknown frontmatter and other parts of the note are kept. Returns the saved task "
-        "fields read back from the file."))
+        "status (todo/doing/done), due_at (offset ISO timestamp; null clears it), start_at "
+        "(offset ISO timestamp; null clears it; absent leaves it alone), parent (an existing "
+        "task ID; null clears it), description (the note body; null clears it). Unknown "
+        "frontmatter and other parts of the note are kept. Returns the saved task fields "
+        "read back from the file."))
     ctx.http("/tasks", http_update, method="PATCH")
 
     async def plan(goal, constraints=None) -> dict:
@@ -573,15 +589,15 @@ async def setup(ctx):
     # whose handled-through progress lives in scheduler.md
     ctx.schedule("scan", "* * * * *", scan, catch_up=True)
 
-    async def weekly_review():
-        await write_review(ctx, "weekly")
+    async def http_generate(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            raise ValueError("request body must be JSON") from None
+        if not isinstance(data, dict):
+            raise ValueError("request body must be a JSON object")
+        return {"path": await generate_review(ctx, data.get("period"))}
 
-    async def monthly_review():
-        await write_review(ctx, "monthly")
-
-    # the reviews fire minutes into the boundary day (the scan runs every minute, so
-    # minutes 3 and 7 only keep the two reviews from firing together); both carry
-    # catch-up, so downtime across a week or month edge folds into one run, and a first
-    # enable never replays history
-    ctx.schedule("reviews-weekly", "3 0 * * 1", weekly_review, catch_up=True)
-    ctx.schedule("reviews-monthly", "7 0 1 * *", monthly_review, catch_up=True)
+    # reviews are made on demand (ticket ui-04): one POST is one overwrite of the
+    # period's note, computed at the current moment - no scheduled registration, no model
+    ctx.http("/reviews", http_generate, method="POST")

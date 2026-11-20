@@ -31,6 +31,7 @@ parent: null
 
 - 状态为 `todo`（待办）、`doing`（进行中）、`done`（已完成），新建默认 `todo`；无截止时间或父任务时用 `null`。系统生成的任务 ID 形如 `t-20261118-1a2b3c4d`。
 - 截止时间必须带 UTC 偏移（也可加引号），它就是提醒时间；无截止时间的任务不提醒。
+- `start_at`（可选，可空，须带 UTC 偏移）是跨日窗口的显示起点，只在显式传入时写入（更新时 `null` 清除、键缺省不动）；plan/split 不推断它；它不触发任何提醒与调度，提醒合同仍只看 `due_at`。
 - `parent` 指向同插件的任务 ID；父任务必须存在，自引用与成环被拒绝。父子状态互不级联。
 - 重复 ID、无效字段、缺失父任务和循环作为问题（`problems`）报告，不改写笔记；编辑时未知 frontmatter 与手写正文保留。
 - 当前文件始终权威：手工修改、撤销或删除笔记，在下一次查询、扫描或操作中生效。
@@ -41,7 +42,7 @@ parent: null
 - 插件 HTTP：`GET /v1/plugins/tasks/tasks` 列表、`POST` 创建、`PATCH` 编辑。
 - Obsidian 任务视图：三列看板、拖动改状态、创建表单、编辑表单（标题/截止时间/父任务/描述）、打开笔记、卡片显示父任务标记。
 - 今日上下文：未完成且有截止的任务按「今日到期 / 已逾期」写进 `context.md`，`resume` 时以常驻层剩余预算注入各宿主；随任务操作与每分钟扫描（UTC cron）同步，内容未变不写入。
-- 周报与月报（回顾笔记）：定时任务 `reviews-weekly`（每周一 00:03 UTC）与 `reviews-monthly`（每月 1 日 00:07 UTC，均补跑）各生成一篇回顾笔记到 `<data_dir>/tasks/reviews/<周期>.md`（周报如 `2026-W48.md`，月报如 `2026-11.md`），覆盖刚完整结束的一个 ISO 周 / 日历月；完成清单按任务 `completed_at` 自身 UTC 偏移换算的日历日归期，正文条目是可点击的 `[[任务ID|标题]]` 链接，正文未变不写入、手改过的正文由下一次运行重写纠正。
+- 回顾笔记（周报 / 月报 / 年报，手动生成）：`POST /v1/plugins/tasks/reviews`，body 为 `{"period": "week" | "month" | "year"}`，以当刻时钟现算并覆盖写 `<data_dir>/tasks/reviews/<周期>.md`（周报如 `2026-W48.md`，月报如 `2026-11.md`，年报如 `2026.md`），响应返回笔记的 vault 相对路径；周报与月报覆盖刚完整结束的一个 ISO 周 / 日历月（与原自动调度同一口径），年报为当前自然年的全年聚合（本年完成清单 + 当前逾期与现势，可随时重新生成覆盖）。完成清单按任务 `completed_at` 自身 UTC 偏移换算的日历日归期，正文条目是可点击的 `[[任务ID|标题]]` 链接；每次生成恰好一个可整体撤销的快照，重复生成即覆盖旧文件（正文确定性，仅 `generated_at` 更新）。没有 `day` 周期，也不调模型；自动调度已移除，手工放入 `reviews/` 的文件不受影响。
 - 提醒：到期的未完成任务在 Obsidian 提醒一次，正文含标题与带偏移的截止时间，可打开笔记位置；按 `任务ID@截止时间` 去重并确认，确认后不再重复；停服期间错过的提醒在重启后合并补发一次，Obsidian 离线时保留为待展示、重连后交付一次。
 
 `plan_tasks` 与 `split_task` 需要聊天模型与 `[budget.agent]` 预算，用量计入与对话共享的预算；未配置模型或预算耗尽时明确报错，不产生虚假成功。手工创建、编辑、查询与提醒不依赖模型。
@@ -59,7 +60,7 @@ parent: null
 - `ctx.vault.paths()/relative/read/write/set_props`：只能读写本插件数据目录内的 Markdown。`paths()` 列出目录内笔记的 vault 相对路径（用于打开与展示）；`read`、`write`、`set_props` 的 `path` 是本插件目录内的相对路径；`relative()` 把 vault 相对路径转成插件相对路径。写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
 - `ctx.tools(name, callback, description=..., readonly=False)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。
 - `ctx.http(path, callback, method="GET")`：注册 `/v1/plugins/<name>/...` 下的路由，路由冲突报错。
-- `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`。
+- `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`，且只在运行实际产生了写入、距上次记录 ≥ 60 分钟、或优雅退出收束时写盘——安静分钟零提交，丢失的窗口在重启后合并补跑一次（幂等）。
 - `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。
 - `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
 - `ctx.settings({...})`：声明设置项并获得 settings 路由。

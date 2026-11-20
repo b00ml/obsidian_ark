@@ -366,3 +366,69 @@ def test_direct_plugin_calls_own_snapshot_collapse_and_undo(start_serve, tmp_pat
         "steal_absent": True,
         "undo_leaves_probe_files": 2,
     }
+
+
+def test_start_at_is_set_only_when_explicit_and_signals_nothing(start_serve, save_manifest):
+    """The start window is a stored contract field: set only when passed, carried in
+    responses and files, refused when malformed - and it never becomes a reminder or a
+    today/overdue signal, because due_at stays the only reminder time."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n')
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        started = http.post("/v1/plugins/tasks/tasks", json={
+            "title": "跨日任务", "start_at": "2099-01-04T09:00:00+08:00",
+            "due_at": "2099-01-10T18:00:00+08:00"})
+        assert started.status_code == 200, started.text
+        record = started.json()
+        assert record["start_at"] == "2099-01-04T09:00:00+08:00"
+        text = (server.vault / record["path"]).read_text(encoding="utf-8")
+        assert "start_at: '2099-01-04T09:00:00+08:00'" in text
+
+        plain = http.post("/v1/plugins/tasks/tasks", json={"title": "无起点"}).json()
+        assert plain["start_at"] is None
+        assert "start_at: null" in (server.vault / plain["path"]).read_text(encoding="utf-8")
+
+        before_files, before_commits = vault_files(server), commits(server)
+        refusals = {}
+        bad_bodies = [
+            ("naive start_at", {"title": "无偏移", "start_at": "2099-01-04T09:00:00"}),
+            ("invalid start_at", {"title": "非法", "start_at": "next monday"}),
+            ("typed start_at", {"title": "类型错", "start_at": 20990104}),
+        ]
+        for name, body in bad_bodies:
+            response = http.post("/v1/plugins/tasks/tasks", json=body)
+            assert response.status_code == 400, (name, response.status_code, response.text)
+            refusals[name] = response.json()["error"]
+        no_writes = [vault_files(server) == before_files, commits(server) == before_commits]
+
+        via_mcp = mcp(server, "tasks_create_task", {
+            "title": "MCP 起点", "start_at": "2099-01-05T09:30:00+05:00"})
+        assert not via_mcp.is_error, via_mcp.content
+        mcp_record = json.loads(via_mcp.content[0].text)
+        assert mcp_record["start_at"] == "2099-01-05T09:30:00+05:00"
+
+        # a start_at without a due_at is neither a reminder nor a today/overdue signal
+        http.post("/v1/plugins/tasks/tasks", json={
+            "title": "仅起点", "start_at": "2020-01-01T09:00:00+08:00"})
+        today = json.loads(mcp(server, "tasks_today", {}).content[0].text)
+        served = http.get("/v1/plugins/tasks/notifications").json()["notifications"]
+
+    assert save_manifest({
+        "explicit_start_set": record["start_at"],
+        "file_carries_the_field": "start_at: '2099-01-04T09:00:00+08:00'" in text,
+        "default_is_null": [plain["start_at"], "start_at: null" in
+                            (server.vault / plain["path"]).read_text(encoding="utf-8")],
+        "refusals_reported": {name: bool(error) for name, error in refusals.items()},
+        "no_writes_from_refusals": no_writes,
+        "mcp_create_sets_start_at": mcp_record["start_at"],
+        "start_only_signals_nothing": [[t["id"] for group in today.values() for t in group],
+                                       served],
+    }) == {
+        "explicit_start_set": "2099-01-04T09:00:00+08:00",
+        "file_carries_the_field": True,
+        "default_is_null": [None, True],
+        "refusals_reported": {"naive start_at": True, "invalid start_at": True,
+                              "typed start_at": True},
+        "no_writes_from_refusals": [True, True],
+        "mcp_create_sets_start_at": "2099-01-05T09:30:00+05:00",
+        "start_only_signals_nothing": [[], []],
+    }

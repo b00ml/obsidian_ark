@@ -61,7 +61,7 @@ def missed_a_trigger(expression: str, zone, after: datetime, before: datetime) -
 class _Job:
     """One registered schedule: its identity, callback, loop task and the run in flight."""
 
-    __slots__ = ("id", "callback", "loop", "running", "on_start")
+    __slots__ = ("id", "callback", "loop", "running", "on_start", "progress")
 
     def __init__(self, id, callback):
         self.id = id
@@ -69,6 +69,7 @@ class _Job:
         self.loop = None
         self.running = None
         self.on_start = None
+        self.progress = None
 
 
 class Scheduler:
@@ -107,6 +108,7 @@ class Scheduler:
             raise ValueError(f"unknown schedule timezone: {timezone!r}") from None
         job = _Job(id, callback)
         if progress is not None:
+            job.progress = progress
             job.on_start = self._startup(id, expression, zone, progress)
         job.loop = asyncio.get_running_loop().create_task(self._loop(job, expression, zone))
         self._jobs[id] = job
@@ -131,15 +133,25 @@ class Scheduler:
         return start
 
     async def drain(self):
-        """Stop every loop (no further triggers), then let in-flight runs finish."""
+        """Stop every loop (no further triggers), let in-flight runs finish, then settle
+        every catch-up registration's progress at the exit moment (the third condition of
+        the throttled save contract): a graceful stop records the exit even over quiet
+        runs, so the next start replays nothing. One failing store is reported and the
+        others still settle."""
         loops = []
         for job in self._jobs.values():
             job.loop.cancel()
             loops.append(job.loop)
         await asyncio.gather(*loops, return_exceptions=True)
         running = [job.running for job in self._jobs.values() if job.running is not None]
+        settling = [job.progress for job in self._jobs.values() if job.progress is not None]
         self._jobs.clear()
         await asyncio.gather(*running, return_exceptions=True)
+        for progress in settling:
+            try:
+                await progress.save(self.clock())
+            except Exception as e:
+                LOG.warning("schedule progress save on stop failed: %s", e)
 
     def _disposer(self, id, job):
         async def dispose():

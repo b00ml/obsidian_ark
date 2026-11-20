@@ -154,3 +154,22 @@ def test_rendering_answers_empty_sections_and_the_monthly_title():
     assert rendered.count("（无）") == 3  # every section says so, the stats line still renders
     assert "本周期完成 0 · 当前逾期 0 · 当前未完成 0" in rendered
     assert rendered == backend.render_review(frame, backend.review_lists([], NOW, frame))
+
+
+def test_yearly_frame_is_the_whole_current_year_and_unknown_kinds_are_refused():
+    import pytest
+    frame = backend.review_frame(NOW, "yearly")
+    assert frame["label"] == "2026"
+    assert frame["start"] == date(2026, 1, 1) and frame["end"] == date(2026, 12, 31)
+    assert backend.review_frame(datetime(2027, 3, 8, tzinfo=timezone.utc), "yearly")["label"] == "2027"
+    with pytest.raises(ValueError):
+        backend.review_frame(NOW, "daily")  # there is no daily report to frame
+
+
+def test_rendering_titles_the_yearly_report_deterministically():
+    frame = backend.review_frame(NOW, "yearly")
+    rendered = backend.render_review(frame, backend.review_lists([], NOW, frame))
+    assert rendered.startswith("# 2026 任务年报\n")
+    assert "覆盖 2026-01-01 至 2026-12-31。" in rendered
+    assert rendered.count("（无）") == 3
+    assert rendered == backend.render_review(frame, backend.review_lists([], NOW, frame))

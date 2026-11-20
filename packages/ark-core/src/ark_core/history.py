@@ -143,6 +143,21 @@ def get_operation_id() -> str | None:
     return _current_operation_id.get()
 
 
+def operation_writes(vault: Path) -> list[str]:
+    """The distinct vault-relative paths the current operation has written, sorted; empty
+    when no operation is active or nothing was written. A read over the tracked state, so
+    a caller inside an operation can answer "did this run write anything" without the
+    operation having finished."""
+    op_id = _current_operation_id.get()
+    if not op_id:
+        return []
+    with WRITE_LOCK:
+        state = _operations.get((vault.resolve(), op_id))
+    if state is None:
+        return []
+    return sorted({write.rel_path for write in state.writes})
+
+
 def get_session_id() -> str | None:
     """Get the chat session this trusted in-process call belongs to, if any."""
     return _current_session_id.get()
