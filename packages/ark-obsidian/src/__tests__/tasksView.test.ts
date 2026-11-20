@@ -672,6 +672,81 @@ it('adds a collapsible workbench below the board: collapsed by default, week/mon
   h.views.dispose();
 });
 
+function openWeek(container: HTMLElement): void {
+  (workbench(container).querySelector('.ark-tasks-wb-head') as HTMLElement).click();
+}
+
+function barOf(container: HTMLElement, title: string): HTMLElement {
+  return [...container.querySelectorAll('.ark-tasks-wbar')]
+    .find(bar => bar.textContent!.includes(title)) as HTMLElement;
+}
+
+it('renders the week overlay: continuous doing bars, lane packing and the honest from-today note', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(wbFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Writing the paper experiments');
+  openWeek(container);
+  // seven day columns, Monday first, today marked in the head and the background
+  const head = [...container.querySelectorAll('.ark-tasks-wk-head > div')] as HTMLElement[];
+  expect(head).toHaveLength(7);
+  expect(head[3]!.classList.contains('ark-tasks-wk-today')).toBe(true); // Thu 11-19
+  expect(head[3]!.textContent).toContain('11-19');
+  const cols = [...container.querySelectorAll('.ark-tasks-wk-cols > div')] as HTMLElement[];
+  expect(cols).toHaveLength(7);
+  expect(cols[3]!.classList.contains('ark-tasks-wk-today')).toBe(true);
+
+  // started Monday: the doing bar spans the whole week and notes the out-of-week target
+  const w1 = barOf(container, 'Writing the paper experiments');
+  expect(w1.classList.contains('ark-tasks-wbar-doing')).toBe(true);
+  expect(w1.style.left).toBe('calc(0% + 3px)'); // the v6 prototype positioning formula
+  expect(w1.style.width).toBe('calc(100% - 6px)');
+  expect(w1.style.top).toBe('4px'); // lane 0
+  expect(w1.textContent).toContain('→ 11-25');
+  // the start_at-less doing task starts from today and says so
+  const w2 = barOf(container, 'Cleaning the old notes');
+  expect(w2.textContent).toContain('从今天');
+  expect(w2.style.top).toBe('64px'); // packed into lane 2 behind the longer bars
+  // the mid-week doing task takes lane 1
+  expect(barOf(container, 'Reviewing the drafts').style.top).toBe('34px');
+  // plain todo: one red one-day bar on its due day with the overdue count
+  const w4 = barOf(container, 'Overdue reply');
+  expect(w4.classList.contains('ark-tasks-wbar-over')).toBe(true);
+  expect(w4.textContent).toContain('逾期 2 天');
+  expect(w4.style.top).toBe('64px');
+  // done: a green one-day bar on the completion day only
+  const w5 = barOf(container, 'Fixing the fetcher');
+  expect(w5.classList.contains('ark-tasks-wbar-done')).toBe(true);
+  expect(w5.style.top).toBe('64px');
+  expect(container.querySelectorAll('.ark-tasks-wbar')).toHaveLength(5); // todo/done never span
+
+  // the stats row is computed from the same list response
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('cutoff')).toBe('3'); // w2/w3/w4 fall due this week; w1 is due next week
+  expect(stat('done')).toBe('1'); // w5 completed this week
+  expect(stat('backlog')).toBe('1'); // the overdue backlog
+  expect(stat('rate')).toBe('25%'); // 1 done / (1 done + 3 due)
+  h.views.dispose();
+});
+
+it('opens the task note when a week bar is clicked', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(wbFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Writing the paper experiments');
+  openWeek(container);
+  barOf(container, 'Writing the paper experiments').click();
+  expect(h.openNote).toHaveBeenCalledWith('Ark 工作区/tasks/w1.md');
+  h.views.dispose();
+});
+
 
 
 it('opens the task note from the card title and the editor from the card body', async () => {

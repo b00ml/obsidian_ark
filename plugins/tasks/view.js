@@ -118,6 +118,28 @@ const VIEW_CSS = `
 .ark-tasks-wb-stat-done .num{color:var(--ark-ok)}
 .ark-tasks-wb-stat-rate .num{color:var(--ark-accent)}
 
+/* week overlay: one continuous bar per task across the day columns (v6 layout
+   contract); heights and the 3px column gutter are layout measures like the
+   calendar's fixed width above. */
+.ark-tasks-weekwrap{border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg);overflow:hidden;background:var(--ark-bg)}
+.ark-tasks-wk-head{display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1);padding:var(--ark-space-2);border-bottom:1px solid var(--ark-border-soft)}
+.ark-tasks-wk-head > div{color:var(--ark-text-muted);font-size:var(--ark-text-xs);text-align:center}
+.ark-tasks-wk-head > .ark-tasks-wk-today{color:var(--ark-accent);font-weight:700}
+.ark-tasks-wk-body{position:relative;margin:var(--ark-space-1)}
+.ark-tasks-wk-cols{position:absolute;inset:0;display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1)}
+.ark-tasks-wk-cols > div{background:var(--ark-bg-sunken);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-sm)}
+.ark-tasks-wk-cols > .ark-tasks-wk-today{border-color:var(--ark-accent)}
+.ark-tasks-wk-bars{position:absolute;inset:0}
+.ark-tasks-wbar{position:absolute;height:26px;border-radius:var(--ark-radius-sm);font-size:var(--ark-text-xs);display:flex;align-items:center;gap:var(--ark-space-1);padding:0 var(--ark-space-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border:1px solid transparent;font-family:var(--ark-font)}
+.ark-tasks-wbar .ark-tasks-wbar-rel{margin-left:auto;white-space:nowrap}
+.ark-tasks-wbar-doing{background:color-mix(in srgb,var(--ark-accent) 16%,var(--ark-bg));border-color:color-mix(in srgb,var(--ark-accent) 45%,transparent)}
+.ark-tasks-wbar-today{background:color-mix(in srgb,var(--ark-warn) 16%,var(--ark-bg));border-color:var(--ark-warn)}
+.ark-tasks-wbar-today .ark-tasks-wbar-rel{color:var(--ark-warn)}
+.ark-tasks-wbar-over{background:color-mix(in srgb,var(--ark-danger) 14%,var(--ark-bg));border-color:var(--ark-danger);color:var(--ark-danger)}
+.ark-tasks-wbar-done{background:color-mix(in srgb,var(--ark-ok) 14%,var(--ark-bg));border-color:color-mix(in srgb,var(--ark-ok) 40%,transparent);color:var(--ark-text-muted)}
+.ark-tasks-wbar-future{background:var(--ark-bg-raised);border-color:var(--ark-border);color:var(--ark-text-muted)}
+.ark-tasks-legend{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:var(--ark-space-2) 0 0}
+
 /* guidance and problems */
 .ark-tasks-focus-slot:empty{display:none}
 .ark-tasks-empty{border:1px dashed var(--ark-border);border-radius:var(--ark-radius);color:var(--ark-text-faint);text-align:center;padding:var(--ark-space-6) var(--ark-space-3);font-size:var(--ark-text-sm)}
@@ -226,6 +248,103 @@ function todayText(item, now) {
 function shortId(id) {
   const parts = String(id || '').split('-');
   return parts.length >= 3 ? `${parts[0]}-${parts[2].slice(0, 4)}` : String(id || '');
+}
+
+/* ---- workbench day math: the viewer's machine-local calendar is the grid the
+   bars land on; the authoritative own-offset grouping stays the backend's job -- */
+const localDayOf = date => daySerial(date.getFullYear(), date.getMonth() + 1, date.getDate());
+const serialDate = serial => new Date(serial * 86400000);
+const mmdd = serial => { const d = serialDate(serial); return `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`; };
+
+/** The machine-local calendar day of an ISO stamp; null when absent or unparseable. */
+function dayOfStamp(value) {
+  const parsed = parseDue(value);
+  if (!parsed) return null;
+  const local = new Date(parsed.instant);
+  return daySerial(local.getFullYear(), local.getMonth() + 1, local.getDate());
+}
+
+/** Monday-first seven-day window of day serials containing `now`. */
+function weekWindow(now) {
+  const start = localDayOf(now) - ((now.getDay() + 6) % 7);
+  return [start, start + 6];
+}
+
+/** Overlay bars for one seven-day window. Doing tasks run continuously from the
+ * window start (start_at, else today — annotated 从今天, an honest approximation)
+ * to due; todo/done never span: a one-day bar each (due day / completion day).
+ * Mode 'week' keeps the overdue backlog visible at the left edge; month rows show
+ * ↳ continuations instead (the v6 layout contract's two modes). */
+function barsForWindow(tasks, now, winStart, winEnd, mode) {
+  const bars = [];
+  const todayDay = localDayOf(now);
+  const overdueNote = day => (day < todayDay ? `逾期 ${todayDay - day} 天` : '已过期');
+  for (const task of tasks) {
+    const title = task.title || '(无标题)';
+    if (task.status === 'done') {
+      const day = dayOfStamp(task.completed_at);
+      if (day !== null && day >= winStart && day <= winEnd) {
+        bars.push({ s: day - winStart, e: day - winStart, kind: 'done', title, rel: '', task });
+      }
+      continue;
+    }
+    const state = dueState(task, now);
+    if (task.status === 'doing') {
+      const startParsed = parseDue(task.start_at);
+      const fromToday = !startParsed;
+      const startDay = startParsed ? dayOfStamp(task.start_at) : todayDay;
+      const dueDay = dayOfStamp(task.due_at);
+      if (dueDay === null) { // no deadline: a one-day marker at the window start
+        if (startDay >= winStart && startDay <= winEnd) {
+          bars.push({ s: startDay - winStart, e: startDay - winStart, kind: 'doing', title,
+            rel: fromToday ? '从今天 · 无截止' : '无截止', task });
+        }
+        continue;
+      }
+      if (dueDay < winStart) { // deadline passed before this window: backlog marker
+        if (mode === 'week') bars.push({ s: 0, e: 0, kind: 'over', title, rel: overdueNote(dueDay), task });
+        continue;
+      }
+      if (startDay > winEnd) continue; // begins after the window: nothing to show here
+      let s = Math.max(startDay, winStart) - winStart;
+      let e = Math.min(dueDay, winEnd) - winStart;
+      if (s > e) s = e; // degenerate data (start after due): collapse onto the due day
+      const rels = [];
+      if (fromToday && startDay >= winStart) rels.push('从今天');
+      if (mode === 'month' && startDay < winStart) rels.push(`+${Math.max(startDay, winStart) - startDay} 天`);
+      if (dueDay > winEnd) rels.push(`→ ${mmdd(dueDay)}`);
+      if (state && state.kind === 'over') rels.push(overdueNote(Math.min(dueDay, todayDay)));
+      bars.push({ s, e, kind: state && state.kind === 'over' ? 'over' : 'doing', title,
+        rel: rels.join(' · '), task, continued: mode === 'month' && startDay < winStart });
+      continue;
+    }
+    const dueDay = dayOfStamp(task.due_at); // todo and any other unfinished status
+    if (dueDay === null) continue;
+    if (dueDay < winStart) {
+      if (mode === 'week') bars.push({ s: 0, e: 0, kind: 'over', title, rel: overdueNote(dueDay), task });
+      continue;
+    }
+    if (dueDay > winEnd) continue;
+    const kind = state && state.kind === 'over' ? 'over' : state && state.kind === 'today' ? 'today' : 'future';
+    const rel = kind === 'over' ? overdueNote(dueDay)
+      : kind === 'today' ? `今天 ${hhmm(state.due)}` : hhmm(state.due);
+    bars.push({ s: dueDay - winStart, e: dueDay - winStart, kind, title, rel, task });
+  }
+  return bars;
+}
+
+/** Greedy lane packing (visual contract v6): sort by start, longest first, then
+ * drop each bar into the first lane whose last bar ends before it starts. */
+function packLanes(bars) {
+  bars.sort((a, b) => a.s - b.s || b.e - a.e || String(a.title).localeCompare(String(b.title)));
+  const laneEnd = [];
+  for (const bar of bars) {
+    let lane = laneEnd.findIndex(end => end < bar.s);
+    if (lane === -1) { lane = laneEnd.length; laneEnd.push(0); }
+    laneEnd[lane] = bar.e;
+    bar.lane = lane;
+  }
+  return laneEnd.length;
 }
 
 function el(tag, className, text) {
@@ -691,8 +810,90 @@ export function setup(ctx) {
       }
 
       /* ------------------------------------------------------------ workbench -- */
-      function renderWorkbench() {
+      /** Place the packed bars (v6 contract): left/width by day column, one row
+       * per lane; the geometry numbers are the prototype's layout measures. */
+      function renderOverlayBars(layer, bars, columns, lanes, geometry) {
+        const height = geometry.topOffset + Math.max(lanes, 1) * geometry.rowHeight;
+        layer.replaceChildren();
+        layer.style.height = `${height}px`;
+        for (const bar of bars) {
+          const node = el('div', `ark-tasks-wbar ark-tasks-wbar-${bar.kind}`);
+          node.style.left = `calc(${bar.s / columns * 100}% + 3px)`;
+          node.style.width = `calc(${(bar.e - bar.s + 1) / columns * 100}% - 6px)`;
+          node.style.top = `${geometry.topOffset + bar.lane * geometry.rowHeight}px`;
+          node.append(bar.continued ? `↳ ${bar.title}` : bar.title);
+          if (bar.rel) node.append(el('span', 'ark-tasks-wbar-rel', bar.rel));
+          node.title = [bar.title, bar.rel].filter(Boolean).join(' · ');
+          node.onclick = () => ctx.openNote(bar.task.path);
+          layer.append(node);
+        }
+        return height;
+      }
+
+      function renderWorkbenchStats(slot, now, winStart, winEnd, cutoffLabel) {
+        let cutoff = 0;
+        let doneCount = 0;
+        for (const task of tasks) {
+          if (task.status === 'done') {
+            const day = dayOfStamp(task.completed_at);
+            if (day !== null && day >= winStart && day <= winEnd) doneCount++;
+            continue;
+          }
+          const dueDay = dayOfStamp(task.due_at);
+          if (dueDay !== null && dueDay >= winStart && dueDay <= winEnd) cutoff++;
+        }
+        const backlog = classify(tasks, now).overdue.length;
+        const total = doneCount + cutoff;
+        const rate = total ? `${Math.round(doneCount / total * 100)}%` : '—';
+        const cells = [
+          ['cutoff', cutoffLabel, String(cutoff), ''],
+          ['done', '当期完成', String(doneCount), 'ark-tasks-wb-stat-done'],
+          ['backlog', '逾期积压', String(backlog), 'ark-tasks-wb-stat-over'],
+          ['rate', '完成率', rate, 'ark-tasks-wb-stat-rate'],
+        ];
+        slot.replaceChildren(...cells.map(([key, label, value, extra]) => {
+          const cell = el('div', `ark-tasks-wb-stat${extra ? ' ' + extra : ''}`);
+          cell.dataset.stat = key;
+          cell.title = '完成率 = 当期完成 ÷ (当期完成 + 当期截止)';
+          cell.append(el('div', 'num', value), el('div', 'lbl', label));
+          return cell;
+        }));
+      }
+
+      function renderWeekPanel(now) {
+        const [winStart, winEnd] = weekWindow(now);
+        const todayDay = localDayOf(now);
+        const names = ['一', '二', '三', '四', '五', '六', '日'];
+        const wrap = el('div', 'ark-tasks-weekwrap');
+        const head = el('div', 'ark-tasks-wk-head');
+        const cols = el('div', 'ark-tasks-wk-cols');
+        for (let i = 0; i < 7; i++) {
+          const day = winStart + i;
+          const label = el('div', null, `${names[i]} ${mmdd(day)}`);
+          const col = el('div');
+          if (day === todayDay) {
+            label.classList.add('ark-tasks-wk-today');
+            col.classList.add('ark-tasks-wk-today');
+          }
+          head.append(label);
+          cols.append(col);
+        }
+        const bars = barsForWindow(tasks, now, winStart, winEnd, 'week');
+        const lanes = packLanes(bars);
+        const body = el('div', 'ark-tasks-wk-body');
+        const barsLayer = el('div', 'ark-tasks-wk-bars');
+        body.style.height = `${renderOverlayBars(barsLayer, bars, 7, lanes, { topOffset: 4, rowHeight: 30 })}px`;
+        body.append(cols, barsLayer);
+        wrap.append(head, body);
+        wbWeekPanel.replaceChildren(wrap,
+          el('p', 'ark-tasks-legend', '紫条 = 进行中（跨日连续横跨）· 黄条 = 今日截止 · 红条 = 逾期 · 绿条 = 当日完成 · 有几天横跨几天'));
+      }
+
+      function renderWorkbench(now = new Date()) {
         applyWorkbenchChrome(); // the chrome re-applies the session-local state after each reload
+        const [winStart, winEnd] = weekWindow(now);
+        renderWorkbenchStats(wbStats, now, winStart, winEnd, '本周截止');
+        renderWeekPanel(now);
       }
 
       /* -------------------------------------------------------- create form -- */
