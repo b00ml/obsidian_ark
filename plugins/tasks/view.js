@@ -97,6 +97,27 @@ const VIEW_CSS = `
 .ark-tasks-more-done{border:none;background:transparent;color:var(--ark-text-faint);font-size:var(--ark-text-xs);cursor:pointer;padding:var(--ark-space-1);text-align:left}
 .ark-tasks-more-done:hover{color:var(--ark-accent)}
 
+/* workbench (layout A): the collapsible week/month/year bench under the board.
+   The 4-column stat grid is a layout measure, not a theme token, like the board
+   breakpoint above. */
+.ark-tasks-workbench{border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-3)}
+.ark-tasks-wb-head{display:flex;align-items:center;gap:var(--ark-space-2);cursor:pointer;user-select:none}
+.ark-tasks-wb-head .ark-tasks-caret{color:var(--ark-text-muted)}
+.ark-tasks-workbench.ark-tasks-wb-closed .ark-tasks-caret{transform:rotate(-90deg)}
+.ark-tasks-wb-title{font-weight:700}
+.ark-tasks-wb-tabs{display:flex;gap:var(--ark-space-1);background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1)}
+.ark-tasks-wtab{border:none;background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-3);font-size:var(--ark-text-sm);cursor:pointer;font-family:var(--ark-font);transition:all var(--ark-motion)}
+.ark-tasks-wtab.on{background:var(--ark-accent);color:var(--ark-accent-text);font-weight:600}
+.ark-tasks-wb-hint{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
+.ark-tasks-wb-body{margin-top:var(--ark-space-3);display:flex;flex-direction:column;gap:var(--ark-space-3)}
+.ark-tasks-wb-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--ark-space-2)}
+.ark-tasks-wb-stat{background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3)}
+.ark-tasks-wb-stat .num{font-size:var(--ark-text-md);font-weight:700}
+.ark-tasks-wb-stat .lbl{color:var(--ark-text-muted);font-size:var(--ark-text-xs)}
+.ark-tasks-wb-stat-over .num{color:var(--ark-danger)}
+.ark-tasks-wb-stat-done .num{color:var(--ark-ok)}
+.ark-tasks-wb-stat-rate .num{color:var(--ark-accent)}
+
 /* guidance and problems */
 .ark-tasks-focus-slot:empty{display:none}
 .ark-tasks-empty{border:1px dashed var(--ark-border);border-radius:var(--ark-radius);color:var(--ark-text-faint);text-align:center;padding:var(--ark-space-6) var(--ark-space-3);font-size:var(--ark-text-sm)}
@@ -249,6 +270,46 @@ export function setup(ctx) {
       const focusSlot = el('div', 'ark-tasks-focus-slot');
       const board = el('div', 'ark-tasks-board');
 
+      /* -------- workbench (layout A): collapsible bench under the board -------- */
+      const workbench = el('section', 'ark-tasks-workbench');
+      const wbHead = el('div', 'ark-tasks-wb-head');
+      const wbTabs = el('div', 'ark-tasks-wb-tabs');
+      const wbTabButtons = {};
+      for (const [key, label] of [['week', '周'], ['month', '月'], ['year', '年']]) {
+        const tab = btn('ark-tasks-wtab', label);
+        tab.dataset.tab = key;
+        wbTabs.append(tab);
+        wbTabButtons[key] = tab;
+      }
+      wbHead.append(el('span', 'ark-tasks-caret', '▾'), el('span', 'ark-tasks-wb-title', '工作台'), wbTabs,
+        el('span', 'ark-tasks-wb-hint', '现算 · 不产生文件'));
+      const wbBody = el('div', 'ark-tasks-wb-body');
+      const wbStats = el('div', 'ark-tasks-wb-stats');
+      const wbWeekPanel = el('div', 'ark-tasks-wb-panel');
+      const wbMonthPanel = el('div', 'ark-tasks-wb-panel');
+      const wbYearPanel = el('div', 'ark-tasks-wb-panel');
+      wbBody.append(wbStats, wbWeekPanel, wbMonthPanel, wbYearPanel);
+      workbench.append(wbHead, wbBody);
+
+      // session-local bench state: open/closed, the active tab and the month cursor
+      let wbOpen = false;
+      let wbTab = 'week';
+      let wbMonth = null; // null = the current month
+      function applyWorkbenchChrome() {
+        workbench.classList.toggle('ark-tasks-wb-closed', !wbOpen);
+        wbBody.hidden = !wbOpen;
+        for (const [key, tab] of Object.entries(wbTabButtons)) tab.classList.toggle('on', key === wbTab);
+        wbWeekPanel.hidden = wbTab !== 'week';
+        wbMonthPanel.hidden = wbTab !== 'month';
+        wbYearPanel.hidden = wbTab !== 'year';
+      }
+      wbHead.onclick = () => { wbOpen = !wbOpen; applyWorkbenchChrome(); };
+      for (const [key, tab] of Object.entries(wbTabButtons)) {
+        tab.onclick = event => { event.stopPropagation(); wbTab = key; applyWorkbenchChrome(); };
+      }
+      applyWorkbenchChrome();
+
+
       const create = el('div', 'ark-tasks-create');
       create.hidden = true;
       const createRow = el('div', 'ark-tasks-create-row');
@@ -268,7 +329,7 @@ export function setup(ctx) {
       createActions.append(createCancel, createSubmit);
       create.append(createRow, createDesc, createActions);
 
-      container.append(style, toolbar, problem, problemsBox, focusSlot, create, board);
+      container.append(style, toolbar, problem, problemsBox, focusSlot, create, board, workbench);
 
       let disposed = false;
       let tasks = [];
@@ -398,6 +459,7 @@ export function setup(ctx) {
         renderChips(now);
         renderFocus(now);
         renderBoard(now);
+        renderWorkbench();
       }
 
       /* ------------------------------------------------------------- toolbar -- */
@@ -626,6 +688,11 @@ export function setup(ctx) {
           };
           board.append(column);
         }
+      }
+
+      /* ------------------------------------------------------------ workbench -- */
+      function renderWorkbench() {
+        applyWorkbenchChrome(); // the chrome re-applies the session-local state after each reload
       }
 
       /* -------------------------------------------------------- create form -- */

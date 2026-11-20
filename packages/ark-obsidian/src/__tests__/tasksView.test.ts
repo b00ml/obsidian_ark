@@ -608,7 +608,71 @@ it('opens the calendar for a due input that was created after the last bind pass
   expect(fresh.value).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-21T09:00:00${localOffset()}`);
 });
 
-/* --------------------------------------------------------- 打开笔记 / 刷新 -- */
+/* ---------------------- 工作台（布局 A）：折叠区 / 周月年 / 生成按钮 ---------------------- */
+
+/** A Thursday; the machine-local week runs Mon 2026-11-16 .. Sun 2026-11-22. */
+function wbFixture(offset: string) {
+  return { tasks: [
+    // spans the whole displayed week and beyond: bar 16→22 with a target-date note
+    { id: 'w1', title: 'Writing the paper experiments', status: 'doing', due_at: `2026-11-25T18:00:00${offset}`,
+      start_at: `2026-11-16T09:00:00${offset}`, completed_at: null, path: 'Ark 工作区/tasks/w1.md' },
+    // no start_at: the honest "from today" window start
+    { id: 'w2', title: 'Cleaning the old notes', status: 'doing', due_at: `2026-11-20T18:00:00${offset}`,
+      start_at: null, completed_at: null, path: 'Ark 工作区/tasks/w2.md' },
+    // started earlier this week, due Friday
+    { id: 'w3', title: 'Reviewing the drafts', status: 'doing', due_at: `2026-11-21T12:00:00${offset}`,
+      start_at: `2026-11-17T09:00:00${offset}`, completed_at: null, path: 'Ark 工作区/tasks/w3.md' },
+    // plain todo, overdue, lands as a single-day red bar
+    { id: 'w4', title: 'Overdue reply', status: 'todo', due_at: `2026-11-17T09:00:00${offset}`,
+      start_at: null, completed_at: null, path: 'Ark 工作区/tasks/w4.md' },
+    // done this week: a green one-day bar on the completion day
+    { id: 'w5', title: 'Fixing the fetcher', status: 'done', due_at: `2026-11-15T09:00:00${offset}`,
+      start_at: null, completed_at: `2026-11-18T15:00:00${offset}`, path: 'Ark 工作区/tasks/w5.md' },
+  ], problems: [] };
+}
+
+function workbench(container: HTMLElement): HTMLElement {
+  return container.querySelector('.ark-tasks-workbench') as HTMLElement;
+}
+
+it('adds a collapsible workbench below the board: collapsed by default, week/month/year tabs, no day tab', async () => {
+  let refreshed = false;
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) {
+      const tasks = refreshed
+        ? [...family.tasks, { id: 'r', title: 'Reload marker', status: 'todo', due_at: null, path: 'r.md' }]
+        : family.tasks;
+      return new Response(JSON.stringify({ tasks, problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  const wb = workbench(container);
+  expect(wb).not.toBeNull();
+  // layout A: the board stays untouched, the workbench is a section below it
+  const children = [...container.children];
+  expect(children.indexOf(wb)).toBeGreaterThan(children.indexOf(container.querySelector('.ark-tasks-board') as HTMLElement));
+  expect(wb.classList.contains('ark-tasks-wb-closed')).toBe(true); // collapsed by default
+  const body = wb.querySelector('.ark-tasks-wb-body') as HTMLElement;
+  expect(body.hidden).toBe(true);
+  // the header bar toggles it open...
+  (wb.querySelector('.ark-tasks-wb-head') as HTMLElement).click();
+  expect(wb.classList.contains('ark-tasks-wb-closed')).toBe(false);
+  expect(body.hidden).toBe(false);
+  // ...and the session-local open state survives a data reload
+  refreshed = true;
+  (container.querySelector('.ark-tasks-refresh') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('Reload marker')); // the reload really happened
+  const reopened = workbench(container);
+  expect(reopened.classList.contains('ark-tasks-wb-closed')).toBe(false);
+  expect((reopened.querySelector('.ark-tasks-wb-body') as HTMLElement).hidden).toBe(false);
+  // exactly three tabs: the day view is deliberately absent (the focus bar owns "now")
+  const tabs = [...reopened.querySelectorAll('.ark-tasks-wtab')].map(t => t.textContent);
+  expect(tabs).toEqual(['周', '月', '年']);
+  h.views.dispose();
+});
+
+
 
 it('opens the task note from the card title and the editor from the card body', async () => {
   const h = harness(async url => {
