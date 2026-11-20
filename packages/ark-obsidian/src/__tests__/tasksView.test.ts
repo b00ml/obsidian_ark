@@ -6,7 +6,11 @@ import { saveResult } from './fixtures/result';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 vi.stubGlobal('document', dom.window.document);
+/** The view's mount disposer: the shell owns it in production, the tests call it here. */
+let disposeMount: (() => void) | null = null;
 afterEach(() => {
+  disposeMount?.();
+  disposeMount = null;
   dom.window.document.body.replaceChildren();
   vi.useRealTimers();
 });
@@ -39,7 +43,7 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing task
   await h.views.refresh();
   const container = dom.window.document.createElement('div');
   dom.window.document.body.append(container);
-  h.views.views[0]!.mount(container);
+  disposeMount = h.views.views[0]!.mount(container) || null;
   await vi.waitFor(() => expect(container.textContent).toContain(awaitText));
   return container;
 }
@@ -528,28 +532,28 @@ it('fills due inputs with an offset timestamp from the calendar and clears it', 
   const offset = localOffset();
   const now = new Date();
   const month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
-  const cal = () => container.querySelector('.ark-tasks-cal') as HTMLElement;
+  const cal = () => dom.window.document.querySelector('.ark-tasks-cal') as HTMLElement;
 
   // the create form's due input opens the shared calendar
   const dueInput = container.querySelector('input.ark-task-due') as HTMLInputElement;
   dueInput.click();
   expect(cal().hidden).toBe(false);
-  const day = (n: string) => [...container.querySelectorAll('.ark-tasks-cal-day')]
+  const day = (n: string) => [...dom.window.document.querySelectorAll('.ark-tasks-cal-day')]
     .find(button => button.textContent === n) as HTMLButtonElement;
   day('15').click();
   expect(dueInput.value).toBe(`${month}-15T09:00:00${offset}`);
 
   // the picked time is included when another day is chosen
-  (container.querySelector('.ark-tasks-cal-time') as HTMLInputElement).value = '10:30';
+  (dom.window.document.querySelector('.ark-tasks-cal-time') as HTMLInputElement).value = '10:30';
   day('16').click();
   expect(dueInput.value).toBe(`${month}-16T10:30:00${offset}`);
 
   // today composes the current calendar day
-  (container.querySelector('.ark-tasks-cal-today') as HTMLButtonElement).click();
+  (dom.window.document.querySelector('.ark-tasks-cal-today') as HTMLButtonElement).click();
   expect(dueInput.value).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T10:30:00${offset}`);
 
   // clear empties the field (no due) and closes the calendar
-  (container.querySelector('.ark-tasks-cal-clear') as HTMLButtonElement).click();
+  (dom.window.document.querySelector('.ark-tasks-cal-clear') as HTMLButtonElement).click();
   expect(dueInput.value).toBe('');
   expect(cal().hidden).toBe(true);
 
@@ -565,7 +569,342 @@ it('fills due inputs with an offset timestamp from the calendar and clears it', 
   h.views.dispose();
 });
 
-/* --------------------------------------------------------- 打开笔记 / 刷新 -- */
+it('mounts the shared calendar on document.body so a transformed panel cannot hijack the fixed positioning', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  const cal = dom.window.document.querySelector('.ark-tasks-cal') as HTMLElement;
+  expect(cal).not.toBeNull();
+  // the real defect: appended to the view container, a transformed Obsidian panel
+  // becomes the containing block for `position:fixed` and the picker disappears
+  expect(cal.parentElement).toBe(dom.window.document.body);
+  expect(container.querySelector('.ark-tasks-cal')).toBeNull(); // exactly one instance, outside the view
+  disposeMount!(); // what mount added to the document, mount's disposer removes again
+  expect(dom.window.document.querySelector('.ark-tasks-cal')).toBeNull();
+});
+
+it('opens the calendar for a due input that was created after the last bind pass (event delegation)', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  // a freshly re-rendered editor carries a due input no bind pass ever saw;
+  // only delegation on the document can catch it (the second real defect)
+  const fresh = document.createElement('input');
+  fresh.className = 'ark-task-due ark-tasks-due-input';
+  container.querySelector('.ark-tasks-board')!.append(fresh);
+  fresh.click();
+  const cal = dom.window.document.querySelector('.ark-tasks-cal') as HTMLElement;
+  expect(cal).not.toBeNull();
+  expect(cal.hidden).toBe(false);
+  // the delegated calendar fills the fresh input like any other
+  const day = [...dom.window.document.querySelectorAll('.ark-tasks-cal-day')]
+    .find(button => button.textContent === '21') as HTMLButtonElement;
+  day.click();
+  const now = new Date();
+  expect(fresh.value).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-21T09:00:00${localOffset()}`);
+});
+
+/* ---------------------- 工作台（布局 A）：折叠区 / 周月年 / 生成按钮 ---------------------- */
+
+/** A Thursday; the machine-local week runs Mon 2026-11-16 .. Sun 2026-11-22. */
+function wbFixture(offset: string) {
+  return { tasks: [
+    // spans the whole displayed week and beyond: bar 16→22 with a target-date note
+    { id: 'w1', title: 'Writing the paper experiments', status: 'doing', due_at: `2026-11-25T18:00:00${offset}`,
+      start_at: `2026-11-16T09:00:00${offset}`, completed_at: null, path: 'Ark 工作区/tasks/w1.md' },
+    // no start_at: the honest "from today" window start
+    { id: 'w2', title: 'Cleaning the old notes', status: 'doing', due_at: `2026-11-20T18:00:00${offset}`,
+      start_at: null, completed_at: null, path: 'Ark 工作区/tasks/w2.md' },
+    // started earlier this week, due Friday
+    { id: 'w3', title: 'Reviewing the drafts', status: 'doing', due_at: `2026-11-21T12:00:00${offset}`,
+      start_at: `2026-11-17T09:00:00${offset}`, completed_at: null, path: 'Ark 工作区/tasks/w3.md' },
+    // plain todo, overdue, lands as a single-day red bar
+    { id: 'w4', title: 'Overdue reply', status: 'todo', due_at: `2026-11-17T09:00:00${offset}`,
+      start_at: null, completed_at: null, path: 'Ark 工作区/tasks/w4.md' },
+    // done this week: a green one-day bar on the completion day
+    { id: 'w5', title: 'Fixing the fetcher', status: 'done', due_at: `2026-11-15T09:00:00${offset}`,
+      start_at: null, completed_at: `2026-11-18T15:00:00${offset}`, path: 'Ark 工作区/tasks/w5.md' },
+  ], problems: [] };
+}
+
+function workbench(container: HTMLElement): HTMLElement {
+  return container.querySelector('.ark-tasks-workbench') as HTMLElement;
+}
+
+it('adds a collapsible workbench below the board: collapsed by default, week/month/year tabs, no day tab', async () => {
+  let refreshed = false;
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) {
+      const tasks = refreshed
+        ? [...family.tasks, { id: 'r', title: 'Reload marker', status: 'todo', due_at: null, path: 'r.md' }]
+        : family.tasks;
+      return new Response(JSON.stringify({ tasks, problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  const wb = workbench(container);
+  expect(wb).not.toBeNull();
+  // layout A: the board stays untouched, the workbench is a section below it
+  const children = [...container.children];
+  expect(children.indexOf(wb)).toBeGreaterThan(children.indexOf(container.querySelector('.ark-tasks-board') as HTMLElement));
+  expect(wb.classList.contains('ark-tasks-wb-closed')).toBe(true); // collapsed by default
+  const body = wb.querySelector('.ark-tasks-wb-body') as HTMLElement;
+  expect(body.hidden).toBe(true);
+  // the header bar toggles it open...
+  (wb.querySelector('.ark-tasks-wb-head') as HTMLElement).click();
+  expect(wb.classList.contains('ark-tasks-wb-closed')).toBe(false);
+  expect(body.hidden).toBe(false);
+  // ...and the session-local open state survives a data reload
+  refreshed = true;
+  (container.querySelector('.ark-tasks-refresh') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('Reload marker')); // the reload really happened
+  const reopened = workbench(container);
+  expect(reopened.classList.contains('ark-tasks-wb-closed')).toBe(false);
+  expect((reopened.querySelector('.ark-tasks-wb-body') as HTMLElement).hidden).toBe(false);
+  // exactly three tabs: the day view is deliberately absent (the focus bar owns "now")
+  const tabs = [...reopened.querySelectorAll('.ark-tasks-wtab')].map(t => t.textContent);
+  expect(tabs).toEqual(['周', '月', '年']);
+  h.views.dispose();
+});
+
+function openWeek(container: HTMLElement): void {
+  (workbench(container).querySelector('.ark-tasks-wb-head') as HTMLElement).click();
+}
+
+function barOf(container: HTMLElement, title: string): HTMLElement {
+  return [...container.querySelectorAll('.ark-tasks-wbar')]
+    .find(bar => bar.textContent!.includes(title)) as HTMLElement;
+}
+
+it('renders the week overlay: continuous doing bars, lane packing and the honest from-today note', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(wbFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Writing the paper experiments');
+  openWeek(container);
+  // seven day columns, Monday first, today marked in the head and the background
+  const head = [...container.querySelectorAll('.ark-tasks-wk-head > div')] as HTMLElement[];
+  expect(head).toHaveLength(7);
+  expect(head[3]!.classList.contains('ark-tasks-wk-today')).toBe(true); // Thu 11-19
+  expect(head[3]!.textContent).toContain('11-19');
+  const cols = [...container.querySelectorAll('.ark-tasks-wk-cols > div')] as HTMLElement[];
+  expect(cols).toHaveLength(7);
+  expect(cols[3]!.classList.contains('ark-tasks-wk-today')).toBe(true);
+
+  // started Monday: the doing bar spans the whole week and notes the out-of-week target
+  const w1 = barOf(container, 'Writing the paper experiments');
+  expect(w1.classList.contains('ark-tasks-wbar-doing')).toBe(true);
+  expect(w1.style.left).toBe('calc(0% + 3px)'); // the v6 prototype positioning formula
+  expect(w1.style.width).toBe('calc(100% - 6px)');
+  expect(w1.style.top).toBe('4px'); // lane 0
+  expect(w1.textContent).toContain('→ 11-25');
+  // the start_at-less doing task starts from today and says so
+  const w2 = barOf(container, 'Cleaning the old notes');
+  expect(w2.textContent).toContain('从今天');
+  expect(w2.style.top).toBe('64px'); // packed into lane 2 behind the longer bars
+  // the mid-week doing task takes lane 1
+  expect(barOf(container, 'Reviewing the drafts').style.top).toBe('34px');
+  // plain todo: one red one-day bar on its due day with the overdue count
+  const w4 = barOf(container, 'Overdue reply');
+  expect(w4.classList.contains('ark-tasks-wbar-over')).toBe(true);
+  expect(w4.textContent).toContain('逾期 2 天');
+  expect(w4.style.top).toBe('64px');
+  // done: a green one-day bar on the completion day only
+  const w5 = barOf(container, 'Fixing the fetcher');
+  expect(w5.classList.contains('ark-tasks-wbar-done')).toBe(true);
+  expect(w5.style.top).toBe('64px');
+  expect(container.querySelectorAll('.ark-tasks-wb-week .ark-tasks-wbar')).toHaveLength(5); // todo/done never span
+
+  // the stats row is computed from the same list response
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('cutoff')).toBe('3'); // w2/w3/w4 fall due this week; w1 is due next week
+  expect(stat('done')).toBe('1'); // w5 completed this week
+  expect(stat('backlog')).toBe('1'); // the overdue backlog
+  expect(stat('rate')).toBe('25%'); // 1 done / (1 done + 3 due)
+  h.views.dispose();
+});
+
+it('opens the task note when a week bar is clicked', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(wbFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Writing the paper experiments');
+  openWeek(container);
+  barOf(container, 'Writing the paper experiments').click();
+  expect(h.openNote).toHaveBeenCalledWith('Ark 工作区/tasks/w1.md');
+  h.views.dispose();
+});
+
+it('renders the month overlay by week rows with ↳ continuations, paging and the today cell', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(wbFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Writing the paper experiments');
+  openWeek(container); // expand
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'month') as HTMLElement).click();
+  const panel = () => container.querySelector('.ark-tasks-wb-month') as HTMLElement;
+  expect(panel().hidden).toBe(false);
+  expect((container.querySelector('.ark-tasks-wb-week') as HTMLElement).hidden).toBe(true); // tabs switch, nothing duplicated
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 11 月');
+
+  const rows = [...panel().querySelectorAll('.ark-tasks-mrow')] as HTMLElement[];
+  expect(rows).toHaveLength(6); // November 2026 spans Oct 26 .. Dec 6 in Monday rows
+  const todayCell = panel().querySelector('.ark-tasks-mcell.ark-tasks-mtoday') as HTMLElement;
+  expect(todayCell).not.toBeNull();
+  expect(todayCell.querySelector('.ark-tasks-mday')!.textContent).toBe('19');
+  expect(panel().querySelectorAll('.ark-tasks-mdim').length).toBeGreaterThan(0); // leading days dimmed
+  const cell18 = rows[3]!.querySelectorAll('.ark-tasks-mcell')[2] as HTMLElement; // the 16..22 row, third cell
+  expect(cell18.textContent).toContain('✓1'); // w5 completed on the 18th
+
+  // the long doing task fills the 16..22 row completely and notes the target date
+  const w1row = rows[3]!.querySelector('.ark-tasks-wbar') as HTMLElement;
+  expect(w1row.style.width).toBe('calc(100% - 6px)');
+  expect(w1row.textContent).toContain('→ 11-25');
+  // ...and continues into the 23..29 row with the ↳ elapsed-days annotation,
+  // ending on the real due day (inside this row, so no target-date note there)
+  const continuation = rows[4]!.querySelector('.ark-tasks-wbar') as HTMLElement;
+  expect(continuation.textContent).toContain('↳ Writing the paper experiments');
+  expect(continuation.textContent).toContain('+7 天');
+  expect(continuation.textContent).not.toContain('→');
+  // the start_at-less doing task keeps the honest note in the month too
+  const monthBars = rows.flatMap(row => [...row.querySelectorAll('.ark-tasks-wbar')]);
+  expect(monthBars.some(b => b.textContent!.includes('从今天'))).toBe(true);
+
+  // the stats row follows the displayed month
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('cutoff')).toBe('4'); // w1..w4 all fall due in November
+  expect(stat('done')).toBe('1');
+  expect(stat('rate')).toBe('20%'); // 1 / (1 + 4)
+
+  // paging: next, previous, and back to the current month
+  (panel().querySelector('.ark-tasks-mnext') as HTMLButtonElement).click();
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 12 月');
+  (panel().querySelector('.ark-tasks-mprev') as HTMLButtonElement).click();
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 11 月');
+  (panel().querySelector('.ark-tasks-mnow') as HTMLButtonElement).click();
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 11 月');
+  h.views.dispose();
+});
+
+it('renders the year heat cards by completed_at month and dives into the month view on click', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const yearFixture = { tasks: [
+    { id: 'y1', title: 'October one', status: 'done', due_at: null, completed_at: `2026-10-05T10:00:00${offset}`, path: 'y1.md' },
+    { id: 'y2', title: 'October two', status: 'done', due_at: null, completed_at: `2026-10-08T10:00:00${offset}`, path: 'y2.md' },
+    { id: 'y3', title: 'October three', status: 'done', due_at: null, completed_at: `2026-10-12T10:00:00${offset}`, path: 'y3.md' },
+    { id: 'y4', title: 'August one', status: 'done', due_at: null, completed_at: `2026-08-02T10:00:00${offset}`, path: 'y4.md' },
+    { id: 'y5', title: 'November done', status: 'done', due_at: null, completed_at: `2026-11-18T15:00:00${offset}`, path: 'y5.md' },
+    { id: 'y6', title: 'September overdue', status: 'todo', due_at: `2026-09-15T09:00:00${offset}`, completed_at: null, path: 'y6.md' },
+  ], problems: [] };
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(yearFixture));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'October one');
+  openWeek(container);
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'year') as HTMLElement).click();
+  const panel = () => container.querySelector('.ark-tasks-wb-year') as HTMLElement;
+  expect(panel().hidden).toBe(false);
+  const cells = [...panel().querySelectorAll('.ark-tasks-ycell')] as HTMLElement[];
+  expect(cells).toHaveLength(12); // one card per month
+  const cellOf = (month: string) => cells.find(c => c.dataset.month === month)!;
+  // depth levels follow the completion counts (lv0 0 / lv1 1-2 / lv2 3-5 / lv3 6+)
+  expect(cellOf('10')!.textContent).toContain('3');
+  expect(cellOf('10')!.classList.contains('ark-tasks-ylv2')).toBe(true);
+  expect(cellOf('8')!.classList.contains('ark-tasks-ylv1')).toBe(true);
+  expect(cellOf('11')!.classList.contains('ark-tasks-ylv1')).toBe(true);
+  expect(cellOf('1')!.classList.contains('ark-tasks-ylv0')).toBe(true);
+  // months holding currently-overdue deadlines carry the red dot
+  expect(cellOf('9')!.querySelector('.ark-tasks-yodot')).not.toBeNull();
+  expect(cellOf('10')!.querySelector('.ark-tasks-yodot')).toBeNull();
+  // a cell click dives into that month of the month tab
+  cellOf('10')!.click();
+  expect(panel().hidden).toBe(true);
+  const monthPanel = container.querySelector('.ark-tasks-wb-month') as HTMLElement;
+  expect(monthPanel.hidden).toBe(false);
+  expect(monthPanel.querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 10 月');
+  // the stats row follows the dive
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('done')).toBe('3');
+  expect(stat('cutoff')).toBe('0');
+  expect(stat('rate')).toBe('100%');
+  h.views.dispose();
+});
+
+it('posts the period to the reviews route and toasts the returned file path', async () => {
+  let posted: { url: string; method: string; body: string } | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/reviews') && init?.method === 'POST') {
+      posted = { url, method: init.method, body: String(init.body) };
+      return new Response(JSON.stringify({ path: 'reviews/2026-W47.md' }));
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  openWeek(container);
+  const weekBtn = container.querySelector('.ark-tasks-gen[data-period="week"]') as HTMLButtonElement;
+  expect(weekBtn).not.toBeNull();
+  weekBtn.click();
+  await vi.waitFor(() => expect(posted).not.toBeNull());
+  expect(posted!.url.endsWith('/v1/plugins/tasks/reviews')).toBe(true);
+  expect(posted!.method).toBe('POST');
+  expect(JSON.parse(posted!.body)).toEqual({ period: 'week' });
+  // the toast carries the workspace path and the [[link]] hint
+  await vi.waitFor(() => {
+    const toast = dom.window.document.querySelector('.ark-tasks-toast') as HTMLElement;
+    expect(toast).not.toBeNull();
+    expect(toast.hidden).toBe(false);
+    expect(toast.textContent).toContain('Ark 工作区/tasks/reviews/2026-W47.md');
+    expect(toast.textContent).toContain('[[链接]]');
+  });
+  // the generate buttons live in the workbench only; the board area stays clean
+  const bench = workbench(container);
+  for (const gen of [...container.querySelectorAll('.ark-tasks-gen')]) {
+    expect(bench.contains(gen as Node)).toBe(true);
+  }
+  h.views.dispose();
+});
+
+it('shows the server reason when generating a review fails', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/reviews') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ error: 'nothing completed this period' }), { status: 400 });
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  openWeek(container);
+  (container.querySelector('.ark-tasks-gen[data-period="month"]') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('生成失败'));
+  expect(container.textContent).toContain('nothing completed this period');
+  // no success toast on failure
+  expect(((dom.window.document.querySelector('.ark-tasks-toast') as HTMLElement) || { hidden: true }).hidden).toBe(true);
+  h.views.dispose();
+});
+
+
 
 it('opens the task note from the card title and the editor from the card body', async () => {
   const h = harness(async url => {

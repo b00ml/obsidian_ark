@@ -97,6 +97,87 @@ const VIEW_CSS = `
 .ark-tasks-more-done{border:none;background:transparent;color:var(--ark-text-faint);font-size:var(--ark-text-xs);cursor:pointer;padding:var(--ark-space-1);text-align:left}
 .ark-tasks-more-done:hover{color:var(--ark-accent)}
 
+/* workbench (layout A): the collapsible week/month/year bench under the board.
+   The 4-column stat grid is a layout measure, not a theme token, like the board
+   breakpoint above. */
+.ark-tasks-workbench{border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-3)}
+.ark-tasks-wb-head{display:flex;align-items:center;gap:var(--ark-space-2);cursor:pointer;user-select:none}
+.ark-tasks-wb-head .ark-tasks-caret{color:var(--ark-text-muted)}
+.ark-tasks-workbench.ark-tasks-wb-closed .ark-tasks-caret{transform:rotate(-90deg)}
+.ark-tasks-wb-title{font-weight:700}
+.ark-tasks-wb-tabs{display:flex;gap:var(--ark-space-1);background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1)}
+.ark-tasks-wtab{border:none;background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-3);font-size:var(--ark-text-sm);cursor:pointer;font-family:var(--ark-font);transition:all var(--ark-motion)}
+.ark-tasks-wtab.on{background:var(--ark-accent);color:var(--ark-accent-text);font-weight:600}
+.ark-tasks-wb-hint{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
+.ark-tasks-wb-body{margin-top:var(--ark-space-3);display:flex;flex-direction:column;gap:var(--ark-space-3)}
+.ark-tasks-wb-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--ark-space-2)}
+.ark-tasks-wb-stat{background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3)}
+.ark-tasks-wb-stat .num{font-size:var(--ark-text-md);font-weight:700}
+.ark-tasks-wb-stat .lbl{color:var(--ark-text-muted);font-size:var(--ark-text-xs)}
+.ark-tasks-wb-stat-over .num{color:var(--ark-danger)}
+.ark-tasks-wb-stat-done .num{color:var(--ark-ok)}
+.ark-tasks-wb-stat-rate .num{color:var(--ark-accent)}
+
+/* week overlay: one continuous bar per task across the day columns (v6 layout
+   contract); heights and the 3px column gutter are layout measures like the
+   calendar's fixed width above. */
+.ark-tasks-weekwrap{border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg);overflow:hidden;background:var(--ark-bg)}
+.ark-tasks-wk-head{display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1);padding:var(--ark-space-2);border-bottom:1px solid var(--ark-border-soft)}
+.ark-tasks-wk-head > div{color:var(--ark-text-muted);font-size:var(--ark-text-xs);text-align:center}
+.ark-tasks-wk-head > .ark-tasks-wk-today{color:var(--ark-accent);font-weight:700}
+.ark-tasks-wk-body{position:relative;margin:var(--ark-space-1)}
+.ark-tasks-wk-cols{position:absolute;inset:0;display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1)}
+.ark-tasks-wk-cols > div{background:var(--ark-bg-sunken);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-sm)}
+.ark-tasks-wk-cols > .ark-tasks-wk-today{border-color:var(--ark-accent)}
+.ark-tasks-wk-bars{position:absolute;inset:0}
+.ark-tasks-wbar{position:absolute;height:26px;border-radius:var(--ark-radius-sm);font-size:var(--ark-text-xs);display:flex;align-items:center;gap:var(--ark-space-1);padding:0 var(--ark-space-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border:1px solid transparent;font-family:var(--ark-font)}
+.ark-tasks-wbar .ark-tasks-wbar-rel{margin-left:auto;white-space:nowrap}
+.ark-tasks-wbar-doing{background:color-mix(in srgb,var(--ark-accent) 16%,var(--ark-bg));border-color:color-mix(in srgb,var(--ark-accent) 45%,transparent)}
+.ark-tasks-wbar-today{background:color-mix(in srgb,var(--ark-warn) 16%,var(--ark-bg));border-color:var(--ark-warn)}
+.ark-tasks-wbar-today .ark-tasks-wbar-rel{color:var(--ark-warn)}
+.ark-tasks-wbar-over{background:color-mix(in srgb,var(--ark-danger) 14%,var(--ark-bg));border-color:var(--ark-danger);color:var(--ark-danger)}
+.ark-tasks-wbar-done{background:color-mix(in srgb,var(--ark-ok) 14%,var(--ark-bg));border-color:color-mix(in srgb,var(--ark-ok) 40%,transparent);color:var(--ark-text-muted)}
+.ark-tasks-wbar-future{background:var(--ark-bg-raised);border-color:var(--ark-border);color:var(--ark-text-muted)}
+.ark-tasks-legend{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:var(--ark-space-2) 0 0}
+
+/* month overlay: the same engine laid out per Monday week row; the bars start
+   below the day-number strip (topOffset 18), so days stay readable under lane 0 */
+.ark-tasks-cal-top{display:flex;align-items:center;gap:var(--ark-space-2);margin-bottom:var(--ark-space-2)}
+.ark-tasks-mtitle{font-weight:700}
+.ark-tasks-mgrid{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-tasks-mhead{display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1)}
+.ark-tasks-mwd{color:var(--ark-text-faint);font-size:var(--ark-text-xs);text-align:center}
+.ark-tasks-mrow{position:relative;border-radius:var(--ark-radius-sm)}
+.ark-tasks-mcells{position:absolute;inset:0;display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1)}
+.ark-tasks-mcell{background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-sm);padding:var(--ark-space-1);overflow:hidden}
+.ark-tasks-mdim{opacity:.4}
+.ark-tasks-mtoday{border-color:var(--ark-accent)}
+.ark-tasks-mday{color:var(--ark-text-muted);font-size:var(--ark-text-xs);display:flex;justify-content:space-between;gap:var(--ark-space-1)}
+.ark-tasks-mdone-count{color:var(--ark-ok)}
+.ark-tasks-mbars{position:absolute;inset:0}
+
+/* year heat cards: completion counts by month, depth by count (lv0–lv3) */
+.ark-tasks-ytitle{font-weight:700;margin-bottom:var(--ark-space-2)}
+.ark-tasks-ygrid{display:grid;grid-template-columns:repeat(6,1fr);gap:var(--ark-space-2)}
+.ark-tasks-ycell{border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3);background:var(--ark-bg);cursor:pointer;transition:border-color var(--ark-motion)}
+.ark-tasks-ycell:hover{border-color:var(--ark-accent)}
+.ark-tasks-ym{display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:var(--ark-text-sm)}
+.ark-tasks-ycnt{font-size:var(--ark-text-md);font-weight:700;color:var(--ark-ok)}
+.ark-tasks-yodot{color:var(--ark-danger);font-size:var(--ark-text-xs)}
+.ark-tasks-ylv0{background:var(--ark-bg-sunken)}
+.ark-tasks-ylv0 .ark-tasks-ycnt{color:var(--ark-text-faint)}
+.ark-tasks-ylv1{background:color-mix(in srgb,var(--ark-ok) 12%,var(--ark-bg))}
+.ark-tasks-ylv2{background:color-mix(in srgb,var(--ark-ok) 26%,var(--ark-bg))}
+.ark-tasks-ylv3{background:color-mix(in srgb,var(--ark-ok) 42%,var(--ark-bg))}
+
+/* manual review generation bar (inside the workbench only) + the shared toast */
+.ark-tasks-genbar{display:flex;gap:var(--ark-space-2);align-items:center;flex-wrap:wrap}
+.ark-tasks-genbar-lbl{color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+.ark-tasks-wb-msg{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);flex-basis:100%}
+.ark-tasks-wb-msg:empty{display:none}
+.ark-tasks-toast{position:fixed;right:var(--ark-space-4);bottom:var(--ark-space-4);background:var(--ark-bg-raised);border:1px solid var(--ark-ok);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-3) var(--ark-space-4);font-size:var(--ark-text-sm);z-index:60;max-width:440px}
+.ark-tasks-toast[hidden]{display:none}
+
 /* guidance and problems */
 .ark-tasks-focus-slot:empty{display:none}
 .ark-tasks-empty{border:1px dashed var(--ark-border);border-radius:var(--ark-radius);color:var(--ark-text-faint);text-align:center;padding:var(--ark-space-6) var(--ark-space-3);font-size:var(--ark-text-sm)}
@@ -207,6 +288,103 @@ function shortId(id) {
   return parts.length >= 3 ? `${parts[0]}-${parts[2].slice(0, 4)}` : String(id || '');
 }
 
+/* ---- workbench day math: the viewer's machine-local calendar is the grid the
+   bars land on; the authoritative own-offset grouping stays the backend's job -- */
+const localDayOf = date => daySerial(date.getFullYear(), date.getMonth() + 1, date.getDate());
+const serialDate = serial => new Date(serial * 86400000);
+const mmdd = serial => { const d = serialDate(serial); return `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`; };
+
+/** The machine-local calendar day of an ISO stamp; null when absent or unparseable. */
+function dayOfStamp(value) {
+  const parsed = parseDue(value);
+  if (!parsed) return null;
+  const local = new Date(parsed.instant);
+  return daySerial(local.getFullYear(), local.getMonth() + 1, local.getDate());
+}
+
+/** Monday-first seven-day window of day serials containing `now`. */
+function weekWindow(now) {
+  const start = localDayOf(now) - ((now.getDay() + 6) % 7);
+  return [start, start + 6];
+}
+
+/** Overlay bars for one seven-day window. Doing tasks run continuously from the
+ * window start (start_at, else today — annotated 从今天, an honest approximation)
+ * to due; todo/done never span: a one-day bar each (due day / completion day).
+ * Mode 'week' keeps the overdue backlog visible at the left edge; month rows show
+ * ↳ continuations instead (the v6 layout contract's two modes). */
+function barsForWindow(tasks, now, winStart, winEnd, mode) {
+  const bars = [];
+  const todayDay = localDayOf(now);
+  const overdueNote = day => (day < todayDay ? `逾期 ${todayDay - day} 天` : '已过期');
+  for (const task of tasks) {
+    const title = task.title || '(无标题)';
+    if (task.status === 'done') {
+      const day = dayOfStamp(task.completed_at);
+      if (day !== null && day >= winStart && day <= winEnd) {
+        bars.push({ s: day - winStart, e: day - winStart, kind: 'done', title, rel: '', task });
+      }
+      continue;
+    }
+    const state = dueState(task, now);
+    if (task.status === 'doing') {
+      const startParsed = parseDue(task.start_at);
+      const fromToday = !startParsed;
+      const startDay = startParsed ? dayOfStamp(task.start_at) : todayDay;
+      const dueDay = dayOfStamp(task.due_at);
+      if (dueDay === null) { // no deadline: a one-day marker at the window start
+        if (startDay >= winStart && startDay <= winEnd) {
+          bars.push({ s: startDay - winStart, e: startDay - winStart, kind: 'doing', title,
+            rel: fromToday ? '从今天 · 无截止' : '无截止', task });
+        }
+        continue;
+      }
+      if (dueDay < winStart) { // deadline passed before this window: backlog marker
+        if (mode === 'week') bars.push({ s: 0, e: 0, kind: 'over', title, rel: overdueNote(dueDay), task });
+        continue;
+      }
+      if (startDay > winEnd) continue; // begins after the window: nothing to show here
+      let s = Math.max(startDay, winStart) - winStart;
+      let e = Math.min(dueDay, winEnd) - winStart;
+      if (s > e) s = e; // degenerate data (start after due): collapse onto the due day
+      const rels = [];
+      if (fromToday && startDay >= winStart) rels.push('从今天');
+      if (mode === 'month' && startDay < winStart) rels.push(`+${Math.max(startDay, winStart) - startDay} 天`);
+      if (dueDay > winEnd) rels.push(`→ ${mmdd(dueDay)}`);
+      if (state && state.kind === 'over') rels.push(overdueNote(Math.min(dueDay, todayDay)));
+      bars.push({ s, e, kind: state && state.kind === 'over' ? 'over' : 'doing', title,
+        rel: rels.join(' · '), task, continued: mode === 'month' && startDay < winStart });
+      continue;
+    }
+    const dueDay = dayOfStamp(task.due_at); // todo and any other unfinished status
+    if (dueDay === null) continue;
+    if (dueDay < winStart) {
+      if (mode === 'week') bars.push({ s: 0, e: 0, kind: 'over', title, rel: overdueNote(dueDay), task });
+      continue;
+    }
+    if (dueDay > winEnd) continue;
+    const kind = state && state.kind === 'over' ? 'over' : state && state.kind === 'today' ? 'today' : 'future';
+    const rel = kind === 'over' ? overdueNote(dueDay)
+      : kind === 'today' ? `今天 ${hhmm(state.due)}` : hhmm(state.due);
+    bars.push({ s: dueDay - winStart, e: dueDay - winStart, kind, title, rel, task });
+  }
+  return bars;
+}
+
+/** Greedy lane packing (visual contract v6): sort by start, longest first, then
+ * drop each bar into the first lane whose last bar ends before it starts. */
+function packLanes(bars) {
+  bars.sort((a, b) => a.s - b.s || b.e - a.e || String(a.title).localeCompare(String(b.title)));
+  const laneEnd = [];
+  for (const bar of bars) {
+    let lane = laneEnd.findIndex(end => end < bar.s);
+    if (lane === -1) { lane = laneEnd.length; laneEnd.push(0); }
+    laneEnd[lane] = bar.e;
+    bar.lane = lane;
+  }
+  return laneEnd.length;
+}
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -249,6 +427,61 @@ export function setup(ctx) {
       const focusSlot = el('div', 'ark-tasks-focus-slot');
       const board = el('div', 'ark-tasks-board');
 
+      /* -------- workbench (layout A): collapsible bench under the board -------- */
+      const workbench = el('section', 'ark-tasks-workbench');
+      const wbHead = el('div', 'ark-tasks-wb-head');
+      const wbTabs = el('div', 'ark-tasks-wb-tabs');
+      const wbTabButtons = {};
+      for (const [key, label] of [['week', '周'], ['month', '月'], ['year', '年']]) {
+        const tab = btn('ark-tasks-wtab', label);
+        tab.dataset.tab = key;
+        wbTabs.append(tab);
+        wbTabButtons[key] = tab;
+      }
+      wbHead.append(el('span', 'ark-tasks-caret', '▾'), el('span', 'ark-tasks-wb-title', '工作台'), wbTabs,
+        el('span', 'ark-tasks-wb-hint', '现算 · 不产生文件'));
+      const wbBody = el('div', 'ark-tasks-wb-body');
+      const wbStats = el('div', 'ark-tasks-wb-stats');
+      const wbWeekPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-week');
+      const wbMonthPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-month');
+      const wbYearPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-year');
+      const genbar = el('div', 'ark-tasks-genbar');
+      genbar.append(el('span', 'ark-tasks-genbar-lbl', '生成记录（手动）：'));
+      const wbMsg = el('p', 'ark-tasks-wb-msg');
+      for (const [period, label] of [['week', '生成周报'], ['month', '生成月报'], ['year', '生成年报']]) {
+        const gen = btn('ark-tasks-btn ark-tasks-gen', label);
+        gen.dataset.period = period;
+        gen.onclick = () => generateReview(period);
+        genbar.append(gen);
+      }
+      genbar.append(el('span', 'ark-tasks-wb-hint', '→ 落 reviews/ · 可撤销 · 可 [[链接]]'), wbMsg);
+      wbBody.append(wbStats, wbWeekPanel, wbMonthPanel, wbYearPanel, genbar);
+      workbench.append(wbHead, wbBody);
+
+      // session-local bench state: open/closed, the active tab and the month cursor
+      let wbOpen = false;
+      let wbTab = 'week';
+      let wbMonth = null; // null = the current month
+      function applyWorkbenchChrome() {
+        workbench.classList.toggle('ark-tasks-wb-closed', !wbOpen);
+        wbBody.hidden = !wbOpen;
+        for (const [key, tab] of Object.entries(wbTabButtons)) tab.classList.toggle('on', key === wbTab);
+        wbWeekPanel.hidden = wbTab !== 'week';
+        wbMonthPanel.hidden = wbTab !== 'month';
+        wbYearPanel.hidden = wbTab !== 'year';
+      }
+      wbHead.onclick = () => { wbOpen = !wbOpen; applyWorkbenchChrome(); };
+      for (const [key, tab] of Object.entries(wbTabButtons)) {
+        tab.onclick = event => {
+          event.stopPropagation();
+          wbTab = key;
+          applyWorkbenchChrome();
+          renderWorkbenchStatsFor(new Date()); // the stats row follows the active tab
+        };
+      }
+      applyWorkbenchChrome();
+
+
       const create = el('div', 'ark-tasks-create');
       create.hidden = true;
       const createRow = el('div', 'ark-tasks-create-row');
@@ -268,7 +501,7 @@ export function setup(ctx) {
       createActions.append(createCancel, createSubmit);
       create.append(createRow, createDesc, createActions);
 
-      container.append(style, toolbar, problem, problemsBox, focusSlot, create, board);
+      container.append(style, toolbar, problem, problemsBox, focusSlot, create, board, workbench);
 
       let disposed = false;
       let tasks = [];
@@ -365,7 +598,11 @@ export function setup(ctx) {
 
         return { root, open, hide, visible: () => !root.hidden, holds: target => root.contains(target) };
       })();
-      container.append(cal.root);
+      // The picker lives on document.body: inside the view container a transformed
+      // Obsidian panel would become the containing block for `position:fixed` and
+      // the picker would render nowhere. The input rect is still viewport-relative,
+      // so the coordinates stay valid from here.
+      document.body.append(cal.root);
 
       /* ------------------------------------------------------------ requests -- */
       const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -394,6 +631,7 @@ export function setup(ctx) {
         renderChips(now);
         renderFocus(now);
         renderBoard(now);
+        renderWorkbench();
       }
 
       /* ------------------------------------------------------------- toolbar -- */
@@ -622,7 +860,245 @@ export function setup(ctx) {
           };
           board.append(column);
         }
-        bindDueInputs(); // re-rendered cards carry fresh due inputs for the shared calendar
+      }
+
+      /* ------------------------------------------------------------ workbench -- */
+      /** Place the packed bars (v6 contract): left/width by day column, one row
+       * per lane; the geometry numbers are the prototype's layout measures. */
+      function renderOverlayBars(layer, bars, columns, lanes, geometry) {
+        const height = geometry.topOffset + Math.max(lanes, 1) * geometry.rowHeight;
+        layer.replaceChildren();
+        layer.style.height = `${height}px`;
+        for (const bar of bars) {
+          const node = el('div', `ark-tasks-wbar ark-tasks-wbar-${bar.kind}`);
+          node.style.left = `calc(${bar.s / columns * 100}% + 3px)`;
+          node.style.width = `calc(${(bar.e - bar.s + 1) / columns * 100}% - 6px)`;
+          node.style.top = `${geometry.topOffset + bar.lane * geometry.rowHeight}px`;
+          node.append(bar.continued ? `↳ ${bar.title}` : bar.title);
+          if (bar.rel) node.append(el('span', 'ark-tasks-wbar-rel', bar.rel));
+          node.title = [bar.title, bar.rel].filter(Boolean).join(' · ');
+          node.onclick = () => ctx.openNote(bar.task.path);
+          layer.append(node);
+        }
+        return height;
+      }
+
+      function renderWorkbenchStats(slot, now, winStart, winEnd, cutoffLabel) {
+        let cutoff = 0;
+        let doneCount = 0;
+        for (const task of tasks) {
+          if (task.status === 'done') {
+            const day = dayOfStamp(task.completed_at);
+            if (day !== null && day >= winStart && day <= winEnd) doneCount++;
+            continue;
+          }
+          const dueDay = dayOfStamp(task.due_at);
+          if (dueDay !== null && dueDay >= winStart && dueDay <= winEnd) cutoff++;
+        }
+        const backlog = classify(tasks, now).overdue.length;
+        const total = doneCount + cutoff;
+        const rate = total ? `${Math.round(doneCount / total * 100)}%` : '—';
+        const cells = [
+          ['cutoff', cutoffLabel, String(cutoff), ''],
+          ['done', '当期完成', String(doneCount), 'ark-tasks-wb-stat-done'],
+          ['backlog', '逾期积压', String(backlog), 'ark-tasks-wb-stat-over'],
+          ['rate', '完成率', rate, 'ark-tasks-wb-stat-rate'],
+        ];
+        slot.replaceChildren(...cells.map(([key, label, value, extra]) => {
+          const cell = el('div', `ark-tasks-wb-stat${extra ? ' ' + extra : ''}`);
+          cell.dataset.stat = key;
+          cell.title = '完成率 = 当期完成 ÷ (当期完成 + 当期截止)';
+          cell.append(el('div', 'num', value), el('div', 'lbl', label));
+          return cell;
+        }));
+      }
+
+      function renderWeekPanel(now) {
+        const [winStart, winEnd] = weekWindow(now);
+        const todayDay = localDayOf(now);
+        const names = ['一', '二', '三', '四', '五', '六', '日'];
+        const wrap = el('div', 'ark-tasks-weekwrap');
+        const head = el('div', 'ark-tasks-wk-head');
+        const cols = el('div', 'ark-tasks-wk-cols');
+        for (let i = 0; i < 7; i++) {
+          const day = winStart + i;
+          const label = el('div', null, `${names[i]} ${mmdd(day)}`);
+          const col = el('div');
+          if (day === todayDay) {
+            label.classList.add('ark-tasks-wk-today');
+            col.classList.add('ark-tasks-wk-today');
+          }
+          head.append(label);
+          cols.append(col);
+        }
+        const bars = barsForWindow(tasks, now, winStart, winEnd, 'week');
+        const lanes = packLanes(bars);
+        const body = el('div', 'ark-tasks-wk-body');
+        const barsLayer = el('div', 'ark-tasks-wk-bars');
+        body.style.height = `${renderOverlayBars(barsLayer, bars, 7, lanes, { topOffset: 4, rowHeight: 30 })}px`;
+        body.append(cols, barsLayer);
+        wrap.append(head, body);
+        wbWeekPanel.replaceChildren(wrap,
+          el('p', 'ark-tasks-legend', '紫条 = 进行中（跨日连续横跨）· 黄条 = 今日截止 · 红条 = 逾期 · 绿条 = 当日完成 · 有几天横跨几天'));
+      }
+
+      function renderWorkbenchStatsFor(now) {
+        if (wbTab === 'month') {
+          const cursor = wbMonth || new Date(now.getFullYear(), now.getMonth(), 1);
+          const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+          const start = localDayOf(first);
+          renderWorkbenchStats(wbStats, now, start,
+            start + new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate() - 1, '当月截止');
+        } else {
+          const [winStart, winEnd] = weekWindow(now);
+          renderWorkbenchStats(wbStats, now, winStart, winEnd, '本周截止');
+        }
+      }
+
+      /** Monday-aligned day-serial row starts covering the displayed month. */
+      function monthRowStarts(cursor) {
+        const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+        const firstSerial = localDayOf(first);
+        const lastSerial = firstSerial + new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate() - 1;
+        const starts = [];
+        for (let s = firstSerial - ((first.getDay() + 6) % 7); s <= lastSerial; s += 7) starts.push(s);
+        return starts;
+      }
+
+      function renderMonthPanel(now) {
+        const cursor = wbMonth || new Date(now.getFullYear(), now.getMonth(), 1);
+        const top = el('div', 'ark-tasks-cal-top');
+        const prev = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-mprev', '◀');
+        const title = el('span', 'ark-tasks-mtitle', `${cursor.getFullYear()} 年 ${cursor.getMonth() + 1} 月`);
+        const next = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-mnext', '▶');
+        const nowBtn = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-mnow', '本月');
+        top.append(prev, title, next, nowBtn);
+        const grid = el('div', 'ark-tasks-mgrid');
+        const headRow = el('div', 'ark-tasks-mhead');
+        for (const name of ['一', '二', '三', '四', '五', '六', '日']) headRow.append(el('span', 'ark-tasks-mwd', name));
+        grid.append(headRow);
+        const todayDay = localDayOf(now);
+        const doneByDay = new Map();
+        for (const task of tasks) {
+          if (task.status !== 'done') continue;
+          const day = dayOfStamp(task.completed_at);
+          if (day !== null) doneByDay.set(day, (doneByDay.get(day) || 0) + 1);
+        }
+        for (const rowStart of monthRowStarts(cursor)) {
+          const row = el('div', 'ark-tasks-mrow');
+          const cells = el('div', 'ark-tasks-mcells');
+          for (let i = 0; i < 7; i++) {
+            const day = rowStart + i;
+            const d = serialDate(day);
+            const cell = el('div', 'ark-tasks-mcell');
+            if (d.getUTCMonth() !== cursor.getMonth() || d.getUTCFullYear() !== cursor.getFullYear()) cell.classList.add('ark-tasks-mdim');
+            if (day === todayDay) cell.classList.add('ark-tasks-mtoday');
+            const cellHead = el('div', 'ark-tasks-mday');
+            cellHead.append(String(d.getUTCDate()));
+            if (doneByDay.has(day)) cellHead.append(el('span', 'ark-tasks-mdone-count', `✓${doneByDay.get(day)}`));
+            cell.append(cellHead);
+            cells.append(cell);
+          }
+          const bars = barsForWindow(tasks, now, rowStart, rowStart + 6, 'month');
+          const lanes = packLanes(bars);
+          const layer = el('div', 'ark-tasks-mbars');
+          const height = renderOverlayBars(layer, bars, 7, lanes, { topOffset: 18, rowHeight: 26 });
+          row.style.minHeight = `${Math.max(64, height + 2)}px`; // keep the day strip visible above lane 0
+          row.append(cells, layer);
+          grid.append(row);
+        }
+        prev.onclick = () => { wbMonth = new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1); renderMonthPanel(now); renderWorkbenchStatsFor(now); };
+        next.onclick = () => { wbMonth = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1); renderMonthPanel(now); renderWorkbenchStatsFor(now); };
+        nowBtn.onclick = () => { wbMonth = null; renderMonthPanel(now); renderWorkbenchStatsFor(now); };
+        wbMonthPanel.replaceChildren(top, grid);
+      }
+
+      /** 12 completion heat cards (lv0–lv3 by completed_at month) plus a red dot
+       * on months holding currently-overdue deadlines; a click dives into the month. */
+      function renderYearPanel(now) {
+        const year = now.getFullYear();
+        const doneByMonth = new Map();
+        for (const task of tasks) {
+          if (task.status !== 'done') continue;
+          const day = dayOfStamp(task.completed_at);
+          if (day === null) continue;
+          const d = serialDate(day);
+          if (d.getUTCFullYear() !== year) continue;
+          doneByMonth.set(d.getUTCMonth(), (doneByMonth.get(d.getUTCMonth()) || 0) + 1);
+        }
+        const overdueMonths = new Set();
+        for (const task of tasks) {
+          if (task.status === 'done') continue;
+          const day = dayOfStamp(task.due_at);
+          if (day === null) continue;
+          const d = serialDate(day);
+          const state = dueState(task, now);
+          if (d.getUTCFullYear() === year && state && state.kind === 'over') overdueMonths.add(d.getUTCMonth());
+        }
+        const grid = el('div', 'ark-tasks-ygrid');
+        for (let m = 0; m < 12; m++) {
+          const count = doneByMonth.get(m) || 0;
+          const level = count === 0 ? 0 : count <= 2 ? 1 : count <= 5 ? 2 : 3;
+          const cell = el('div', `ark-tasks-ycell ark-tasks-ylv${level}`);
+          cell.dataset.month = String(m + 1);
+          const head = el('div', 'ark-tasks-ym');
+          head.append(`${m + 1} 月`);
+          if (overdueMonths.has(m)) head.append(el('span', 'ark-tasks-yodot', '●'));
+          cell.append(head, el('div', 'ark-tasks-ycnt', String(count)));
+          cell.title = `${year} 年 ${m + 1} 月 · 完成 ${count}`;
+          cell.onclick = () => {
+            wbMonth = new Date(year, m, 1);
+            wbTab = 'month';
+            applyWorkbenchChrome();
+            renderMonthPanel(now);
+            renderWorkbenchStatsFor(now);
+          };
+          grid.append(cell);
+        }
+        wbYearPanel.replaceChildren(el('div', 'ark-tasks-ytitle', `${year} 年`), grid,
+          el('p', 'ark-tasks-legend', '浅→深 = 当月完成件数 · ● = 该月有逾期未完成 · 点击格子进入月视图'));
+      }
+
+      /* ------------------------------------------------- manual review notes -- */
+      // One transient toast on document.body (the shell has no Notice channel for
+      // plugin views); removed again by the mount disposer.
+      const toastNode = el('div', 'ark-tasks-toast');
+      toastNode.hidden = true;
+      document.body.append(toastNode);
+      let toastTimer = null;
+      function showToast(text) {
+        toastNode.textContent = text;
+        toastNode.hidden = false;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastNode.hidden = true; }, 4000);
+      }
+
+      async function generateReview(period) {
+        wbMsg.textContent = '';
+        try {
+          // ticket 04's contract: POST /reviews {period} → the generated file's
+          // vault-relative path; the real route is exercised at deployment time
+          const result = await ctx.request('/reviews', {
+            method: 'POST',
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ period }),
+          });
+          const rel = result && typeof result.path === 'string' ? result.path : '';
+          const names = { week: '周报', month: '月报', year: '年报' };
+          showToast(rel
+            ? `已生成${names[period]}：Ark 工作区/tasks/${rel}（可撤销快照，可 [[链接]]）`
+            : `已触发${names[period]}生成（服务端未返回路径）`);
+        } catch (error) {
+          if (!disposed) wbMsg.textContent = `生成失败：${error.message}`; // the server's reason, kept visible
+        }
+      }
+
+      function renderWorkbench(now = new Date()) {
+        applyWorkbenchChrome(); // the chrome re-applies the session-local state after each reload
+        renderWorkbenchStatsFor(now);
+        renderWeekPanel(now);
+        renderMonthPanel(now);
+        renderYearPanel(now);
       }
 
       /* -------------------------------------------------------- create form -- */
@@ -670,18 +1146,18 @@ export function setup(ctx) {
         create.hidden = true;
       };
       const onClick = event => {
-        if (!cal.visible()) return;
         const target = event.target;
-        if (cal.holds(target) || (target && target.closest && target.closest('.ark-tasks-due-input'))) return;
+        // Delegated open: any `.ark-tasks-due-input` under the document opens the
+        // shared picker, including inputs created by a later re-render that no bind
+        // pass ever saw. Clicks inside the open picker keep it; everything else closes.
+        const due = target && target.closest ? target.closest('.ark-tasks-due-input') : null;
+        if (due) { cal.open(due); return; }
+        if (!cal.visible()) return;
+        if (cal.holds(target)) return;
         cal.hide();
       };
       document.addEventListener('keydown', onKeydown);
       document.addEventListener('click', onClick, true);
-      bindDueInputs();
-
-      function bindDueInputs() {
-        for (const input of container.querySelectorAll('.ark-tasks-due-input')) input.onclick = () => cal.open(input);
-      }
 
       void load();
       return () => {
@@ -693,6 +1169,9 @@ export function setup(ctx) {
         create.onkeydown = null;
         document.removeEventListener('keydown', onKeydown);
         document.removeEventListener('click', onClick, true);
+        cal.root.remove(); // the picker lives on document.body, so the disposer reclaims it
+        if (toastTimer) clearTimeout(toastTimer);
+        toastNode.remove(); // same for the toast node
       };
     },
   });
