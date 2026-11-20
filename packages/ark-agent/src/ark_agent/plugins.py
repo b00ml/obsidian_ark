@@ -376,11 +376,11 @@ class _ScheduleProgress:
 
     def __init__(self, ctx, id):
         self.ctx, self.id = ctx, id
+        self.vault = ctx.host.server.config.vault  # the vault root, for the write check and _path
         self.last_saved = None  # the newest moment known to be recorded; None = nothing yet
 
     def _path(self):
-        return resolve_in_vault(self.ctx.host.server.config.vault,
-                                f"{self.ctx.vault.root}/{SCHEDULE_NOTE}")
+        return resolve_in_vault(self.vault, f"{self.ctx.vault.root}/{SCHEDULE_NOTE}")
 
     async def load(self):
         """The stored handled-through moment, or None when this registration is fresh; a
@@ -410,7 +410,7 @@ class _ScheduleProgress:
         the calling run's operation: a run that wrote settles into its own snapshot, a
         quiet run past the hour gap (or without any record yet) opens a progress-only
         one, and a quiet run inside the interval leaves no write at all."""
-        wrote = bool(history.operation_writes(self.ctx.host.server.config.vault))
+        wrote = bool(history.operation_writes(self.vault))
         if not should_settle(now, self.last_saved, wrote):
             return
         await self.save(now)
@@ -525,9 +525,11 @@ class PluginContext:
         and after a restart one run merges every trigger missed since. Progress saves are
         throttled (`should_settle`): a run records only when it wrote, when nothing was
         ever recorded, or when the last record is an hour behind, and a graceful stop
-        settles the exit moment - so the window since the last record, never tick by tick,
-        is re-run once and idempotently after a hard kill; external side effects are
-        therefore at-least-once, never claimed exactly-once.
+        settles the exit moment unless a run of this registration failed (a failed run
+        settles nothing, so the stop leaves the stored moment behind it rather than
+        jumping the cursor over the unhandled window) - the window since the last record,
+        never tick by tick, is re-run once and idempotently after a restart or hard kill;
+        external side effects are therefore at-least-once, never claimed exactly-once.
         """
         if not callable(callback):
             raise ValueError("schedule callback must be callable")

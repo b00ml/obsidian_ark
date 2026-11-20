@@ -311,8 +311,10 @@ function weekWindow(now) {
 /** Overlay bars for one seven-day window. Doing tasks run continuously from the
  * window start (start_at, else today — annotated 从今天, an honest approximation)
  * to due; todo/done never span: a one-day bar each (due day / completion day).
- * Mode 'week' keeps the overdue backlog visible at the left edge; month rows show
- * ↳ continuations instead (the v6 layout contract's two modes). */
+ * One rule in both modes (week and month): a doing bar whose start_at lies before
+ * the window shows the ↳ continuation title and the elapsed-days note, since the
+ * clamped bar hides where the work began. Mode 'week' additionally keeps the
+ * overdue backlog visible at the left edge (the v6 layout contract's two modes). */
 function barsForWindow(tasks, now, winStart, winEnd, mode) {
   const bars = [];
   const todayDay = localDayOf(now);
@@ -349,11 +351,11 @@ function barsForWindow(tasks, now, winStart, winEnd, mode) {
       if (s > e) s = e; // degenerate data (start after due): collapse onto the due day
       const rels = [];
       if (fromToday && startDay >= winStart) rels.push('从今天');
-      if (mode === 'month' && startDay < winStart) rels.push(`+${Math.max(startDay, winStart) - startDay} 天`);
+      if (startDay < winStart) rels.push(`+${Math.max(startDay, winStart) - startDay} 天`);
       if (dueDay > winEnd) rels.push(`→ ${mmdd(dueDay)}`);
       if (state && state.kind === 'over') rels.push(overdueNote(Math.min(dueDay, todayDay)));
       bars.push({ s, e, kind: state && state.kind === 'over' ? 'over' : 'doing', title,
-        rel: rels.join(' · '), task, continued: mode === 'month' && startDay < winStart });
+        rel: rels.join(' · '), task, continued: startDay < winStart });
       continue;
     }
     const dueDay = dayOfStamp(task.due_at); // todo and any other unfinished status
@@ -1077,7 +1079,8 @@ export function setup(ctx) {
         wbMsg.textContent = '';
         try {
           // ticket 04's contract: POST /reviews {period} → the generated file's
-          // vault-relative path; the real route is exercised at deployment time
+          // vault-relative path, shown as returned - the data_dir name is configurable,
+          // so the view never reassembles a workspace prefix
           const result = await ctx.request('/reviews', {
             method: 'POST',
             headers: JSON_HEADERS,
@@ -1086,7 +1089,7 @@ export function setup(ctx) {
           const rel = result && typeof result.path === 'string' ? result.path : '';
           const names = { week: '周报', month: '月报', year: '年报' };
           showToast(rel
-            ? `已生成${names[period]}：Ark 工作区/tasks/${rel}（可撤销快照，可 [[链接]]）`
+            ? `已生成${names[period]}：${rel}（可撤销快照，可 [[链接]]）`
             : `已触发${names[period]}生成（服务端未返回路径）`);
         } catch (error) {
           if (!disposed) wbMsg.textContent = `生成失败：${error.message}`; // the server's reason, kept visible
