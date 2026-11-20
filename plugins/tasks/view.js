@@ -140,6 +140,22 @@ const VIEW_CSS = `
 .ark-tasks-wbar-future{background:var(--ark-bg-raised);border-color:var(--ark-border);color:var(--ark-text-muted)}
 .ark-tasks-legend{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:var(--ark-space-2) 0 0}
 
+/* month overlay: the same engine laid out per Monday week row; the bars start
+   below the day-number strip (topOffset 18), so days stay readable under lane 0 */
+.ark-tasks-cal-top{display:flex;align-items:center;gap:var(--ark-space-2);margin-bottom:var(--ark-space-2)}
+.ark-tasks-mtitle{font-weight:700}
+.ark-tasks-mgrid{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-tasks-mhead{display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1)}
+.ark-tasks-mwd{color:var(--ark-text-faint);font-size:var(--ark-text-xs);text-align:center}
+.ark-tasks-mrow{position:relative;border-radius:var(--ark-radius-sm)}
+.ark-tasks-mcells{position:absolute;inset:0;display:grid;grid-template-columns:repeat(7,1fr);gap:var(--ark-space-1)}
+.ark-tasks-mcell{background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-sm);padding:var(--ark-space-1);overflow:hidden}
+.ark-tasks-mdim{opacity:.4}
+.ark-tasks-mtoday{border-color:var(--ark-accent)}
+.ark-tasks-mday{color:var(--ark-text-muted);font-size:var(--ark-text-xs);display:flex;justify-content:space-between;gap:var(--ark-space-1)}
+.ark-tasks-mdone-count{color:var(--ark-ok)}
+.ark-tasks-mbars{position:absolute;inset:0}
+
 /* guidance and problems */
 .ark-tasks-focus-slot:empty{display:none}
 .ark-tasks-empty{border:1px dashed var(--ark-border);border-radius:var(--ark-radius);color:var(--ark-text-faint);text-align:center;padding:var(--ark-space-6) var(--ark-space-3);font-size:var(--ark-text-sm)}
@@ -404,9 +420,9 @@ export function setup(ctx) {
         el('span', 'ark-tasks-wb-hint', '现算 · 不产生文件'));
       const wbBody = el('div', 'ark-tasks-wb-body');
       const wbStats = el('div', 'ark-tasks-wb-stats');
-      const wbWeekPanel = el('div', 'ark-tasks-wb-panel');
-      const wbMonthPanel = el('div', 'ark-tasks-wb-panel');
-      const wbYearPanel = el('div', 'ark-tasks-wb-panel');
+      const wbWeekPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-week');
+      const wbMonthPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-month');
+      const wbYearPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-year');
       wbBody.append(wbStats, wbWeekPanel, wbMonthPanel, wbYearPanel);
       workbench.append(wbHead, wbBody);
 
@@ -424,7 +440,12 @@ export function setup(ctx) {
       }
       wbHead.onclick = () => { wbOpen = !wbOpen; applyWorkbenchChrome(); };
       for (const [key, tab] of Object.entries(wbTabButtons)) {
-        tab.onclick = event => { event.stopPropagation(); wbTab = key; applyWorkbenchChrome(); };
+        tab.onclick = event => {
+          event.stopPropagation();
+          wbTab = key;
+          applyWorkbenchChrome();
+          renderWorkbenchStatsFor(new Date()); // the stats row follows the active tab
+        };
       }
       applyWorkbenchChrome();
 
@@ -889,11 +910,82 @@ export function setup(ctx) {
           el('p', 'ark-tasks-legend', '紫条 = 进行中（跨日连续横跨）· 黄条 = 今日截止 · 红条 = 逾期 · 绿条 = 当日完成 · 有几天横跨几天'));
       }
 
+      function renderWorkbenchStatsFor(now) {
+        if (wbTab === 'month') {
+          const cursor = wbMonth || new Date(now.getFullYear(), now.getMonth(), 1);
+          const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+          const start = localDayOf(first);
+          renderWorkbenchStats(wbStats, now, start,
+            start + new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate() - 1, '当月截止');
+        } else {
+          const [winStart, winEnd] = weekWindow(now);
+          renderWorkbenchStats(wbStats, now, winStart, winEnd, '本周截止');
+        }
+      }
+
+      /** Monday-aligned day-serial row starts covering the displayed month. */
+      function monthRowStarts(cursor) {
+        const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+        const firstSerial = localDayOf(first);
+        const lastSerial = firstSerial + new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate() - 1;
+        const starts = [];
+        for (let s = firstSerial - ((first.getDay() + 6) % 7); s <= lastSerial; s += 7) starts.push(s);
+        return starts;
+      }
+
+      function renderMonthPanel(now) {
+        const cursor = wbMonth || new Date(now.getFullYear(), now.getMonth(), 1);
+        const top = el('div', 'ark-tasks-cal-top');
+        const prev = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-mprev', '◀');
+        const title = el('span', 'ark-tasks-mtitle', `${cursor.getFullYear()} 年 ${cursor.getMonth() + 1} 月`);
+        const next = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-mnext', '▶');
+        const nowBtn = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-mnow', '本月');
+        top.append(prev, title, next, nowBtn);
+        const grid = el('div', 'ark-tasks-mgrid');
+        const headRow = el('div', 'ark-tasks-mhead');
+        for (const name of ['一', '二', '三', '四', '五', '六', '日']) headRow.append(el('span', 'ark-tasks-mwd', name));
+        grid.append(headRow);
+        const todayDay = localDayOf(now);
+        const doneByDay = new Map();
+        for (const task of tasks) {
+          if (task.status !== 'done') continue;
+          const day = dayOfStamp(task.completed_at);
+          if (day !== null) doneByDay.set(day, (doneByDay.get(day) || 0) + 1);
+        }
+        for (const rowStart of monthRowStarts(cursor)) {
+          const row = el('div', 'ark-tasks-mrow');
+          const cells = el('div', 'ark-tasks-mcells');
+          for (let i = 0; i < 7; i++) {
+            const day = rowStart + i;
+            const d = serialDate(day);
+            const cell = el('div', 'ark-tasks-mcell');
+            if (d.getUTCMonth() !== cursor.getMonth() || d.getUTCFullYear() !== cursor.getFullYear()) cell.classList.add('ark-tasks-mdim');
+            if (day === todayDay) cell.classList.add('ark-tasks-mtoday');
+            const cellHead = el('div', 'ark-tasks-mday');
+            cellHead.append(String(d.getUTCDate()));
+            if (doneByDay.has(day)) cellHead.append(el('span', 'ark-tasks-mdone-count', `✓${doneByDay.get(day)}`));
+            cell.append(cellHead);
+            cells.append(cell);
+          }
+          const bars = barsForWindow(tasks, now, rowStart, rowStart + 6, 'month');
+          const lanes = packLanes(bars);
+          const layer = el('div', 'ark-tasks-mbars');
+          const height = renderOverlayBars(layer, bars, 7, lanes, { topOffset: 18, rowHeight: 26 });
+          row.style.minHeight = `${Math.max(64, height + 2)}px`; // keep the day strip visible above lane 0
+          row.append(cells, layer);
+          grid.append(row);
+        }
+        prev.onclick = () => { wbMonth = new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1); renderMonthPanel(now); renderWorkbenchStatsFor(now); };
+        next.onclick = () => { wbMonth = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1); renderMonthPanel(now); renderWorkbenchStatsFor(now); };
+        nowBtn.onclick = () => { wbMonth = null; renderMonthPanel(now); renderWorkbenchStatsFor(now); };
+        wbMonthPanel.replaceChildren(top, grid);
+      }
+
       function renderWorkbench(now = new Date()) {
         applyWorkbenchChrome(); // the chrome re-applies the session-local state after each reload
-        const [winStart, winEnd] = weekWindow(now);
-        renderWorkbenchStats(wbStats, now, winStart, winEnd, '本周截止');
+        renderWorkbenchStatsFor(now);
         renderWeekPanel(now);
+        renderMonthPanel(now);
       }
 
       /* -------------------------------------------------------- create form -- */

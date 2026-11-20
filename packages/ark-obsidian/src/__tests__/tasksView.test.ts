@@ -721,7 +721,7 @@ it('renders the week overlay: continuous doing bars, lane packing and the honest
   const w5 = barOf(container, 'Fixing the fetcher');
   expect(w5.classList.contains('ark-tasks-wbar-done')).toBe(true);
   expect(w5.style.top).toBe('64px');
-  expect(container.querySelectorAll('.ark-tasks-wbar')).toHaveLength(5); // todo/done never span
+  expect(container.querySelectorAll('.ark-tasks-wb-week .ark-tasks-wbar')).toHaveLength(5); // todo/done never span
 
   // the stats row is computed from the same list response
   const stat = (name: string) =>
@@ -744,6 +744,62 @@ it('opens the task note when a week bar is clicked', async () => {
   openWeek(container);
   barOf(container, 'Writing the paper experiments').click();
   expect(h.openNote).toHaveBeenCalledWith('Ark 工作区/tasks/w1.md');
+  h.views.dispose();
+});
+
+it('renders the month overlay by week rows with ↳ continuations, paging and the today cell', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(wbFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Writing the paper experiments');
+  openWeek(container); // expand
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'month') as HTMLElement).click();
+  const panel = () => container.querySelector('.ark-tasks-wb-month') as HTMLElement;
+  expect(panel().hidden).toBe(false);
+  expect((container.querySelector('.ark-tasks-wb-week') as HTMLElement).hidden).toBe(true); // tabs switch, nothing duplicated
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 11 月');
+
+  const rows = [...panel().querySelectorAll('.ark-tasks-mrow')] as HTMLElement[];
+  expect(rows).toHaveLength(6); // November 2026 spans Oct 26 .. Dec 6 in Monday rows
+  const todayCell = panel().querySelector('.ark-tasks-mcell.ark-tasks-mtoday') as HTMLElement;
+  expect(todayCell).not.toBeNull();
+  expect(todayCell.querySelector('.ark-tasks-mday')!.textContent).toBe('19');
+  expect(panel().querySelectorAll('.ark-tasks-mdim').length).toBeGreaterThan(0); // leading days dimmed
+  const cell18 = rows[3]!.querySelectorAll('.ark-tasks-mcell')[2] as HTMLElement; // the 16..22 row, third cell
+  expect(cell18.textContent).toContain('✓1'); // w5 completed on the 18th
+
+  // the long doing task fills the 16..22 row completely and notes the target date
+  const w1row = rows[3]!.querySelector('.ark-tasks-wbar') as HTMLElement;
+  expect(w1row.style.width).toBe('calc(100% - 6px)');
+  expect(w1row.textContent).toContain('→ 11-25');
+  // ...and continues into the 23..29 row with the ↳ elapsed-days annotation,
+  // ending on the real due day (inside this row, so no target-date note there)
+  const continuation = rows[4]!.querySelector('.ark-tasks-wbar') as HTMLElement;
+  expect(continuation.textContent).toContain('↳ Writing the paper experiments');
+  expect(continuation.textContent).toContain('+7 天');
+  expect(continuation.textContent).not.toContain('→');
+  // the start_at-less doing task keeps the honest note in the month too
+  const monthBars = rows.flatMap(row => [...row.querySelectorAll('.ark-tasks-wbar')]);
+  expect(monthBars.some(b => b.textContent!.includes('从今天'))).toBe(true);
+
+  // the stats row follows the displayed month
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('cutoff')).toBe('4'); // w1..w4 all fall due in November
+  expect(stat('done')).toBe('1');
+  expect(stat('rate')).toBe('20%'); // 1 / (1 + 4)
+
+  // paging: next, previous, and back to the current month
+  (panel().querySelector('.ark-tasks-mnext') as HTMLButtonElement).click();
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 12 月');
+  (panel().querySelector('.ark-tasks-mprev') as HTMLButtonElement).click();
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 11 月');
+  (panel().querySelector('.ark-tasks-mnow') as HTMLButtonElement).click();
+  expect(panel().querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 11 月');
   h.views.dispose();
 });
 
