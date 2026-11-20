@@ -170,6 +170,14 @@ const VIEW_CSS = `
 .ark-tasks-ylv2{background:color-mix(in srgb,var(--ark-ok) 26%,var(--ark-bg))}
 .ark-tasks-ylv3{background:color-mix(in srgb,var(--ark-ok) 42%,var(--ark-bg))}
 
+/* manual review generation bar (inside the workbench only) + the shared toast */
+.ark-tasks-genbar{display:flex;gap:var(--ark-space-2);align-items:center;flex-wrap:wrap}
+.ark-tasks-genbar-lbl{color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+.ark-tasks-wb-msg{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);flex-basis:100%}
+.ark-tasks-wb-msg:empty{display:none}
+.ark-tasks-toast{position:fixed;right:var(--ark-space-4);bottom:var(--ark-space-4);background:var(--ark-bg-raised);border:1px solid var(--ark-ok);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-3) var(--ark-space-4);font-size:var(--ark-text-sm);z-index:60;max-width:440px}
+.ark-tasks-toast[hidden]{display:none}
+
 /* guidance and problems */
 .ark-tasks-focus-slot:empty{display:none}
 .ark-tasks-empty{border:1px dashed var(--ark-border);border-radius:var(--ark-radius);color:var(--ark-text-faint);text-align:center;padding:var(--ark-space-6) var(--ark-space-3);font-size:var(--ark-text-sm)}
@@ -437,7 +445,17 @@ export function setup(ctx) {
       const wbWeekPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-week');
       const wbMonthPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-month');
       const wbYearPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-year');
-      wbBody.append(wbStats, wbWeekPanel, wbMonthPanel, wbYearPanel);
+      const genbar = el('div', 'ark-tasks-genbar');
+      genbar.append(el('span', 'ark-tasks-genbar-lbl', '生成记录（手动）：'));
+      const wbMsg = el('p', 'ark-tasks-wb-msg');
+      for (const [period, label] of [['week', '生成周报'], ['month', '生成月报'], ['year', '生成年报']]) {
+        const gen = btn('ark-tasks-btn ark-tasks-gen', label);
+        gen.dataset.period = period;
+        gen.onclick = () => generateReview(period);
+        genbar.append(gen);
+      }
+      genbar.append(el('span', 'ark-tasks-wb-hint', '→ 落 reviews/ · 可撤销 · 可 [[链接]]'), wbMsg);
+      wbBody.append(wbStats, wbWeekPanel, wbMonthPanel, wbYearPanel, genbar);
       workbench.append(wbHead, wbBody);
 
       // session-local bench state: open/closed, the active tab and the month cursor
@@ -1041,6 +1059,40 @@ export function setup(ctx) {
           el('p', 'ark-tasks-legend', '浅→深 = 当月完成件数 · ● = 该月有逾期未完成 · 点击格子进入月视图'));
       }
 
+      /* ------------------------------------------------- manual review notes -- */
+      // One transient toast on document.body (the shell has no Notice channel for
+      // plugin views); removed again by the mount disposer.
+      const toastNode = el('div', 'ark-tasks-toast');
+      toastNode.hidden = true;
+      document.body.append(toastNode);
+      let toastTimer = null;
+      function showToast(text) {
+        toastNode.textContent = text;
+        toastNode.hidden = false;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastNode.hidden = true; }, 4000);
+      }
+
+      async function generateReview(period) {
+        wbMsg.textContent = '';
+        try {
+          // ticket 04's contract: POST /reviews {period} → the generated file's
+          // vault-relative path; the real route is exercised at deployment time
+          const result = await ctx.request('/reviews', {
+            method: 'POST',
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ period }),
+          });
+          const rel = result && typeof result.path === 'string' ? result.path : '';
+          const names = { week: '周报', month: '月报', year: '年报' };
+          showToast(rel
+            ? `已生成${names[period]}：Ark 工作区/tasks/${rel}（可撤销快照，可 [[链接]]）`
+            : `已触发${names[period]}生成（服务端未返回路径）`);
+        } catch (error) {
+          if (!disposed) wbMsg.textContent = `生成失败：${error.message}`; // the server's reason, kept visible
+        }
+      }
+
       function renderWorkbench(now = new Date()) {
         applyWorkbenchChrome(); // the chrome re-applies the session-local state after each reload
         renderWorkbenchStatsFor(now);
@@ -1118,6 +1170,8 @@ export function setup(ctx) {
         document.removeEventListener('keydown', onKeydown);
         document.removeEventListener('click', onClick, true);
         cal.root.remove(); // the picker lives on document.body, so the disposer reclaims it
+        if (toastTimer) clearTimeout(toastTimer);
+        toastNode.remove(); // same for the toast node
       };
     },
   });

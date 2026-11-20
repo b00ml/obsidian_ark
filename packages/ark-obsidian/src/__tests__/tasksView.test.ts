@@ -851,6 +851,59 @@ it('renders the year heat cards by completed_at month and dives into the month v
   h.views.dispose();
 });
 
+it('posts the period to the reviews route and toasts the returned file path', async () => {
+  let posted: { url: string; method: string; body: string } | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/reviews') && init?.method === 'POST') {
+      posted = { url, method: init.method, body: String(init.body) };
+      return new Response(JSON.stringify({ path: 'reviews/2026-W47.md' }));
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  openWeek(container);
+  const weekBtn = container.querySelector('.ark-tasks-gen[data-period="week"]') as HTMLButtonElement;
+  expect(weekBtn).not.toBeNull();
+  weekBtn.click();
+  await vi.waitFor(() => expect(posted).not.toBeNull());
+  expect(posted!.url.endsWith('/v1/plugins/tasks/reviews')).toBe(true);
+  expect(posted!.method).toBe('POST');
+  expect(JSON.parse(posted!.body)).toEqual({ period: 'week' });
+  // the toast carries the workspace path and the [[link]] hint
+  await vi.waitFor(() => {
+    const toast = dom.window.document.querySelector('.ark-tasks-toast') as HTMLElement;
+    expect(toast).not.toBeNull();
+    expect(toast.hidden).toBe(false);
+    expect(toast.textContent).toContain('Ark 工作区/tasks/reviews/2026-W47.md');
+    expect(toast.textContent).toContain('[[链接]]');
+  });
+  // the generate buttons live in the workbench only; the board area stays clean
+  const bench = workbench(container);
+  for (const gen of [...container.querySelectorAll('.ark-tasks-gen')]) {
+    expect(bench.contains(gen as Node)).toBe(true);
+  }
+  h.views.dispose();
+});
+
+it('shows the server reason when generating a review fails', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/reviews') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ error: 'nothing completed this period' }), { status: 400 });
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Child task');
+  openWeek(container);
+  (container.querySelector('.ark-tasks-gen[data-period="month"]') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('生成失败'));
+  expect(container.textContent).toContain('nothing completed this period');
+  // no success toast on failure
+  expect(((dom.window.document.querySelector('.ark-tasks-toast') as HTMLElement) || { hidden: true }).hidden).toBe(true);
+  h.views.dispose();
+});
+
 
 
 it('opens the task note from the card title and the editor from the card body', async () => {
