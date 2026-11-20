@@ -145,6 +145,67 @@ def test_a_writing_minute_settles_that_minute_and_quiet_neighbours_stay_silent(
     }
 
 
+def test_a_vault_left_by_an_unthrottled_service_is_adopted_and_stays_quiet(
+    start_serve, save_manifest
+):
+    """The production incident's vault shape (2026-11-21): the running service predates the
+    throttle and saves every run, so it leaves a `scheduler.md` whose handled-through moment
+    is only a minute old next to keys of registrations that no longer exist (the on-demand
+    reviews), a context note that already matches what a quiet scan would publish, one task
+    without a due time and no notifications note. The throttled boot must adopt that stored
+    moment as its own `last_saved` - no anchor commit, no adoption write - and the quiet
+    boundaries over it must cost nothing; only when the adopted moment is an hour behind
+    does the next boot settle exactly once inside the catch-up run's own operation."""
+    base = base_in_seconds()
+    scheduler = ('---\n'
+                 f'scan: "{(base - timedelta(seconds=40)).isoformat()}"\n'
+                 'reviews-monthly: "2026-11-19T19:14:38.843529+00:00"\n'
+                 'reviews-weekly: "2026-11-19T19:14:38.845129+00:00"\n'
+                 '---\n')
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
+                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n",
+                         files={"Ark 工作区/tasks/undated.md": note_text("undated", "无截止", "todo", None),
+                                "Ark 工作区/tasks/context.md": "今日无到期或逾期的任务。",
+                                "Ark 工作区/tasks/scheduler.md": scheduler})
+    time.sleep(130)  # the first fire plus one more boundary over the adopted moment
+    quiet = raw_commits(server)
+    scheduler_on_disk = (server.vault / SCHEDULER).read_text(encoding="utf-8")
+
+    # the predecessor's vault carries these notes in its git history (the fixture writes
+    # them after its initial commit, so track them here); the throttled boot itself added
+    # no commit, so this is purely the shape the old service left behind. Tolerated empty:
+    # a mutation that already tracked the note during the quiet phase still fails below,
+    # on the per-minute commits it added.
+    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+    subprocess.run([*git, "add", "-A"], cwd=server.vault, check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "the predecessor's tracked vault"],
+                   cwd=server.vault, check=False, capture_output=True)
+
+    # an hour later by the clock, still nothing written: the restart re-adopts the stored
+    # moment, the catch-up run settles once (its cursor is an hour behind), and the quiet
+    # boundaries after it stay silent again
+    rebase_clock(server, base + timedelta(minutes=70))
+    server.restart()
+    time.sleep(130)
+    # the seed commit above is not an ark commit; strip the shas like `since` does
+    after_gap = [row[1:] for row in raw_commits(server)]
+    scheduler_after = (server.vault / SCHEDULER).read_text(encoding="utf-8")
+
+    assert save_manifest({
+        "adoption_commits": quiet,
+        "hour_gap_commits": after_gap,
+        "scheduler_untouched_by_the_quiet_boot": scheduler_on_disk == scheduler,
+        "scheduler_moves_only_at_the_hour_gap": scheduler_after != scheduler,
+    }) == {
+        # no anchor (the stored moment is adopted, not re-anchored), no adoption write for
+        # the already-current context, no reminder arming write, no per-minute progress
+        "adoption_commits": [],
+        "hour_gap_commits": [["scheduled scan", [SCHEDULER]]],
+        "scheduler_untouched_by_the_quiet_boot": True,
+        "scheduler_moves_only_at_the_hour_gap": True,
+    }
+
+
 def test_losing_the_window_restarts_into_one_merged_adoption_and_idempotent_restarts_write_none(
     start_serve, save_manifest
 ):
