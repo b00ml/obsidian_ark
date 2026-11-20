@@ -377,3 +377,50 @@ def test_a_graceful_stop_settles_every_catch_up_progress_at_the_exit_moment():
         assert ran and anchored.saved == [exit_moment] and hour_behind.saved == [exit_moment]
 
     asyncio.run(scenario())
+
+
+def test_a_graceful_stop_never_sets_the_cursor_past_a_failed_run_s_window():
+    """The failure half of the exit settlement: a failed run settles nothing (a run
+    settles only after success), so the graceful stop must not jump the cursor over the
+    window that run was responsible for either - the stored moment stands and the failed
+    window replays once, idempotently, on the next start, which is exactly the cost the
+    catch-up contract already accepts. This holds for a failure that happened earlier in
+    the process and for one that lands while the stop itself waits on the in-flight run;
+    a registration without a failed run still settles at the exit moment as before."""
+
+    async def scenario():
+        clock = FakeClock(T0)
+        stepper = Stepper()
+        scheduler = Scheduler(clock=clock.now, sleep=stepper.sleep)
+        ran = []
+        gate = asyncio.Event()
+
+        async def boom():
+            ran.append(clock.now())
+            raise RuntimeError("scan exploded")
+
+        async def hold_then_boom():
+            ran.append(clock.now())
+            await gate.wait()
+            raise RuntimeError("late explosion")
+
+        async def quiet():
+            ran.append(clock.now())
+
+        stale = datetime(2026, 11, 17, 9, 58, tzinfo=timezone.utc)  # 09:59 and 10:00 missed
+        early, late, calm = FakeProgress(stale), FakeProgress(stale), FakeProgress(T0)
+        scheduler.register("early", "* * * * *", boom, progress=early)
+        scheduler.register("late", "* * * * *", hold_then_boom, progress=late)
+        scheduler.register("calm", "* * * * *", quiet, progress=calm)
+        await asyncio.sleep(0.02)  # both catch-up runs start: early fails at once, late holds
+        assert ran == [T0, T0] and early.saved == [] and late.saved == []
+
+        draining = asyncio.create_task(scheduler.drain())  # no further triggers, then the runs
+        await asyncio.sleep(0.02)
+        gate.set()  # late's run now fails while the stop waits on it
+        await draining
+
+        assert early.saved == [] and late.saved == []  # neither failed window is jumped over
+        assert calm.saved == [T0]  # an unfailed registration settles at the exit moment
+
+    asyncio.run(scenario())

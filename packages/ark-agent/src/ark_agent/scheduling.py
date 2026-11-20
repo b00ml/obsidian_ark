@@ -61,7 +61,7 @@ def missed_a_trigger(expression: str, zone, after: datetime, before: datetime) -
 class _Job:
     """One registered schedule: its identity, callback, loop task and the run in flight."""
 
-    __slots__ = ("id", "callback", "loop", "running", "on_start", "progress")
+    __slots__ = ("id", "callback", "loop", "running", "on_start", "progress", "failed_run")
 
     def __init__(self, id, callback):
         self.id = id
@@ -70,6 +70,7 @@ class _Job:
         self.running = None
         self.on_start = None
         self.progress = None
+        self.failed_run = False  # a failed run leaves its trigger window unrecorded
 
 
 class Scheduler:
@@ -136,20 +137,28 @@ class Scheduler:
         """Stop every loop (no further triggers), let in-flight runs finish, then settle
         every catch-up registration's progress at the exit moment (the third condition of
         the throttled save contract): a graceful stop records the exit even over quiet
-        runs, so the next start replays nothing. One failing store is reported and the
-        others still settle."""
+        runs, so the next start replays nothing. A registration whose run failed does not
+        settle - the failure left its window unrecorded on purpose (a run settles only
+        after success), so recording the exit would move the handled moment past a trigger
+        that never succeeded and swallow the one idempotent re-run the catch-up contract
+        promises; the stored moment stands and the window replays on the next start. The
+        check reads the flag after the runs finish, so a failure that lands while the stop
+        itself waits is covered too. One failing store is reported and the others still
+        settle."""
         loops = []
         for job in self._jobs.values():
             job.loop.cancel()
             loops.append(job.loop)
         await asyncio.gather(*loops, return_exceptions=True)
         running = [job.running for job in self._jobs.values() if job.running is not None]
-        settling = [job.progress for job in self._jobs.values() if job.progress is not None]
+        settling = [job for job in self._jobs.values() if job.progress is not None]
         self._jobs.clear()
         await asyncio.gather(*running, return_exceptions=True)
-        for progress in settling:
+        for job in settling:
+            if job.failed_run:
+                continue  # the failed window stays behind the stored cursor: it re-runs on restart
             try:
-                await progress.save(self.clock())
+                await job.progress.save(self.clock())
             except Exception as e:
                 LOG.warning("schedule progress save on stop failed: %s", e)
 
@@ -185,6 +194,7 @@ class Scheduler:
         except asyncio.CancelledError:
             raise
         except Exception as e:
+            job.failed_run = True  # remembered past job.running: the exit settlement reads it
             LOG.warning("scheduled task %s failed: %s", job.id, e)
         finally:
             job.running = None

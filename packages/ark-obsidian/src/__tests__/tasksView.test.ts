@@ -733,6 +733,30 @@ it('renders the week overlay: continuous doing bars, lane packing and the honest
   h.views.dispose();
 });
 
+it('marks a doing bar that started before the week window with the same ↳ continuation the month rows use', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify({ tasks: [
+      // started Thursday 11-12, the displayed week begins Monday 11-16: carried over
+      { id: 'c1', title: 'Carried over from last week', status: 'doing',
+        due_at: `2026-11-25T18:00:00${offset}`, start_at: `2026-11-12T09:00:00${offset}`,
+        completed_at: null, path: 'Ark 工作区/tasks/c1.md' },
+    ], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Carried over from last week');
+  openWeek(container);
+  const bar = barOf(container, 'Carried over from last week');
+  expect(bar.classList.contains('ark-tasks-wbar-doing')).toBe(true);
+  // one rule for both modes: the ↳ title plus the elapsed-days note, as in the month rows
+  expect(bar.textContent).toContain('↳ Carried over from last week');
+  expect(bar.textContent).toContain('+4 天');
+  expect(bar.textContent).toContain('→ 11-25'); // the out-of-window target date still shows
+  expect(bar.style.left).toBe('calc(0% + 3px)'); // still clamped to the window start
+  h.views.dispose();
+});
+
 it('opens the task note when a week bar is clicked', async () => {
   vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
   const offset = localOffset();
@@ -856,7 +880,9 @@ it('posts the period to the reviews route and toasts the returned file path', as
   const h = harness(async (url, init) => {
     if (url.endsWith('/reviews') && init?.method === 'POST') {
       posted = { url, method: init.method, body: String(init.body) };
-      return new Response(JSON.stringify({ path: 'reviews/2026-W47.md' }));
+      // the route's real contract: the note's vault-relative path (the data_dir name
+      // is configurable, so the view never reconstructs the prefix)
+      return new Response(JSON.stringify({ path: 'Ark 工作区/tasks/reviews/2026-W47.md' }));
     }
     if (url.endsWith('/tasks')) return new Response(JSON.stringify(family));
     throw Error(url);
@@ -870,13 +896,13 @@ it('posts the period to the reviews route and toasts the returned file path', as
   expect(posted!.url.endsWith('/v1/plugins/tasks/reviews')).toBe(true);
   expect(posted!.method).toBe('POST');
   expect(JSON.parse(posted!.body)).toEqual({ period: 'week' });
-  // the toast carries the workspace path and the [[link]] hint
+  // the toast carries exactly the returned vault-relative path and the [[link]] hint:
+  // no reassembled prefix (that would double the data_dir the server already included)
   await vi.waitFor(() => {
     const toast = dom.window.document.querySelector('.ark-tasks-toast') as HTMLElement;
     expect(toast).not.toBeNull();
     expect(toast.hidden).toBe(false);
-    expect(toast.textContent).toContain('Ark 工作区/tasks/reviews/2026-W47.md');
-    expect(toast.textContent).toContain('[[链接]]');
+    expect(toast.textContent).toBe('已生成周报：Ark 工作区/tasks/reviews/2026-W47.md（可撤销快照，可 [[链接]]）');
   });
   // the generate buttons live in the workbench only; the board area stays clean
   const bench = workbench(container);

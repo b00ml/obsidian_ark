@@ -16,7 +16,7 @@ data_dir = "Ark 工作区"
 
 ## tasks 插件
 
-数据放在 `<data_dir>/tasks/`，每项任务一个 Markdown 笔记；`list_tasks` 跳过保留的 `context.md`、`settings.md`、`scheduler.md`、`notifications.md` 与整个 `reviews/` 保留树（周报与月报目录，见下）。例如：
+数据放在 `<data_dir>/tasks/`，每项任务一个 Markdown 笔记；`list_tasks` 跳过保留的 `context.md`、`settings.md`、`scheduler.md`、`notifications.md` 与整个 `reviews/` 保留树（回顾笔记目录，见下）。例如：
 
 ```markdown
 ---
@@ -57,10 +57,10 @@ parent: null
 
 后端入口为 `setup(ctx)`：
 
-- `ctx.vault.paths()/relative/read/write/set_props`：只能读写本插件数据目录内的 Markdown。`paths()` 列出目录内笔记的 vault 相对路径（用于打开与展示）；`read`、`write`、`set_props` 的 `path` 是本插件目录内的相对路径；`relative()` 把 vault 相对路径转成插件相对路径。写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
+- `ctx.vault.paths()/relative/read/write/set_props`：只能读写本插件数据目录内的 Markdown。`paths()` 列出目录内笔记的 vault 相对路径（用于打开与展示）；`read`、`write`、`set_props` 的 `path` 是本插件目录内的相对路径；`write` 与 `set_props` 返回写入笔记的 vault 相对路径（前端展示直接用它，不要反拼数据目录前缀）；`relative()` 把 vault 相对路径转成插件相对路径。写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
 - `ctx.tools(name, callback, description=..., readonly=False)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。
 - `ctx.http(path, callback, method="GET")`：注册 `/v1/plugins/<name>/...` 下的路由，路由冲突报错。
-- `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`，且只在运行实际产生了写入、距上次记录 ≥ 60 分钟、或优雅退出收束时写盘——安静分钟零提交，丢失的窗口在重启后合并补跑一次（幂等）。
+- `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`，且只在运行实际产生了写入、距上次记录 ≥ 60 分钟、或优雅退出收束时写盘——安静分钟零提交；优雅退出不收束有过失败运行的注册（失败窗口的游标不动），丢失的窗口在重启后合并补跑一次（幂等）。
 - `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。
 - `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
 - `ctx.settings({...})`：声明设置项并获得 settings 路由。
