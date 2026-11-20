@@ -84,6 +84,9 @@ def test_current_reminders_callback_answers_well_shaped_records():
         def paths(self):
             return ["Ark 工作区/tasks/one.md", "Ark 工作区/tasks/context.md"]
 
+        def relative(self, path):
+            return path  # the fake already answers vault-relative paths
+
         async def read(self, path):
             return ("---\nid: one\ntitle: 交付评审\nstatus: todo\n"
                     "due_at: '2026-11-10T09:00:00+08:00'\nparent: null\n---\n说明。\n")
@@ -168,3 +171,13 @@ def test_producer_records_are_refused_unless_exactly_id_body_and_path():
     ):
         with pytest.raises(ValueError):
             notification_records(broken)
+
+
+def test_start_at_is_neither_a_reminder_nor_a_today_signal():
+    """The start window is board metadata only: due_at stays the single reminder time and
+    the today/overdue split never reads it (ticket ui-04 keeps the reminder contract)."""
+    stamped = {**task("cross-day", "todo", None), "start_at": "2026-11-01T09:00:00+08:00"}
+    due = {**task("cross-day", "todo", "2026-11-17T14:31:00+08:00"), "start_at": "2026-11-01T09:00:00+08:00"}
+    assert backend.due_tasks([stamped], NOW) == []  # no due time, no reminder - start_at is not one
+    assert [r["id"] for r in backend.due_tasks([due], NOW)] == ["cross-day"]
+    assert backend.today_lists([stamped, due], NOW) == {"today": [], "overdue": [due]}

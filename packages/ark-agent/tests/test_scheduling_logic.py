@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from ark_agent.plugins import should_settle
 from ark_agent.scheduling import Scheduler, missed_a_trigger, next_fire
 
 T0 = datetime(2026, 11, 17, 10, 0, 20, tzinfo=timezone.utc)  # 20s past a minute boundary
@@ -301,5 +302,78 @@ def test_a_broken_progress_store_is_survived_and_the_job_still_fires():
         await step(clock, stepper, 40)  # 10:01:00 — the loop lives on
         assert fired == [datetime(2026, 11, 17, 10, 1, tzinfo=timezone.utc)]
         await disposer()
+
+    asyncio.run(scenario())
+
+
+# --- the throttled progress contract (ticket ui-04): the handled-through moment is
+# --- recorded only when a run wrote, when the last record is an hour behind, at the
+# --- first record, and at a graceful stop ---
+
+
+def test_the_throttled_settle_decision_answers_the_three_contract_cases():
+    utc = timezone.utc
+    saved = datetime(2026, 11, 17, 10, 0, tzinfo=utc)
+
+    # a run that wrote settles inside its own snapshot, however fresh the last record is
+    assert should_settle(saved + timedelta(seconds=10), saved, True)
+    # an unknown cursor settles at the first chance: nothing recorded yet
+    assert should_settle(saved, None, False)
+    # the hour gap settles a quiet run exactly at the threshold, not a second before
+    assert should_settle(saved + timedelta(minutes=60), saved, False)
+    assert not should_settle(saved + timedelta(minutes=59, seconds=59), saved, False)
+    assert not should_settle(saved + timedelta(seconds=30), saved, False)
+    # the clock never judges backwards: a rebased-earlier clock simply does not settle
+    assert not should_settle(saved - timedelta(minutes=90), saved, False)
+
+
+def test_a_graceful_stop_settles_every_catch_up_progress_at_the_exit_moment():
+    """Condition three of the throttled contract: the shutdown path records the exit
+    moment once per catch-up registration, however quiet the runs were - so a graceful
+    exit loses no window, and a hard kill leaves it to one merged catch-up run."""
+
+    class Recording:
+        """A progress store the test answers by hand; every save call is recorded."""
+
+        def __init__(self, handled):
+            self.handled = handled
+            self.saved = []
+
+        async def load(self):
+            return self.handled
+
+        async def save(self, moment):
+            self.saved.append(moment)
+
+    class Broken:
+        async def load(self):
+            raise RuntimeError("unreadable")
+
+        async def save(self, moment):
+            raise RuntimeError("unwritable")
+
+    async def scenario():
+        clock = FakeClock(T0)
+        stepper = Stepper()
+        scheduler = Scheduler(clock=clock.now, sleep=stepper.sleep)
+        ran = []
+
+        async def quiet():
+            ran.append(clock.now())  # writes nothing: no run settles on its own
+
+        anchored = Recording(T0)  # anchored at registration, quiet since
+        hour_behind = Recording(T0 - timedelta(minutes=90))  # cursor stale, nothing written
+        scheduler.register("plain", "* * * * *", quiet)  # no catch_up: no progress anywhere
+        scheduler.register("anchored", "* * * * *", quiet, progress=anchored)
+        scheduler.register("stale", "* * * * *", quiet, progress=hour_behind)
+        scheduler.register("broken", "* * * * *", quiet, progress=Broken())
+        await asyncio.sleep(0.02)
+        await step(clock, stepper, 40)  # 10:01:00 — one quiet boundary, no saves
+        assert anchored.saved == [] and hour_behind.saved == []
+
+        exit_moment = T0 + timedelta(seconds=140)  # 10:02:40, the moment drain is called
+        clock.advance(100)
+        await scheduler.drain()  # a broken store must not block the others' settlement
+        assert ran and anchored.saved == [exit_moment] and hour_behind.saved == [exit_moment]
 
     asyncio.run(scenario())

@@ -32,18 +32,6 @@ CHAT_MODEL = ('\n[model]\nchat = "openai/fake"\nchat_api_base = "{api_base}"\n'
               '\n[budget.agent]\nsession_tokens = 100000\ndaily_tokens = 1000000\n')
 
 
-def wait_new_scans(server, baseline, timeout=40):
-    """Wait for the first scan-run commit after `baseline`; the caller counts them."""
-    deadline = time.time() + timeout
-    runs = []
-    while time.time() < deadline:
-        runs = [row for row in scan_commits(server) if row not in baseline]
-        if runs:
-            return runs
-        time.sleep(1)
-    return runs
-
-
 def progress_commits(server):
     """Commits whose only touched file is this plugin's scheduler.md: the pure
     handled-through saves the catch-up-enabled minute scan writes once per completed run."""
@@ -188,13 +176,15 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
         listed = {record["id"]: record for record in listing["tasks"]}
 
         # stop across both remaining dues; the confirmed report must not re-deliver
-        scans_before = scan_commits(server)
         rebase_clock(server, base + timedelta(minutes=4, seconds=10))
         server.restart()
         downtask_reminder = f"{downtask['id']}@{down_due.isoformat()}"
         catchup = wait_for_served(server, http, [downtask_reminder], 60)
         catchup_ids = sorted(record["id"] for record in catchup)
-        scan_runs = wait_new_scans(server, scans_before)
+        # the throttled contract (ticket ui-04): a quiet catch-up run saves no progress -
+        # the cursor lags the window by design (pure-progress commits stay at the one
+        # boot-1 anchor, asserted below), the deliveries above are the user-visible
+        # behavior, and a later restart re-runs the still-fresh window once, idempotently
         schedule_note = mcp(server, "read", {"path": f"{TASKS_DIR}/scheduler.md"})
         handled = (datetime.fromisoformat(schedule_note.content[0].text.split('"')[1])
                    if not schedule_note.is_error else None)
@@ -240,8 +230,7 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
                                       listed[report["id"]]["due_at"] == due.isoformat()],
         "catchup_delivered_only_the_unconfirmed_due": catchup_ids,
         "confirmed_report_not_resent": report_reminder not in catchup_ids,
-        "one_catchup_scan_for_the_window": len(scan_runs),
-        "handled_covers_missed_deadline": handled is not None and handled > down_due,
+        "cursor_note_readable": handled is not None,
         "today_after_downtime": today_after,
         "disabled_route_gone": gone_route.status_code,
         "disabled_tool_gone": gone_tool.is_error and "Unknown tool" in gone_tool.content[0].text,
@@ -257,11 +246,12 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
         "scans_stopped_while_disabled": len(scans_after_disable) - len(scans_before_disable),
         "pure_progress_commits_of_the_minute_scan": len(progress_commits(server)),
     })
-    # the minute scan's handled-through saves are the known vault-git noise (one pure
-    # scheduler.md commit per completed run, about 1440 a day): recorded for the
-    # acceptance note, never hidden behind a guessed exact count
+    # the throttled save contract (ticket ui-04) removed the per-minute handled-through
+    # noise (about 1440 pure scheduler.md commits a day before it): across this whole
+    # scenario the only pure progress commit left is boot 1's registration anchor - the
+    # catch-up run settles inside its work snapshot and quiet minutes write nothing
     noise = observed.pop("pure_progress_commits_of_the_minute_scan")
-    assert noise >= 2, noise
+    assert noise == 1, noise
     assert observed == {
         "created_default_todo": ["todo", None],
         "create_snapshot_files": sorted([report["path"], f"{TASKS_DIR}/context.md"]),
@@ -273,8 +263,7 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
         "listing_agrees_with_board": [parent["id"], "doing", True],
         "catchup_delivered_only_the_unconfirmed_due": [downtask_reminder],
         "confirmed_report_not_resent": True,
-        "one_catchup_scan_for_the_window": 1,
-        "handled_covers_missed_deadline": True,
+        "cursor_note_readable": True,
         "today_after_downtime": {"today": [],
                                  "overdue": sorted([report["id"], downtask["id"]])},
         "disabled_route_gone": 404,

@@ -69,6 +69,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         assert [t["title"] for t in split["tasks"]] == ["Collect review feedback", "Draft the summary"]
         for record in split["tasks"]:
             assert record["status"] == "todo" and record["due_at"] is None  # no deadline is inferred
+            assert record["start_at"] is None  # no start window is inferred either
             assert record["parent"] == "parent-one"
             assert record["id"] not in ("parent-one", "child-existing")
             assert record["path"].startswith("Ark 工作区/tasks/")

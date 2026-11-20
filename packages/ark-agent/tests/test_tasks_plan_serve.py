@@ -47,6 +47,7 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
             "Read the M2B spec", "Draft the review outline", "Collect open questions"]
         for record in plan["tasks"]:
             assert record["status"] == "todo" and record["due_at"] is None and record["parent"] is None
+            assert record["start_at"] is None  # no start window is inferred either
             assert record["path"].startswith("Ark 工作区/tasks/")
             note = server.vault / record["path"]
             assert note.is_file()

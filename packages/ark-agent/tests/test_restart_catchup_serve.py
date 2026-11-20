@@ -196,8 +196,15 @@ def test_a_killed_run_recovers_its_writes_and_the_interrupted_trigger_is_caught_
     rebase_clock(server, base + timedelta(minutes=1, seconds=10))  # both boundaries were missed
     server.restart()  # TerminateProcess: the run dies mid-flight, nothing is marked handled
 
-    rows = commits(server, source="plugin:sleeper")
-    recovered = [touched_files(server, sha) for sha, subject in rows if "Incomplete" in subject]
+    deadline = time.time() + 60  # the recovery commit lands during boot 2's startup; poll
+    while True:                  # for it instead of reading once, so a slow boot cannot
+        rows = commits(server, source="plugin:sleeper")  # outrun its own observation
+        recovered = [touched_files(server, sha) for sha, subject in rows if "Incomplete" in subject]
+        if recovered:
+            break
+        if time.time() > deadline:
+            raise AssertionError(f"the recovery commit never landed: {rows}")
+        time.sleep(1)
     caught = wait_for_markers(server, "sleeper", "run", 2, 60)  # one catch-up run after the start
     run_two = datetime.fromisoformat(
         (server.vault / "Ark 工作区/sleeper" / caught[1]).read_text(encoding="utf-8"))

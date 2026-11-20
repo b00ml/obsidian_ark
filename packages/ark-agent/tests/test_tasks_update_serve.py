@@ -422,3 +422,124 @@ def test_hand_completed_at_boundaries(start_serve, save_manifest):
         "stamp_file_only_status_moved": True,
         "api_done_stamps": True,
     }
+
+
+HAND_STARTED = """---
+id: hand-started
+title: 手工起点
+status: todo
+due_at: null
+parent: null
+start_at: '2030-06-05T09:00:00+08:00'
+---
+手工起点说明。
+"""
+
+HAND_STARTED_NAIVE = """---
+id: hand-start-naive
+title: 无偏移起点
+status: todo
+due_at: null
+parent: null
+start_at: '2030-06-05T09:00:00'
+---
+No offset on the start window.
+"""
+
+HAND_STARTED_GIBBERISH = """---
+id: hand-start-gibberish
+title: 非法起点
+status: todo
+due_at: null
+parent: null
+start_at: not-a-timestamp
+---
+A malformed start window.
+"""
+
+
+def test_start_at_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_manifest):
+    """start_at follows the due_at rules exactly: explicit update sets it, null clears it,
+    an absent key leaves it alone, a hand value is kept byte-wise and a malformed one is
+    reported as a problem without guessing."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
+                         files={"Ark 工作区/tasks/hand-started.md": HAND_STARTED,
+                                "Ark 工作区/tasks/hand-start-naive.md": HAND_STARTED_NAIVE,
+                                "Ark 工作区/tasks/hand-start-gibberish.md": HAND_STARTED_GIBBERISH})
+    hand_path = server.vault / "Ark 工作区/tasks/hand-started.md"
+    hand_before = hand_path.read_text(encoding="utf-8")
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert sorted(t["id"] for t in listed["tasks"]) == ["hand-started"]
+        assert [p["path"] for p in listed["problems"]] == [
+            "Ark 工作区/tasks/hand-start-gibberish.md", "Ark 工作区/tasks/hand-start-naive.md"]
+        assert "must be an offset ISO timestamp" in listed["problems"][0]["error"]
+        assert "must include a UTC offset" in listed["problems"][1]["error"]
+        assert task_by_id(listed, "hand-started")["start_at"] == "2030-06-05T09:00:00+08:00"
+        assert hand_path.read_text(encoding="utf-8") == hand_before  # nothing rewritten
+        untouched_before_updates = hand_path.read_text(encoding="utf-8") == hand_before
+
+        created = http.post("/v1/plugins/tasks/tasks", json={
+            "title": "Board", "start_at": "2099-01-04T09:00:00+08:00"}).json()
+        assert created["start_at"] == "2099-01-04T09:00:00+08:00"
+
+        moved = patch(http, created["id"], start_at="2099-01-06T10:00:00+05:00")
+        assert moved.status_code == 200, moved.text
+        moved_record = moved.json()
+        moved_text = (server.vault / moved_record["path"]).read_text(encoding="utf-8")
+        assert moved_record["start_at"] == "2099-01-06T10:00:00+05:00"
+        assert "start_at: '2099-01-06T10:00:00+05:00'" in moved_text
+
+        cleared = patch(http, created["id"], start_at=None)
+        assert cleared.status_code == 200
+        cleared_record = cleared.json()
+        cleared_text = (server.vault / cleared_record["path"]).read_text(encoding="utf-8")
+        assert cleared_record["start_at"] is None and "start_at: null" in cleared_text
+
+        retitled = patch(http, "hand-started", title="改名")
+        assert retitled.status_code == 200, retitled.text
+        retitled_record = retitled.json()
+        retitled_text = hand_path.read_text(encoding="utf-8")
+        assert retitled_record["start_at"] == "2030-06-05T09:00:00+08:00"  # the hand value survives
+        assert retitled_text == hand_before.replace("title: 手工起点", "title: 改名")
+
+        via_mcp = mcp(server, "tasks_update_task", {
+            "id": created["id"], "changes": {"start_at": "2099-01-07T09:00:00+08:00"}})
+        assert not via_mcp.is_error
+        mcp_record = json.loads(via_mcp.content[0].text)
+        assert mcp_record["start_at"] == "2099-01-07T09:00:00+08:00"
+
+        snapshots = commits(server, "plugin:tasks")
+        undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})  # the MCP start_at change
+        assert not undone.is_error
+        after_undo = (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
+        assert "2099-01-07T09:00:00+08:00" not in after_undo and cleared_text == after_undo
+
+    assert save_manifest({
+        "hand_tasks": sorted(t["id"] for t in listed["tasks"]),
+        "problem_paths": [p["path"] for p in listed["problems"]],
+        "problem_reasons": ["must be an offset ISO timestamp" in listed["problems"][0]["error"],
+                            "must include a UTC offset" in listed["problems"][1]["error"]],
+        "hand_start_kept": task_by_id(listed, "hand-started")["start_at"],
+        "hand_file_untouched_before_updates": untouched_before_updates,
+        "explicit_update_sets": [moved_record["start_at"],
+                                 "start_at: '2099-01-06T10:00:00+05:00'" in moved_text],
+        "null_clears_keeps_key": [cleared_record["start_at"], "start_at: null" in cleared_text],
+        "absent_key_keeps_hand_value_byte_wise": [
+            retitled_record["start_at"],
+            retitled_text == hand_before.replace("title: 手工起点", "title: 改名")],
+        "mcp_update_sets": mcp_record["start_at"],
+        "undo_restores": [cleared_text == after_undo],
+    }) == {
+        "hand_tasks": ["hand-started"],
+        "problem_paths": ["Ark 工作区/tasks/hand-start-gibberish.md",
+                          "Ark 工作区/tasks/hand-start-naive.md"],
+        "problem_reasons": [True, True],
+        "hand_start_kept": "2030-06-05T09:00:00+08:00",
+        "hand_file_untouched_before_updates": True,
+        "explicit_update_sets": ["2099-01-06T10:00:00+05:00", True],
+        "null_clears_keeps_key": [None, True],
+        "absent_key_keeps_hand_value_byte_wise": ["2030-06-05T09:00:00+08:00", True],
+        "mcp_update_sets": "2099-01-07T09:00:00+08:00",
+        "undo_restores": [True],
+    }
