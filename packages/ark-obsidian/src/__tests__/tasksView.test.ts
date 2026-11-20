@@ -803,6 +803,54 @@ it('renders the month overlay by week rows with ↳ continuations, paging and th
   h.views.dispose();
 });
 
+it('renders the year heat cards by completed_at month and dives into the month view on click', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const yearFixture = { tasks: [
+    { id: 'y1', title: 'October one', status: 'done', due_at: null, completed_at: `2026-10-05T10:00:00${offset}`, path: 'y1.md' },
+    { id: 'y2', title: 'October two', status: 'done', due_at: null, completed_at: `2026-10-08T10:00:00${offset}`, path: 'y2.md' },
+    { id: 'y3', title: 'October three', status: 'done', due_at: null, completed_at: `2026-10-12T10:00:00${offset}`, path: 'y3.md' },
+    { id: 'y4', title: 'August one', status: 'done', due_at: null, completed_at: `2026-08-02T10:00:00${offset}`, path: 'y4.md' },
+    { id: 'y5', title: 'November done', status: 'done', due_at: null, completed_at: `2026-11-18T15:00:00${offset}`, path: 'y5.md' },
+    { id: 'y6', title: 'September overdue', status: 'todo', due_at: `2026-09-15T09:00:00${offset}`, completed_at: null, path: 'y6.md' },
+  ], problems: [] };
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(yearFixture));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'October one');
+  openWeek(container);
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'year') as HTMLElement).click();
+  const panel = () => container.querySelector('.ark-tasks-wb-year') as HTMLElement;
+  expect(panel().hidden).toBe(false);
+  const cells = [...panel().querySelectorAll('.ark-tasks-ycell')] as HTMLElement[];
+  expect(cells).toHaveLength(12); // one card per month
+  const cellOf = (month: string) => cells.find(c => c.dataset.month === month)!;
+  // depth levels follow the completion counts (lv0 0 / lv1 1-2 / lv2 3-5 / lv3 6+)
+  expect(cellOf('10')!.textContent).toContain('3');
+  expect(cellOf('10')!.classList.contains('ark-tasks-ylv2')).toBe(true);
+  expect(cellOf('8')!.classList.contains('ark-tasks-ylv1')).toBe(true);
+  expect(cellOf('11')!.classList.contains('ark-tasks-ylv1')).toBe(true);
+  expect(cellOf('1')!.classList.contains('ark-tasks-ylv0')).toBe(true);
+  // months holding currently-overdue deadlines carry the red dot
+  expect(cellOf('9')!.querySelector('.ark-tasks-yodot')).not.toBeNull();
+  expect(cellOf('10')!.querySelector('.ark-tasks-yodot')).toBeNull();
+  // a cell click dives into that month of the month tab
+  cellOf('10')!.click();
+  expect(panel().hidden).toBe(true);
+  const monthPanel = container.querySelector('.ark-tasks-wb-month') as HTMLElement;
+  expect(monthPanel.hidden).toBe(false);
+  expect(monthPanel.querySelector('.ark-tasks-mtitle')!.textContent).toBe('2026 年 10 月');
+  // the stats row follows the dive
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('done')).toBe('3');
+  expect(stat('cutoff')).toBe('0');
+  expect(stat('rate')).toBe('100%');
+  h.views.dispose();
+});
+
 
 
 it('opens the task note from the card title and the editor from the card body', async () => {

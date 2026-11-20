@@ -156,6 +156,20 @@ const VIEW_CSS = `
 .ark-tasks-mdone-count{color:var(--ark-ok)}
 .ark-tasks-mbars{position:absolute;inset:0}
 
+/* year heat cards: completion counts by month, depth by count (lv0–lv3) */
+.ark-tasks-ytitle{font-weight:700;margin-bottom:var(--ark-space-2)}
+.ark-tasks-ygrid{display:grid;grid-template-columns:repeat(6,1fr);gap:var(--ark-space-2)}
+.ark-tasks-ycell{border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3);background:var(--ark-bg);cursor:pointer;transition:border-color var(--ark-motion)}
+.ark-tasks-ycell:hover{border-color:var(--ark-accent)}
+.ark-tasks-ym{display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:var(--ark-text-sm)}
+.ark-tasks-ycnt{font-size:var(--ark-text-md);font-weight:700;color:var(--ark-ok)}
+.ark-tasks-yodot{color:var(--ark-danger);font-size:var(--ark-text-xs)}
+.ark-tasks-ylv0{background:var(--ark-bg-sunken)}
+.ark-tasks-ylv0 .ark-tasks-ycnt{color:var(--ark-text-faint)}
+.ark-tasks-ylv1{background:color-mix(in srgb,var(--ark-ok) 12%,var(--ark-bg))}
+.ark-tasks-ylv2{background:color-mix(in srgb,var(--ark-ok) 26%,var(--ark-bg))}
+.ark-tasks-ylv3{background:color-mix(in srgb,var(--ark-ok) 42%,var(--ark-bg))}
+
 /* guidance and problems */
 .ark-tasks-focus-slot:empty{display:none}
 .ark-tasks-empty{border:1px dashed var(--ark-border);border-radius:var(--ark-radius);color:var(--ark-text-faint);text-align:center;padding:var(--ark-space-6) var(--ark-space-3);font-size:var(--ark-text-sm)}
@@ -981,11 +995,58 @@ export function setup(ctx) {
         wbMonthPanel.replaceChildren(top, grid);
       }
 
+      /** 12 completion heat cards (lv0–lv3 by completed_at month) plus a red dot
+       * on months holding currently-overdue deadlines; a click dives into the month. */
+      function renderYearPanel(now) {
+        const year = now.getFullYear();
+        const doneByMonth = new Map();
+        for (const task of tasks) {
+          if (task.status !== 'done') continue;
+          const day = dayOfStamp(task.completed_at);
+          if (day === null) continue;
+          const d = serialDate(day);
+          if (d.getUTCFullYear() !== year) continue;
+          doneByMonth.set(d.getUTCMonth(), (doneByMonth.get(d.getUTCMonth()) || 0) + 1);
+        }
+        const overdueMonths = new Set();
+        for (const task of tasks) {
+          if (task.status === 'done') continue;
+          const day = dayOfStamp(task.due_at);
+          if (day === null) continue;
+          const d = serialDate(day);
+          const state = dueState(task, now);
+          if (d.getUTCFullYear() === year && state && state.kind === 'over') overdueMonths.add(d.getUTCMonth());
+        }
+        const grid = el('div', 'ark-tasks-ygrid');
+        for (let m = 0; m < 12; m++) {
+          const count = doneByMonth.get(m) || 0;
+          const level = count === 0 ? 0 : count <= 2 ? 1 : count <= 5 ? 2 : 3;
+          const cell = el('div', `ark-tasks-ycell ark-tasks-ylv${level}`);
+          cell.dataset.month = String(m + 1);
+          const head = el('div', 'ark-tasks-ym');
+          head.append(`${m + 1} 月`);
+          if (overdueMonths.has(m)) head.append(el('span', 'ark-tasks-yodot', '●'));
+          cell.append(head, el('div', 'ark-tasks-ycnt', String(count)));
+          cell.title = `${year} 年 ${m + 1} 月 · 完成 ${count}`;
+          cell.onclick = () => {
+            wbMonth = new Date(year, m, 1);
+            wbTab = 'month';
+            applyWorkbenchChrome();
+            renderMonthPanel(now);
+            renderWorkbenchStatsFor(now);
+          };
+          grid.append(cell);
+        }
+        wbYearPanel.replaceChildren(el('div', 'ark-tasks-ytitle', `${year} 年`), grid,
+          el('p', 'ark-tasks-legend', '浅→深 = 当月完成件数 · ● = 该月有逾期未完成 · 点击格子进入月视图'));
+      }
+
       function renderWorkbench(now = new Date()) {
         applyWorkbenchChrome(); // the chrome re-applies the session-local state after each reload
         renderWorkbenchStatsFor(now);
         renderWeekPanel(now);
         renderMonthPanel(now);
+        renderYearPanel(now);
       }
 
       /* -------------------------------------------------------- create form -- */
