@@ -8,6 +8,7 @@ by the test receiver: an HTTP client that follows the public receiving protocol 
 pending under the existing Bearer/Host/Origin rules, deduplicate by id, confirm by id).
 """
 
+import json
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -58,6 +59,69 @@ def wait_channel_until(server, gone=None, present=None, timeout=100):
             return text
         time.sleep(4)
     raise AssertionError(f"channel never settled: gone={gone!r} present={present!r}, last: {text}")
+
+
+def test_handwritten_invalid_tags_keep_parent_and_child_due(start_serve, save_manifest):
+    parent_path = "Ark 工作区/tasks/parent.md"
+    child_path = "Ark 工作区/tasks/child.md"
+    parent_due = "2026-11-20T10:00:00+00:00"
+    child_due = "2026-11-20T11:00:00+00:00"
+    files = {
+        parent_path: note_text("parent", "Overdue parent", "todo", parent_due).replace(
+            "parent: null\n", "parent: null\ntags: [work, 42]\n"),
+        child_path: note_text("child", "Overdue child", "doing", child_due).replace(
+            "parent: null\n", "parent: parent\ntags: [work]\n"),
+    }
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
+                         env="ARK_CLOCK_BASE=2026-11-21T12:00:05+00:00\n", files=files)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        listed = http.get("/v1/plugins/tasks/tasks")
+        assert listed.status_code == 200, listed.text
+        listed = listed.json()
+        mcp_listed = mcp(server, "tasks_list_tasks", {})
+        assert not mcp_listed.is_error, mcp_listed.content
+        assert json.loads(mcp_listed.content[0].text) == listed
+        today = mcp(server, "tasks_today", {})
+        assert not today.is_error, today.content
+        today = json.loads(today.content[0].text)
+        context_path = "Ark 工作区/tasks/context.md"
+        context = (server.vault / context_path).read_text(encoding="utf-8")
+        reminders = served(server, http)
+
+        unfiltered = http.post("/v1/plugins/tasks/reviews", json={"period": "year"})
+        assert unfiltered.status_code == 200, unfiltered.text
+        unfiltered_note = (server.vault / unfiltered.json()["path"]).read_text(encoding="utf-8")
+        filtered = http.post("/v1/plugins/tasks/reviews", json={"period": "year", "tags": ["work"]})
+        assert filtered.status_code == 200, filtered.text
+        filtered_note = (server.vault / filtered.json()["path"]).read_text(encoding="utf-8")
+
+    assert save_manifest({
+        "tasks": {t["id"]: {"parent": t["parent"], "tags": t["tags"]} for t in listed["tasks"]},
+        "problems": [[p["path"], "tags" in p["error"]] for p in listed["problems"]],
+        "today": [t["id"] for t in today["today"]],
+        "overdue": [t["id"] for t in today["overdue"]],
+        "overdue_context": "## 已逾期" in context and all(
+            title in context for title in ("Overdue parent", "Overdue child")),
+        "reminders": {r["id"]: r["path"] for r in reminders},
+        "task_files_unchanged": all(
+            (server.vault / path).read_bytes() == text.encode("utf-8") for path, text in files.items()),
+        "unfiltered_review_counts_both": "当前逾期 2 · 当前未完成 2" in unfiltered_note,
+        "filtered_review_counts_only_child": (
+            "当前逾期 1 · 当前未完成 1" in filtered_note
+            and "[[child|Overdue child]]" in filtered_note
+            and "[[parent|Overdue parent]]" not in filtered_note),
+    }) == {
+        "tasks": {"parent": {"parent": None, "tags": None},
+                  "child": {"parent": "parent", "tags": ["work"]}},
+        "problems": [[parent_path, True]],
+        "today": [],
+        "overdue": ["parent", "child"],
+        "overdue_context": True,
+        "reminders": {f"parent@{parent_due}": parent_path, f"child@{child_due}": child_path},
+        "task_files_unchanged": True,
+        "unfiltered_review_counts_both": True,
+        "filtered_review_counts_only_child": True,
+    }
 
 
 def test_a_real_due_delivers_once_and_the_confirmation_retires_it(start_serve, save_manifest):
