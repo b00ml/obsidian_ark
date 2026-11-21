@@ -915,9 +915,13 @@ it('renders the served tags as neutral chips on the card in served order, none w
     throw Error(url);
   });
   const container = await mounted(h, 'Tagged card');
-  const chips = [...cardOf(container, 'Tagged card').querySelectorAll('.ark-task-tag')];
+  // the neutral chip carries the plain ark-tasks-tag base only (no variant class),
+  // so :not() over the badge variants counts exactly the tag chips
+  const neutralChips = (card: HTMLElement) =>
+    [...card.querySelectorAll('.ark-tasks-card-meta .ark-tasks-tag:not(.ark-tasks-tag-id):not(.ark-tasks-tag-nodue):not(.ark-tasks-tag-over):not(.ark-tasks-tag-today)')];
+  const chips = neutralChips(cardOf(container, 'Tagged card'));
   expect(chips.map(chip => chip.textContent)).toEqual(['工作', '报告']); // the served order, one chip per tag
-  expect(cardOf(container, 'Untagged card').querySelectorAll('.ark-task-tag').length).toBe(0);
+  expect(neutralChips(cardOf(container, 'Untagged card')).length).toBe(0);
   h.views.dispose();
   expect(saveResult('tasks-view-card-tags', { chipsInOrder: true, noneWithoutTags: true }))
     .toEqual({ chipsInOrder: true, noneWithoutTags: true });

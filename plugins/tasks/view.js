@@ -203,6 +203,7 @@ const VIEW_CSS = `
 .ark-tasks-flow-fill{display:block;height:100%;background:var(--ark-accent);border-radius:var(--ark-radius-pill);min-width:24px;box-sizing:border-box;color:var(--ark-accent-text);font-size:var(--ark-text-xs);text-align:right;line-height:14px;padding-right:6px}
 .ark-tasks-flow-n{color:var(--ark-text-muted);font-size:var(--ark-text-sm);text-align:right}
 .ark-tasks-flow-empty{color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-tasks-flow-note{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-weight:400} /* the muted scope note inside the 精力流向 heading */
 .ark-tasks-dlist{display:flex;flex-direction:column;background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg)}
 .ark-tasks-ditem{display:flex;align-items:center;gap:var(--ark-space-3);padding:var(--ark-space-2) var(--ark-space-3);border-bottom:1px solid var(--ark-border-soft)}
 .ark-tasks-ditem:last-child{border-bottom:none}
@@ -255,7 +256,10 @@ function parseTagsInput(value) {
 
 /** The pure browse predicate: tag membership plus a case-insensitive keyword over
  * title and description (the served note body). Pure front-end computation: browsing
- * never writes. */
+ * never writes. Display-side approximation only: the authority for generated review
+ * records is the backend's `filter_records` (casefold); this board filter mirrors it
+ * with `toLowerCase` — identical for common text, differing only in exotic Unicode
+ * casings, and never a second source of truth. */
 function matchesFilter(task, filter) {
   if (filter.tag !== 'all' && !(task.tags || []).includes(filter.tag)) return false;
   if (filter.query) {
@@ -265,14 +269,20 @@ function matchesFilter(task, filter) {
   return true;
 }
 
-/** The chip vocabulary, derived from the data: distinct tags by occurrence count,
- * descending, ties in first-appearance order (stable sort). */
-function tagCounts(list) {
+/** Tag occurrence counts over a flat list of tag values, descending by count with
+ * ties in first-appearance order (stable sort). The one shared engine for every tag
+ * tally in the view: the filter-chip vocabulary, the year distribution and the
+ * co-occurrence flow. */
+function countTags(values) {
   const counts = new Map();
-  for (const task of list) {
-    for (const tag of task.tags || []) counts.set(tag, (counts.get(tag) || 0) + 1);
-  }
-  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
+  for (const tag of values) counts.set(tag, (counts.get(tag) || 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+/** The chip vocabulary, derived from the data: distinct tags by occurrence count,
+ * descending. */
+function tagCounts(list) {
+  return countTags(list.flatMap(task => task.tags || [])).map(([tag]) => tag);
 }
 
 /** The machine zone offset in the `±HH:MM` spelling the calendar fills in. */
@@ -908,7 +918,7 @@ export function setup(ctx) {
         if (parentTask) meta.append(badge('ark-task-parent-label', '↳ ' + parentTask.title));
         // the user's own tags as neutral chips in served order (per-word coloring is a
         // later ticket; the base badge style is the shared neutral chip look)
-        for (const tag of task.tags || []) meta.append(badge('ark-task-tag', tag));
+        for (const tag of task.tags || []) meta.append(badge(null, tag)); // the neutral chip: the plain ark-tasks-tag base, same family as the other badges
         meta.append(badge('ark-tasks-tag-id', shortId(task.id), String(task.id)));
         card.append(meta);
 
@@ -1296,20 +1306,10 @@ export function setup(ctx) {
         flowHead.append('精力流向 · 标签分布', flowNote);
         let rows;
         if (reviewFilter.tag === 'all') {
-          const counts = new Map();
-          for (const { task } of yearDone) {
-            for (const tag of task.tags || []) counts.set(tag, (counts.get(tag) || 0) + 1);
-          }
-          rows = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+          rows = countTags(yearDone.flatMap(({ task }) => task.tags || []));
           flowNote.textContent = '当年完成数按标签 · 随搜索重算 · 点击标签名可再筛选';
         } else {
-          const co = new Map();
-          for (const { task } of yearDone) {
-            for (const tag of task.tags || []) {
-              if (tag !== reviewFilter.tag) co.set(tag, (co.get(tag) || 0) + 1);
-            }
-          }
-          rows = [...co.entries()].sort((a, b) => b[1] - a[1]);
+          rows = countTags(yearDone.flatMap(({ task }) => (task.tags || []).filter(tag => tag !== reviewFilter.tag)));
           flowNote.textContent = `含「${reviewFilter.tag}」的 ${yearDone.length} 件完成的标签构成 · 点击标签名切换筛选`;
         }
         const flow = el('div', 'ark-tasks-flow');
