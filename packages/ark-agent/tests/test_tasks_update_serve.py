@@ -67,6 +67,42 @@ completed_at: not-a-timestamp
 A malformed completion time.
 """
 
+HAND_TAGGED = """---
+id: hand-tagged
+title: 手工标签
+status: todo
+due_at: null
+parent: null
+tags:
+- 工作
+- 报告
+- 工作
+---
+手写的标签任务（重复项原样保留）。
+"""
+
+HAND_TAGS_BLANK = """---
+id: hand-tags-blank
+title: Blank tag element
+status: todo
+due_at: null
+parent: null
+tags: [工作, '']
+---
+An empty-string tag element.
+"""
+
+HAND_TAGS_SCALAR = """---
+id: hand-tags-scalar
+title: Scalar tags
+status: todo
+due_at: null
+parent: null
+tags: 工作
+---
+tags is a bare string, not a list.
+"""
+
 
 def patch(http, task_id, **changes):
     return http.patch("/v1/plugins/tasks/tasks", json={"id": task_id, **changes})
@@ -456,6 +492,99 @@ start_at: not-a-timestamp
 ---
 A malformed start window.
 """
+
+
+def test_tags_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_manifest):
+    """tags follows the stored-field rules exactly: an explicit list writes it deduplicated
+    in order, null clears it, an absent key leaves the hand list alone byte-wise, a
+    malformed hand value is reported as a problem without guessing, and undo restores."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
+                         files={"Ark 工作区/tasks/hand-tagged.md": HAND_TAGGED,
+                                "Ark 工作区/tasks/hand-tags-blank.md": HAND_TAGS_BLANK,
+                                "Ark 工作区/tasks/hand-tags-scalar.md": HAND_TAGS_SCALAR})
+    hand_path = server.vault / "Ark 工作区/tasks/hand-tagged.md"
+    hand_before = hand_path.read_text(encoding="utf-8")
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        assert sorted(t["id"] for t in listed["tasks"]) == ["hand-tagged"]
+        assert [p["path"] for p in listed["problems"]] == [
+            "Ark 工作区/tasks/hand-tags-blank.md", "Ark 工作区/tasks/hand-tags-scalar.md"]
+        assert all("must be a list of nonempty strings" in p["error"] for p in listed["problems"])
+        assert task_by_id(listed, "hand-tagged")["tags"] == ["工作", "报告"]  # deduped, order kept
+        assert hand_path.read_text(encoding="utf-8") == hand_before  # nothing rewritten
+        untouched_before_updates = hand_path.read_text(encoding="utf-8") == hand_before
+
+        created = http.post("/v1/plugins/tasks/tasks", json={"title": "Board"}).json()
+
+        moved = patch(http, created["id"], tags=["出差", "报告", "出差"])
+        assert moved.status_code == 200, moved.text
+        moved_record = moved.json()
+        moved_text = (server.vault / moved_record["path"]).read_text(encoding="utf-8")
+        assert moved_record["tags"] == ["出差", "报告"]
+        assert "tags:\n- 出差\n- 报告" in moved_text
+
+        refused = patch(http, created["id"], tags=["ok", ""])
+        assert refused.status_code == 400 and "must be a list of nonempty strings" in refused.json()["error"]
+        assert (server.vault / moved_record["path"]).read_text(encoding="utf-8") == moved_text
+
+        cleared = patch(http, created["id"], tags=None)
+        assert cleared.status_code == 200
+        cleared_record = cleared.json()
+        cleared_text = (server.vault / cleared_record["path"]).read_text(encoding="utf-8")
+        assert cleared_record["tags"] is None and "tags: null" in cleared_text
+
+        retitled = patch(http, "hand-tagged", title="改名")
+        assert retitled.status_code == 200, retitled.text
+        retitled_record = retitled.json()
+        retitled_text = hand_path.read_text(encoding="utf-8")
+        assert retitled_record["tags"] == ["工作", "报告"]  # the hand list survives (deduped in the view)
+        # byte-wise: the hand list - duplicate included - survives an unrelated update
+        # (the fixture spells the list in the same block style yaml re-dumps, so only
+        # the title moved; a flow-style hand list would be re-flowed, value intact)
+        assert retitled_text == hand_before.replace("title: 手工标签", "title: 改名")
+
+        via_mcp = mcp(server, "tasks_update_task", {
+            "id": created["id"], "changes": {"tags": ["阅读"]}})
+        assert not via_mcp.is_error
+        mcp_record = json.loads(via_mcp.content[0].text)
+        assert mcp_record["tags"] == ["阅读"]
+
+        snapshots = commits(server, "plugin:tasks")
+        undone = mcp(server, "undo", {"commit": snapshots[0][0][:8]})  # the MCP tags change
+        assert not undone.is_error
+        after_undo = (server.vault / mcp_record["path"]).read_text(encoding="utf-8")
+        assert "阅读" not in after_undo and cleared_text == after_undo
+
+    assert save_manifest({
+        "hand_tasks": sorted(t["id"] for t in listed["tasks"]),
+        "problem_paths": [p["path"] for p in listed["problems"]],
+        "problem_reasons": ["must be a list of nonempty strings" in p["error"]
+                            for p in listed["problems"]],
+        "hand_tags_deduped": task_by_id(listed, "hand-tagged")["tags"],
+        "hand_file_untouched_before_updates": untouched_before_updates,
+        "explicit_update_sets": [moved_record["tags"], "tags:\n- 出差\n- 报告" in moved_text],
+        "invalid_update_refused": [refused.status_code,
+                                   "must be a list of nonempty strings" in refused.json()["error"]],
+        "null_clears_keeps_key": [cleared_record["tags"], "tags: null" in cleared_text],
+        "absent_key_keeps_hand_list_byte_wise": [
+            retitled_record["tags"],
+            retitled_text == hand_before.replace("title: 手工标签", "title: 改名")],
+        "mcp_update_sets": mcp_record["tags"],
+        "undo_restores": [cleared_text == after_undo],
+    }) == {
+        "hand_tasks": ["hand-tagged"],
+        "problem_paths": ["Ark 工作区/tasks/hand-tags-blank.md",
+                          "Ark 工作区/tasks/hand-tags-scalar.md"],
+        "problem_reasons": [True, True],
+        "hand_tags_deduped": ["工作", "报告"],
+        "hand_file_untouched_before_updates": True,
+        "explicit_update_sets": [["出差", "报告"], True],
+        "invalid_update_refused": [400, True],
+        "null_clears_keeps_key": [None, True],
+        "absent_key_keeps_hand_list_byte_wise": [["工作", "报告"], True],
+        "mcp_update_sets": ["阅读"],
+        "undo_restores": [True],
+    }
 
 
 def test_start_at_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_manifest):

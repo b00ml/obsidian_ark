@@ -368,6 +368,111 @@ def test_direct_plugin_calls_own_snapshot_collapse_and_undo(start_serve, tmp_pat
     }
 
 
+TAGGED_TASK = """---
+id: tagged-one
+title: Handwritten tagged task
+status: todo
+due_at: null
+parent: null
+tags: [工作, 报告, 工作]
+---
+Handwritten tagged description.
+"""
+
+TAGGED_OVERDUE = """---
+id: tagged-overdue
+title: Handwritten tagged overdue
+status: todo
+due_at: '2020-01-01T09:00:00+08:00'
+parent: null
+tags: [工作]
+---
+A tagged task whose deadline passed long ago.
+"""
+
+
+def test_tags_set_only_when_explicit_dedup_in_order_and_signals_nothing(start_serve, save_manifest):
+    """tags is a stored organization field: written only when explicitly passed,
+    deduplicated in order, refused when malformed (never guessed or rewritten) -
+    and it never becomes a reminder or a today/overdue signal (due_at stays the
+    only judgment: the tagged overdue task still reminds, tagged undated tasks
+    never appear in today)."""
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
+                         files={"Ark 工作区/tasks/tagged-one.md": TAGGED_TASK,
+                                "Ark 工作区/tasks/tagged-overdue.md": TAGGED_OVERDUE})
+    hand_path = server.vault / "Ark 工作区/tasks/tagged-one.md"
+    hand_before = hand_path.read_text(encoding="utf-8")
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        listed = http.get("/v1/plugins/tasks/tasks").json()
+        hand = next(t for t in listed["tasks"] if t["id"] == "tagged-one")
+        assert hand["tags"] == ["工作", "报告"]  # deduplicated, order kept, file untouched
+        hand_untouched = hand_path.read_text(encoding="utf-8") == hand_before
+
+        tagged = http.post("/v1/plugins/tasks/tasks", json={
+            "title": "打标签任务", "tags": ["工作", "报告", "工作"]})
+        assert tagged.status_code == 200, tagged.text
+        record = tagged.json()
+        assert record["tags"] == ["工作", "报告"]  # deduplicated, order kept
+        text = (server.vault / record["path"]).read_text(encoding="utf-8")
+        assert "tags:\n- 工作\n- 报告" in text
+
+        plain = http.post("/v1/plugins/tasks/tasks", json={"title": "无标签"}).json()
+        assert plain["tags"] is None
+        assert "tags: null" in (server.vault / plain["path"]).read_text(encoding="utf-8")
+
+        before_files, before_commits = vault_files(server), commits(server)
+        refusals = {}
+        bad_bodies = [
+            ("blank element", {"title": "空元素", "tags": ["工作", ""]}),
+            ("blank-ish element", {"title": "空白元素", "tags": ["  "]}),
+            ("typed element", {"title": "类型错", "tags": ["工作", 3]}),
+            ("not a list", {"title": "非列表", "tags": "工作"}),
+        ]
+        for name, body in bad_bodies:
+            response = http.post("/v1/plugins/tasks/tasks", json=body)
+            assert response.status_code == 400, (name, response.status_code, response.text)
+            refusals[name] = response.json()["error"]
+        no_writes = [vault_files(server) == before_files, commits(server) == before_commits]
+
+        via_mcp = mcp(server, "tasks_create_task", {
+            "title": "MCP 标签", "tags": ["阅读", "长线", "阅读"]})
+        assert not via_mcp.is_error, via_mcp.content
+        mcp_record = json.loads(via_mcp.content[0].text)
+        assert mcp_record["tags"] == ["阅读", "长线"]
+
+        # tags are pure organization: the tagged overdue task still lands in today/overdue
+        # and its startup reminder round still serves it, while tagged tasks without a
+        # due time never appear in either
+        today = json.loads(mcp(server, "tasks_today", {}).content[0].text)
+        served = http.get("/v1/plugins/tasks/notifications").json()["notifications"]
+        today_ids = [t["id"] for group in today.values() for t in group]
+
+    assert save_manifest({
+        "hand_tags_deduped_in_response": hand["tags"],
+        "hand_file_untouched": hand_untouched,
+        "explicit_tags_set": record["tags"],
+        "file_carries_the_list": "tags:\n- 工作\n- 报告" in text,
+        "default_is_null": [plain["tags"], "tags: null" in
+                            (server.vault / plain["path"]).read_text(encoding="utf-8")],
+        "refusals_reported": {name: bool(error) for name, error in refusals.items()},
+        "no_writes_from_refusals": no_writes,
+        "mcp_create_sets_tags": mcp_record["tags"],
+        "tagged_overdue_still_reminded": [today_ids, [n["id"] for n in served]],
+    }) == {
+        "hand_tags_deduped_in_response": ["工作", "报告"],
+        "hand_file_untouched": True,
+        "explicit_tags_set": ["工作", "报告"],
+        "file_carries_the_list": True,
+        "default_is_null": [None, True],
+        "refusals_reported": {"blank element": True, "blank-ish element": True,
+                              "typed element": True, "not a list": True},
+        "no_writes_from_refusals": [True, True],
+        "mcp_create_sets_tags": ["阅读", "长线"],
+        "tagged_overdue_still_reminded": [["tagged-overdue"],
+                                          ["tagged-overdue@2020-01-01T09:00:00+08:00"]],
+    }
+
+
 def test_start_at_is_set_only_when_explicit_and_signals_nothing(start_serve, save_manifest):
     """The start window is a stored contract field: set only when passed, carried in
     responses and files, refused when malformed - and it never becomes a reminder or a

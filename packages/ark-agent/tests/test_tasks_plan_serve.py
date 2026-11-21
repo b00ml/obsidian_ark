@@ -48,12 +48,14 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
         for record in plan["tasks"]:
             assert record["status"] == "todo" and record["due_at"] is None and record["parent"] is None
             assert record["start_at"] is None  # no start window is inferred either
+            assert record["tags"] is None  # no organization is inferred either
             assert record["path"].startswith("Ark 工作区/tasks/")
             note = server.vault / record["path"]
             assert note.is_file()
             text = note.read_text(encoding="utf-8")
             assert text.startswith("---\n") and f"id: {record['id']}" in text
-            assert "status: todo" in text and "due_at: null" in text and "parent: null" in text
+            assert ("status: todo" in text and "due_at: null" in text
+                    and "parent: null" in text and "tags: null" in text)
             assert datetime.fromisoformat(record["created_at"]).utcoffset() is not None
             assert record["created_at"] in text  # the shared creation path stamps created_at
         assert plan["tasks"][0]["body"] == "Sections 2 and 4."
@@ -92,9 +94,10 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
     assert save_manifest({
         "goal": plan["goal"],
         "titles": [t["title"] for t in plan["tasks"]],
-        "fields": [{key: record[key] for key in ("status", "due_at", "parent")} for record in plan["tasks"]],
+        "fields": [{key: record[key] for key in ("status", "due_at", "parent", "tags")} for record in plan["tasks"]],
         "created_at_stamped": created_stamped,
-        "note_shape": {"frontmatter": True, "due_at_null": "due_at: null" in text},
+        "note_shape": {"frontmatter": True, "due_at_null": "due_at: null" in text,
+                       "tags_null": "tags: null" in text},
         "model_requests": {"non_streaming": len(requests), "model": requests[0]["model"],
                            "goal_and_constraints_in_prompt": "Prepare the M2B review" in user},
         "snapshot_count": len(commits(server, "plugin:tasks")),
@@ -104,9 +107,9 @@ def test_plan_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, s
     }) == {
         "goal": "Prepare the M2B review",
         "titles": ["Read the M2B spec", "Draft the review outline", "Collect open questions"],
-        "fields": [{"status": "todo", "due_at": None, "parent": None}] * 3,
+        "fields": [{"status": "todo", "due_at": None, "parent": None, "tags": None}] * 3,
         "created_at_stamped": True,
-        "note_shape": {"frontmatter": True, "due_at_null": True},
+        "note_shape": {"frontmatter": True, "due_at_null": True, "tags_null": True},
         "model_requests": {"non_streaming": 1, "model": "fake-chat",
                            "goal_and_constraints_in_prompt": True},
         "snapshot_count": 2,

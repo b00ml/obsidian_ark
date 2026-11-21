@@ -70,6 +70,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         for record in split["tasks"]:
             assert record["status"] == "todo" and record["due_at"] is None  # no deadline is inferred
             assert record["start_at"] is None  # no start window is inferred either
+            assert record["tags"] is None  # no organization is inferred either
             assert record["parent"] == "parent-one"
             assert record["id"] not in ("parent-one", "child-existing")
             assert record["path"].startswith("Ark 工作区/tasks/")
@@ -77,7 +78,8 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
             assert note.is_file()
             text = note.read_text(encoding="utf-8")
             assert text.startswith("---\n") and f"id: {record['id']}" in text
-            assert "status: todo" in text and "due_at: null" in text and "parent: parent-one" in text
+            assert ("status: todo" in text and "due_at: null" in text
+                    and "parent: parent-one" in text and "tags: null" in text)
             assert datetime.fromisoformat(record["created_at"]).utcoffset() is not None
             assert record["created_at"] in text  # the shared creation path stamps created_at
         assert split["tasks"][0]["body"] == "Ask two readers."
@@ -123,7 +125,8 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
     assert save_manifest({
         "parent_fields": {key: split["parent"][key] for key in ("id", "status", "parent")},
         "child_titles": [t["title"] for t in split["tasks"]],
-        "child_fields": [{key: record[key] for key in ("status", "due_at", "parent")} for record in split["tasks"]],
+        "child_fields": [{key: record[key] for key in ("status", "due_at", "parent", "tags")}
+                         for record in split["tasks"]],
         "created_at_stamped": created_stamped,
         "parent_note_untouched": (server.vault / parent_path).read_text(encoding="utf-8") == PARENT_TASK,
         "existing_child_untouched":
@@ -137,7 +140,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
     }) == {
         "parent_fields": {"id": "parent-one", "status": "doing", "parent": None},
         "child_titles": ["Collect review feedback", "Draft the summary"],
-        "child_fields": [{"status": "todo", "due_at": None, "parent": "parent-one"}] * 2,
+        "child_fields": [{"status": "todo", "due_at": None, "parent": "parent-one", "tags": None}] * 2,
         "created_at_stamped": True,
         "parent_note_untouched": True,
         "existing_child_untouched": True,
