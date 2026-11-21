@@ -188,6 +188,22 @@ it('shows the empty state when there are no entries', async () => {
   h.views.dispose();
 });
 
+it('tells the truth about what the submit form accepts: articles and bili videos alike', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(initial));
+    throw Error(url);
+  });
+  const container = await mounted(h);
+  const urlInput = container.querySelector('input.ark-collect-url') as HTMLInputElement;
+  expect(urlInput.placeholder).toBe('粘贴网页文章或 B 站视频链接');
+  const hint = container.querySelector('.ark-collect-hint') as HTMLElement;
+  expect(hint.textContent).toContain('网页文章与 B 站视频链接都可提交'); // both sources, not "coming soon"
+  expect(hint.textContent).toContain('bilibili.com 直链'); // the documented part contract
+  expect(hint.textContent).toContain('短链上的 ?p= 不生效'); // the short-link caveat the service keeps
+  expect(hint.textContent).not.toContain('即将支持'); // the bili pipeline shipped in issue 03
+  h.views.dispose();
+});
+
 it('finds saved entries again after closing and reopening the page', async () => {
   const h = harness(async url => {
     if (url.endsWith('/entries')) return new Response(JSON.stringify(initial));
@@ -340,6 +356,21 @@ it('shows the read failure without inventing entries', async () => {
   h.views.dispose();
   expect(saveResult('collect-view-load-error', { errorShown: true, noFakeEntries: true }))
     .toEqual({ errorShown: true, noFakeEntries: true });
+});
+
+it('replaces the loading placeholder with an explicit error state when the first read fails', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ error: 'service offline' }), { status: 500 });
+    throw Error(url);
+  });
+  const container = await mounted(h, '采集列表读取失败');
+  const list = container.querySelector('.ark-collect-list') as HTMLElement;
+  expect(list.querySelector('.ark-collect-loading')).toBeNull(); // the placeholder did not stick around
+  expect(list.textContent).toContain('采集列表读取失败'); // an explicit error state in the list region
+  expect(container.querySelector('.ark-collect-problem')!.textContent).toContain('service offline');
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(0);
+  expect(container.textContent).not.toContain('没有采集条目'); // an error is not an empty library
+  h.views.dispose();
 });
 
 it('stops answering after disposal', async () => {
@@ -704,6 +735,39 @@ it('splits the library into lifecycle views and keeps search working inside each
     mainListOnlyActive: true, archivedViewShowsOutcome: true, searchInsideArchived: true,
     discardedReasonKept: true,
   });
+});
+
+it('offers no retry for a failed or waiting entry outside the active lifecycle, restore stays', async () => {
+  // the backend refuses a retry on an archived or discarded record (restoring is the
+  // explicit way back), so those views show no retry button - card, row or detail
+  const archivedFailed = { ...failed, id: 'c-999111111111', title: 'Archived broken',
+    lifecycle: 'archived', path: 'Ark 工作区/collect/c-999111111111.md' };
+  const discardedWait = { ...transcribing, id: 'c-999222222222', title: 'Discarded wait',
+    lifecycle: 'discarded', path: 'Ark 工作区/collect/c-999222222222.md' };
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({ entries: [discardedWait, archivedFailed], problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, '主列表没有'); // neither record is in the main list
+  expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0);
+  pickLifecycle(container, 'archived');
+  expect(titles(container)).toEqual(['Archived broken']); // the failed record, reason intact
+  expect(container.textContent).toContain('页面需要登录才能查看');
+  expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0); // card keeps quiet
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  expect(detail.querySelector('.ark-collect-retry-btn')).toBeNull(); // and so does the detail
+  expect(detail.querySelector('.ark-collect-action-restore')).not.toBeNull(); // restore stays
+  pickMode(container, 'button.ark-collect-mode-list');
+  expect(rowTitles(container)).toEqual(['Archived broken']);
+  expect(rows(container)[0].querySelector('.ark-collect-retry-btn')).toBeNull(); // no row retry either
+  pickMode(container, 'button.ark-collect-mode-cards');
+  pickLifecycle(container, 'discarded');
+  expect(titles(container)).toEqual(['Discarded wait']); // a waiting record gets no retry too
+  expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0);
+  expect(container.querySelector('.ark-collect-detail .ark-collect-action-restore')).not.toBeNull();
+  h.views.dispose();
 });
 
 it('archives the selected entry from the detail and restores it back to the main list', async () => {

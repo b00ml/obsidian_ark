@@ -198,7 +198,7 @@ export function setup(ctx) {
       const formRow = el('div', 'ark-collect-form-row');
       const urlInput = document.createElement('input');
       urlInput.className = 'ark-collect-url';
-      urlInput.placeholder = '粘贴网页文章链接';
+      urlInput.placeholder = '粘贴网页文章或 B 站视频链接';
       urlInput.type = 'url';
       const titleInput = document.createElement('input');
       titleInput.className = 'ark-collect-input-title';
@@ -208,7 +208,8 @@ export function setup(ctx) {
       const submitBtn = el('button', 'ark-collect-btn ark-collect-btn-primary ark-collect-submit', '提交链接');
       submitBtn.type = 'button';
       actions.append(submitBtn);
-      form.append(formRow, actions, el('p', 'ark-collect-hint', '提交后立即采集：取回正文并生成一篇摘要笔记；B 站视频采集即将支持。'));
+      form.append(formRow, actions, el('p', 'ark-collect-hint',
+        '提交后立即采集：取回正文并生成一篇摘要笔记；网页文章与 B 站视频链接都可提交，B 站视频建议用 bilibili.com 直链（分 P 用 ?p= 指定，短链上的 ?p= 不生效）。'));
 
       const problem = el('p', 'ark-collect-problem');
       const notice = el('p', 'ark-collect-notice');
@@ -401,36 +402,74 @@ export function setup(ctx) {
         list.replaceChildren(...visible.map(viewMode === 'list' ? renderRow : renderCard));
       }
 
+      /* issue 08: the two renderers share one selectable-node shape - the selected
+         highlight class, click/keyboard selection with its button-and-link guard, and
+         the DOM handle the focus/scroll code finds by entry id after a re-render. */
+      function selectable(node, entry) {
+        if (entry.id === selectedId) node.classList.add('ark-collect-card-selected');
+        node.tabIndex = 0;
+        node.setAttribute('aria-label', entry.title);
+        // the entry id rides the DOM so focus and scroll can find the selected node
+        // after a re-render (mode switch, layer close)
+        node.dataset.entryId = entry.id;
+        const select = () => selectEntry(entry.id);
+        node.onclick = event => {
+          if (event.target && event.target.closest && event.target.closest('button, a')) return;
+          select();
+        };
+        node.onkeydown = event => {
+          if ((event.key === 'Enter' || event.key === ' ') && event.target === node) {
+            event.preventDefault();
+            select();
+          }
+        };
+        return node;
+      }
+
+      /* the status, source and organizing badges are one shared sequence: the card head
+         and the dense row append the same badges in the same order (the category by its
+         name, each tag prefixed so a tag is never mistaken for a category) */
+      function metaBadges(entry) {
+        const badges = [badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
+          badge(null, SOURCE_LABELS[entry.source] || entry.source)];
+        if (entry.category) badges.push(badge('category', entry.category));
+        for (const tag of entry.tags || []) badges.push(badge('tag', `#${tag}`));
+        return badges;
+      }
+
+      /* the linked summary note's open affordance, shared by the card actions and the
+         detail panel: the button through ctx.openNote, or the honest missing-note text
+         when a success record's note is gone */
+      function noteOpen(entry) {
+        if (!entry.note_path) {
+          return el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开');
+        }
+        const open = btn('ark-collect-btn ark-collect-note-btn', '打开笔记');
+        open.onclick = () => ctx.openNote(entry.note_path);
+        return open;
+      }
+
+      /* the source anchor is one shape in both places (card action row and detail head);
+         label and class differ per site, href/target/rel are the same contract */
+      function sourceLink(className, label, url) {
+        const link = document.createElement('a');
+        link.className = className;
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noreferrer';
+        link.textContent = label;
+        return link;
+      }
+
       /* issue 08 list mode: one dense row per entry (title, status, source, time and the
          organizing badges). Same data source and selection semantics as the cards: the
          row is selectable by click or keyboard, its buttons keep working without
          changing the selection, and the selected row carries the shared highlight. */
       function renderRow(entry) {
-        const row = el('article', 'ark-collect-row');
-        if (entry.id === selectedId) row.classList.add('ark-collect-card-selected');
-        row.tabIndex = 0;
-        row.setAttribute('aria-label', entry.title);
-        // the entry id rides the DOM so focus and scroll can find the selected node
-        // after a re-render (mode switch, layer close)
-        row.dataset.entryId = entry.id;
-        const select = () => selectEntry(entry.id);
-        row.onclick = event => {
-          if (event.target && event.target.closest && event.target.closest('button, a')) return;
-          select();
-        };
-        row.onkeydown = event => {
-          if ((event.key === 'Enter' || event.key === ' ') && event.target === row) {
-            event.preventDefault();
-            select();
-          }
-        };
-        row.append(el('span', 'ark-collect-row-title', entry.title),
-          badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
-          badge(null, SOURCE_LABELS[entry.source] || entry.source));
-        if (entry.category) row.append(badge('category', entry.category));
-        for (const tag of entry.tags || []) row.append(badge('tag', `#${tag}`));
-        row.append(el('span', 'ark-collect-row-time', formatTime(entry.created_at)));
-        if (entry.status === 'failed' || entry.status === 'pending') {
+        const row = selectable(el('article', 'ark-collect-row'), entry);
+        row.append(el('span', 'ark-collect-row-title', entry.title), ...metaBadges(entry),
+          el('span', 'ark-collect-row-time', formatTime(entry.created_at)));
+        if (canRetry(entry)) {
           // issue 04's explicit retry rides the dense row too, same button as the cards
           row.append(retryButton(entry));
         }
@@ -438,35 +477,9 @@ export function setup(ctx) {
       }
 
       function renderCard(entry) {
-        const card = el('article', 'ark-collect-card');
-        if (entry.id === selectedId) card.classList.add('ark-collect-card-selected');
-        // selecting a card is bound at creation time (the jsdom-safe form), and the
-        // card's own buttons and links keep working without changing the selection
-        card.tabIndex = 0;
-        card.setAttribute('aria-label', entry.title);
-        // same handle as the list rows: focus and scroll find the selected node by id
-        card.dataset.entryId = entry.id;
-        const select = () => selectEntry(entry.id);
-        card.onclick = event => {
-          if (event.target && event.target.closest && event.target.closest('button, a')) return;
-          select();
-        };
-        card.onkeydown = event => {
-          if ((event.key === 'Enter' || event.key === ' ') && event.target === card) {
-            event.preventDefault();
-            select();
-          }
-        };
+        const card = selectable(el('article', 'ark-collect-card'), entry);
         const head = el('div', 'ark-collect-card-head');
-        // the organizing metadata rides the card too (spec story 7): the category by
-        // its name, each tag prefixed so a tag is never mistaken for a category
-        const metaBadges = [];
-        if (entry.category) metaBadges.push(badge('category', entry.category));
-        for (const tag of entry.tags || []) metaBadges.push(badge('tag', `#${tag}`));
-        head.append(el('h3', 'ark-collect-card-title', entry.title),
-          badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
-          badge(null, SOURCE_LABELS[entry.source] || entry.source),
-          ...metaBadges,
+        head.append(el('h3', 'ark-collect-card-title', entry.title), ...metaBadges(entry),
           el('span', 'ark-collect-card-time', formatTime(entry.created_at)));
         card.append(head, el('p', 'ark-collect-card-url', entry.url));
         if (entry.status === 'failed' && entry.error) {
@@ -477,7 +490,7 @@ export function setup(ctx) {
           // says what is going on; the card claims neither a summary nor a note
           card.append(el('p', 'ark-collect-card-pending', entry.error));
         }
-        if (entry.status === 'failed' || entry.status === 'pending') {
+        if (canRetry(entry)) {
           // issue 04: the explicit retry, on the card for both failed and waiting records
           const actions = el('div', 'ark-collect-card-actions');
           actions.append(retryButton(entry));
@@ -486,21 +499,7 @@ export function setup(ctx) {
         if (entry.status === 'success') {
           if (entry.summary) card.append(el('p', 'ark-collect-card-summary', entry.summary));
           const actions = el('div', 'ark-collect-card-actions');
-          if (entry.note_path) {
-            const open = btn('ark-collect-btn ark-collect-note-btn', '打开笔记');
-            open.onclick = () => ctx.openNote(entry.note_path);
-            actions.append(open);
-          } else {
-            // a success record whose note is gone keeps the entry and says so
-            actions.append(el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开'));
-          }
-          const link = document.createElement('a');
-          link.className = 'ark-collect-card-link';
-          link.href = entry.url; // the source's canonical link, served by the record
-          link.target = '_blank';
-          link.rel = 'noreferrer';
-          link.textContent = '打开原文';
-          actions.append(link);
+          actions.append(noteOpen(entry), sourceLink('ark-collect-card-link', '打开原文', entry.url));
           card.append(actions);
         }
         return card;
@@ -558,12 +557,7 @@ export function setup(ctx) {
           // the lifecycle badge names the state the record sits in, next to the status
           meta.append(badge(null, LIFECYCLE_LABELS[lifecycleOf(entry)] || lifecycleOf(entry)));
         }
-        const link = document.createElement('a');
-        link.className = 'ark-collect-detail-url';
-        link.href = entry.url;
-        link.target = '_blank';
-        link.rel = 'noreferrer';
-        link.textContent = '打开原文 ↗';
+        const link = sourceLink('ark-collect-detail-url', '打开原文 ↗', entry.url);
         detail.replaceChildren(meta, el('h3', 'ark-collect-detail-title', entry.title), link);
         if (entry.status === 'failed' && entry.error) {
           // the service's concrete reason; a failed record never shows a summary here
@@ -577,14 +571,8 @@ export function setup(ctx) {
               el('p', 'ark-collect-detail-summary', entry.summary));
           }
           const noteRow = el('div', 'ark-collect-detail-note');
-          if (entry.note_path) {
-            const open = btn('ark-collect-btn ark-collect-note-btn', '打开笔记');
-            open.onclick = () => ctx.openNote(entry.note_path);
-            noteRow.append(open, el('span', 'ark-collect-detail-note-path', entry.note_path));
-          } else {
-            // a success record whose note is gone keeps the entry and says so
-            noteRow.append(el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开'));
-          }
+          noteRow.append(noteOpen(entry));
+          if (entry.note_path) noteRow.append(el('span', 'ark-collect-detail-note-path', entry.note_path));
           detail.append(noteRow);
         }
         detail.append(organizeEditor(entry), lifecycleActions(entry));
@@ -653,10 +641,17 @@ export function setup(ctx) {
         return box;
       }
 
+      /* the records a retry reaches: failed and waiting entries in the active lifecycle.
+         The backend refuses a retry on an archived or discarded record (restoring is the
+         explicit way back), so those views offer no retry button - the row, the card and
+         the detail panel all keep quiet; a success entry needs no retry and gets none. */
+      const canRetry = entry => (entry.status === 'failed' || entry.status === 'pending')
+        && lifecycleOf(entry) === 'active';
+
       /* the retry button for a failed or waiting record: one PATCH re-runs the source's
          own pipeline on the original entry, the answer is terminal, and while this id's
          retry is in flight the button disables itself into 重试中… instead of faking a
-         local state change; a success entry needs no retry and gets none */
+         local state change */
       function retryButton(entry) {
         const flying = entry.id === retryingId;
         const node = btn('ark-collect-btn ark-collect-retry-btn', flying ? '重试中…' : '重试');
@@ -677,7 +672,7 @@ export function setup(ctx) {
           node.disabled = busy; // one request at a time touches the same record
           return node;
         };
-        if (entry.status === 'failed' || entry.status === 'pending') {
+        if (canRetry(entry)) {
           row.append(retryButton(entry));
         }
         if (lifecycleOf(entry) === 'active') {
@@ -947,7 +942,7 @@ export function setup(ctx) {
         renderManage();
         renderModeToggle();
         const visible = visibleEntries();
-        if (!loaded) return syncDetailLayer(); // still loading (or a failed read): keep the placeholder
+        if (!loaded) return syncDetailLayer(); // still loading (or a failed first read): keep the placeholder / error state
         // selection semantics: keep the selected entry while it stays visible, otherwise
         // move to the first visible one, or none when the visible set is empty
         if (!visible.some(entry => entry.id === selectedId)) {
@@ -964,8 +959,13 @@ export function setup(ctx) {
         try {
           result = await ctx.request('/entries');
         } catch (error) {
-          // a failed reload keeps whatever is already on screen; the reason stays visible
-          if (!disposed) problem.textContent = `采集列表读取失败：${error.message}`;
+          // a failed reload keeps whatever is already on screen; a first read that never
+          // answered swaps the loading placeholder for an explicit error state instead of
+          // leaving the list stuck on 正在读取采集列表… - the reason stays in the problem line
+          if (!disposed) {
+            problem.textContent = `采集列表读取失败：${error.message}`;
+            if (!loaded) list.replaceChildren(el('p', 'ark-collect-empty', '采集列表读取失败'));
+          }
           return;
         }
         if (disposed) return;
