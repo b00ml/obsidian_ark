@@ -11,7 +11,7 @@ from datetime import datetime
 import httpx
 from test_confirmation import ENV, tool_call
 from test_operation_isolation_serve import mcp, turn
-from test_tasks_create_serve import TASK, commits, touched_files, vault_files
+from test_tasks_create_serve import TASK, commits, task_frontmatter, touched_files, vault_files
 
 SPLIT_TOML = (
     '[model]\nchat = "openai/fake-chat"\nchat_api_base = "{api_base}"\n\n'
@@ -79,7 +79,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
             text = note.read_text(encoding="utf-8")
             assert text.startswith("---\n") and f"id: {record['id']}" in text
             assert ("status: todo" in text and "due_at: null" in text
-                    and "parent: parent-one" in text and "tags: null" in text)
+                    and "parent: parent-one" in text)
             assert datetime.fromisoformat(record["created_at"]).utcoffset() is not None
             assert record["created_at"] in text  # the shared creation path stamps created_at
         assert split["tasks"][0]["body"] == "Ask two readers."
@@ -112,6 +112,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
             assert children[record["id"]]["parent"] == "parent-one"
 
         # undo the whole split as one snapshot
+        tags_keys = ["tags" in task_frontmatter(server, child) for child in split["tasks"]]
         created_stamped = all(datetime.fromisoformat(record["created_at"]).utcoffset() is not None
                               and record["created_at"] in (server.vault / record["path"]).read_text(encoding="utf-8")
                               for record in split["tasks"])
@@ -127,6 +128,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         "child_titles": [t["title"] for t in split["tasks"]],
         "child_fields": [{key: record[key] for key in ("status", "due_at", "parent", "tags")}
                          for record in split["tasks"]],
+        "child_tags_keys": tags_keys,
         "created_at_stamped": created_stamped,
         "parent_note_untouched": (server.vault / parent_path).read_text(encoding="utf-8") == PARENT_TASK,
         "existing_child_untouched":
@@ -141,6 +143,7 @@ def test_split_via_external_mcp_one_snapshot_then_undo(start_serve, fake_model, 
         "parent_fields": {"id": "parent-one", "status": "doing", "parent": None},
         "child_titles": ["Collect review feedback", "Draft the summary"],
         "child_fields": [{"status": "todo", "due_at": None, "parent": "parent-one", "tags": None}] * 2,
+        "child_tags_keys": [False] * 2,
         "created_at_stamped": True,
         "parent_note_untouched": True,
         "existing_child_untouched": True,

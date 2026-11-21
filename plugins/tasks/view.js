@@ -243,12 +243,42 @@ const VIEW_CSS = `
 const pad2 = n => String(n).padStart(2, '0');
 const DUE_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|z|[+-]\d{2}:?\d{2})?/;
 
-/** The comma-separated form input as the tags list the contract takes: trimmed,
- * nonempty parts in order; an empty list goes out as null (= "no tags", like due_at).
- * Dedupe stays the backend's parse rule, so the form sends what was typed. */
+/** Commas separate ordinary tags; a JSON string is one exact tag, including commas,
+ * quotes, newlines, or meaningful edge whitespace. */
 function parseTagsInput(value) {
-  const tags = String(value || '').split(',').map(tag => tag.trim()).filter(tag => tag !== '');
+  const text = String(value || '');
+  const tags = [];
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (i >= text.length) break;
+    if (text[i] === '"') {
+      let end = i + 1;
+      for (; end < text.length; end++) {
+        if (text[end] === '\\') { end++; continue; }
+        if (text[end] === '"') break;
+      }
+      if (end >= text.length) throw new Error('标签中的 JSON 字符串未闭合');
+      let tag;
+      try { tag = JSON.parse(text.slice(i, end + 1)); }
+      catch { throw new Error('标签不是有效的 JSON 字符串'); }
+      i = end + 1;
+      while (i < text.length && /\s/.test(text[i])) i++;
+      if (i < text.length && text[i] !== ',') throw new Error('JSON 标签后须使用逗号分隔');
+      tags.push(tag); // the backend validates literal tag values, including whitespace
+    } else {
+      const end = text.indexOf(',', i);
+      const tag = text.slice(i, end < 0 ? text.length : end).trim();
+      if (tag) tags.push(tag);
+      i = end < 0 ? text.length : end;
+    }
+    if (text[i] === ',') i++;
+  }
   return tags.length ? tags : null;
+}
+
+function formatTagsInput(tags) {
+  return (tags || []).map(tag => /[,"\r\n]|^\s|\s$/.test(tag) ? JSON.stringify(tag) : tag).join(', ');
 }
 
 // KEYWORD_UNICODE is prepended by the existing asset response from the serving runtime.
@@ -875,7 +905,7 @@ export function setup(ctx) {
         fields.start.value = task.start_at || ''; // no start_at (or null) = an empty field
         fields.due.value = task.due_at || '';
         fields.description.value = task.body || ''; // the backend serves the note body as `body`
-        fields.tags.value = (task.tags || []).join(', '); // the comma list as served, deduped by the backend
+        fields.tags.value = formatTagsInput(task.tags);
         const others = tasks.filter(other => other.id !== task.id);
         const options = others.map(other => {
           const option = document.createElement('option');
@@ -992,7 +1022,10 @@ export function setup(ctx) {
           // value or null (cleared) is sent explicitly, an untouched field omits the
           // key so the backend's "key absent = no change" semantics leave the file alone
           if (editorStart.value !== (task.start_at || '')) body.start_at = editorStart.value || null;
-          if (editorTags.value !== (task.tags || []).join(', ')) body.tags = parseTagsInput(editorTags.value);
+          if (editorTags.value !== formatTagsInput(task.tags)) {
+            try { body.tags = parseTagsInput(editorTags.value); }
+            catch (error) { problem.textContent = `标签格式无效：${error.message}`; return; }
+          }
           try {
             await patch(body);
             await load();
