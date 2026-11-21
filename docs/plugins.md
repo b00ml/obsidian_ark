@@ -50,6 +50,18 @@ parent: null
 
 `plan_tasks` 与 `split_task` 需要聊天模型与 `[budget.agent]` 预算，用量计入与对话共享的预算；未配置模型或预算耗尽时明确报错，不产生虚假成功。手工创建、编辑、查询与提醒不依赖模型。
 
+## collect 插件
+
+采集条目存为 `<data_dir>/collect/` 下的笔记，每条一个 Markdown 文件，frontmatter 记 `id`、`url`（用户提交的链接，原样保留）、`title`（非空）、`source`、`status`、`created_at`（带 UTC 偏移），正文暂空；所有笔记都按条目解析，解析失败的进 `problems` 报告、不改写。`id` 与文件名为 `c-<身份串 sha256 前 12 位>`；当前没有保留名文件（后续票新增时在此更新）。
+
+- 来源身份：网页文章按规范化链接识别——scheme 与 host 大小写归一、空路径归一为 `/`、去掉页内片段与跟踪参数（`utm_*` 前缀及 `fbclid`、`gclid`、`msclkid`、`igshid`、`mc_cid`、`mc_eid`、`_ga`），其余查询参数保留且与顺序无关；跟踪参数集合只按公认的广告追踪名扩充，不猜测。身份串每次从存量的 `url` 现算，规范化规则的演进自动生效。
+- 去重与并发：重复提交（含仅跟踪参数或页内片段不同的链接）返回既有记录，响应带 `created: false`，不创建第二份笔记、不触发采集、不伪报摘要；并发提交的原子性由「身份串即文件名 + Core `write mode="create"` 在写入锁内的存在性检查」保证，写入被拒的一方回读并返回胜者的记录。
+- 拒绝路径：非 http(s) 链接、缺失或空白 `url`、空白 `title` 一律 400 `{"error": ...}` 且不写入；B 站链接（`bilibili.com`、`b23.tv` 及其子域）明确拒绝，说明 Collect 目前只接受网页文章链接。拒绝请求不留快照。
+- 状态枚举 `pending`/`processing`/`success`/`failed` 与来源枚举 `article`/`bili` 已进 schema；首版只写 `pending` 与 `article`，提取与摘要落地后其余值才开始驱动行为。
+- 插件 HTTP：`GET /v1/plugins/collect/entries` 列出条目（`entries` 最新在前、同刻按 id，附 `problems`），`POST /v1/plugins/collect/entries` 创建或定位（body `{"url", "title"}`，`title` 可空且键总在；缺省时从链接路径末段解码推导展示标题，推导不出回落到 host）。两条路由一律返回 vault 相对路径，前端不反拼数据目录前缀。
+- 暂无 MCP 工具：当前唯一消费者是 Obsidian 采集视图；agent 或其他宿主接入时再按需注册，届时复用同一来源身份与去重规则。
+- Obsidian 采集视图：提交表单（链接必填、标题可选，Enter 提交）+ 条目列表（标题、来源与状态徽标、采集时间、链接）；提交失败保留输入并显示服务返回的原因；重复提交显示「已存在相同来源的采集条目，已定位到原记录（待处理），尚未生成摘要」；读取失败保留已显示的条目并给出可读原因，空列表有明确空态。
+
 ## 插件设置
 
 插件在代码中声明设置项（类型限 string/number/boolean，含默认值与说明），宿主自动提供 `GET/PUT /v1/plugins/<name>/settings`；Obsidian 设置页按声明生成输入块。保存写入本插件数据目录的 `settings.md` frontmatter，可手改、可撤销；笔记缺失或类型不符时读取默认值。程序不改写 `ark.toml`。tasks 首版未声明任何设置项。

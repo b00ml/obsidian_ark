@@ -1,0 +1,5 @@
+name = "collect"
+version = "0.1.0"
+requires_ark = "0.1"
+backend = "backend.py:setup"
+frontend = "view.js"
