@@ -20,6 +20,7 @@ from mcp.types import ToolAnnotations
 from starlette.responses import FileResponse, JSONResponse
 
 from ark_core import history
+from ark_core.identity import code_identity
 from ark_core.inprocess import connect_inprocess
 from ark_core.paths import PathGuardError, resolve_in_vault
 from ark_agent.scheduling import Scheduler
@@ -747,12 +748,15 @@ class PluginHost:
 
         `ark serve` is a foreground process whose stdout is its service log; the same
         facts are otherwise only served on /v1/plugins, `ark plugins` and the settings
-        page, none of which a headless start reads.
+        page, none of which a headless start reads. The line ends with the code identity
+        (the git short hash of the source tree, `unknown` when it cannot be determined):
+        two retro incidents were misdiagnosed because a long-lived process outlived its
+        deployment and nothing said which code it ran.
         """
         enabled = [p.name for p in self.plugins if p.state == "enabled"]
         failed = [f"{p.name} ({p.error})" for p in self.plugins if p.state == "error"]
         print(f"plugins: discovered {len(self.plugins)} {[p.name for p in self.plugins]}, "
-              f"enabled {enabled}, failed {failed}", flush=True)
+              f"enabled {enabled}, failed {failed}, code {code_identity()}", flush=True)
 
     def _context_entries(self):
         """Vault-relative context files of enabled plugins that publish one, in enable order.

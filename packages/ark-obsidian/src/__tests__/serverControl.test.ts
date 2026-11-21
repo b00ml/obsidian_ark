@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isServeRunning, readLogTail, stopServe } from '../serverControl';
+import { Notice } from './fixtures/obsidian';
 
 /**
  * `stopServe` is the dangerous half of the lifecycle: it runs `taskkill /T /F`. These tests pin
@@ -129,5 +130,34 @@ describe('serialized lifecycle', () => {
     await expect(slow).rejects.toThrow('boom');
     expect(await next).toBe('ok');
     expect(order).toEqual(['first', 'second']);
+  });
+});
+
+describe('startServe adopt path', () => {
+  it('raises a notice that the running instance was taken over, not replaced', async () => {
+    const vault = mkdtempSync(join(tmpdir(), 'ark-vault-'));
+    try {
+      writeFileSync(join(vault, '.env'), 'ARK_TOKEN=test-token\n', 'utf-8');
+      // A healthy serve answers /v1/models; the port is otherwise unused, so nothing else
+      // in the adopt path has to run.
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async () => new Response('{}', { status: 200 })) as typeof fetch;
+      try {
+        const { startServe } = await import('../serverControl');
+        const outcome = await startServe({
+          projectDir: '',
+          python: '',
+          vaultPath: vault,
+          token: '',
+          serverUrl: 'http://127.0.0.1:8799',
+        });
+        expect(outcome.status).toBe('already-running');
+        expect(Notice.shown.some((message) => message.includes('未替换'))).toBe(true);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    } finally {
+      rmSync(vault, { recursive: true, force: true });
+    }
   });
 });
