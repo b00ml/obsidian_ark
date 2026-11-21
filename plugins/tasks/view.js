@@ -50,6 +50,7 @@ const VIEW_CSS = `
 .ark-tasks-create-row{display:grid;grid-template-columns:1fr 280px 280px;gap:var(--ark-space-2);margin-bottom:var(--ark-space-2)}
 .ark-tasks-create input,.ark-tasks-create textarea{width:100%;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-2);font:inherit;transition:border-color var(--ark-motion)}
 .ark-tasks-create textarea{grid-column:1/-1;resize:vertical;min-height:56px}
+.ark-task-tags{grid-column:1/-1} /* tags input spans the form row in both the create form and the editor */
 .ark-tasks-create input:focus,.ark-tasks-create textarea:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
 .ark-tasks-create-actions{display:flex;justify-content:flex-end;gap:var(--ark-space-2)}
 
@@ -208,6 +209,14 @@ const VIEW_CSS = `
 
 const pad2 = n => String(n).padStart(2, '0');
 const DUE_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|z|[+-]\d{2}:?\d{2})?/;
+
+/** The comma-separated form input as the tags list the contract takes: trimmed,
+ * nonempty parts in order; an empty list goes out as null (= "no tags", like due_at).
+ * Dedupe stays the backend's parse rule, so the form sends what was typed. */
+function parseTagsInput(value) {
+  const tags = String(value || '').split(',').map(tag => tag.trim()).filter(tag => tag !== '');
+  return tags.length ? tags : null;
+}
 
 /** The machine zone offset in the `±HH:MM` spelling the calendar fills in. */
 function tzOffsetString(date) {
@@ -499,7 +508,10 @@ export function setup(ctx) {
       const createDue = document.createElement('input');
       createDue.className = 'ark-task-due ark-tasks-due-input';
       createDue.placeholder = '截止时间（可选，点选日历或手填带 UTC 偏移的 ISO 时间）';
-      createRow.append(createTitle, createStart, createDue);
+      const createTags = document.createElement('input');
+      createTags.className = 'ark-task-tags'; // a plain text input, no calendar
+      createTags.placeholder = '标签（可选，逗号分隔，如：工作, 报告）';
+      createRow.append(createTitle, createStart, createDue, createTags);
       const createDesc = document.createElement('textarea');
       createDesc.className = 'ark-task-description';
       createDesc.placeholder = '描述（可选）';
@@ -701,17 +713,19 @@ export function setup(ctx) {
       /* --------------------------------------------------------------- board -- */
       function openEditor(card, task) {
         const editor = card.querySelector('.ark-task-editor');
-        const fields = {
-          title: editor.querySelector('input.ark-task-title'),
-          start: editor.querySelector('input.ark-task-start'),
-          due: editor.querySelector('input.ark-task-due'),
-          parent: editor.querySelector('select.ark-task-parent'),
-          description: editor.querySelector('textarea.ark-task-description'),
-        };
-        fields.title.value = task.title || '';
-        fields.start.value = task.start_at || ''; // no start_at (or null) = an empty field
-        fields.due.value = task.due_at || '';
-        fields.description.value = task.body || ''; // the backend serves the note body as `body`
+      const fields = {
+        title: editor.querySelector('input.ark-task-title'),
+        start: editor.querySelector('input.ark-task-start'),
+        due: editor.querySelector('input.ark-task-due'),
+        parent: editor.querySelector('select.ark-task-parent'),
+        description: editor.querySelector('textarea.ark-task-description'),
+        tags: editor.querySelector('input.ark-task-tags'),
+      };
+      fields.title.value = task.title || '';
+      fields.start.value = task.start_at || ''; // no start_at (or null) = an empty field
+      fields.due.value = task.due_at || '';
+      fields.description.value = task.body || ''; // the backend serves the note body as `body`
+      fields.tags.value = (task.tags || []).join(', '); // the comma list as served, deduped by the backend
         const others = tasks.filter(other => other.id !== task.id);
         const options = others.map(other => {
           const option = document.createElement('option');
@@ -761,6 +775,9 @@ export function setup(ctx) {
         else if (task.status !== 'done') meta.append(badge('ark-tasks-tag-nodue', '无截止 · 不提醒'));
         const parentTask = tasks.find(other => other.id === task.parent);
         if (parentTask) meta.append(badge('ark-task-parent-label', '↳ ' + parentTask.title));
+        // the user's own tags as neutral chips in served order (per-word coloring is a
+        // later ticket; the base badge style is the shared neutral chip look)
+        for (const tag of task.tags || []) meta.append(badge('ark-task-tag', tag));
         meta.append(badge('ark-tasks-tag-id', shortId(task.id), String(task.id)));
         card.append(meta);
 
@@ -776,6 +793,9 @@ export function setup(ctx) {
         const editorStart = document.createElement('input');
         editorStart.className = 'ark-task-start ark-tasks-due-input'; // same delegated calendar as the due input
         editorStart.placeholder = '无开始';
+        const editorTags = document.createElement('input');
+        editorTags.className = 'ark-task-tags'; // a plain text input, no calendar
+        editorTags.placeholder = '标签（逗号分隔）';
         const editorParent = document.createElement('select');
         editorParent.className = 'ark-task-parent';
         const editorDesc = document.createElement('textarea');
@@ -785,7 +805,7 @@ export function setup(ctx) {
         const cancel = btn('ark-tasks-btn ark-tasks-btn-ghost ark-task-cancel', '取消');
         const save = btn('ark-tasks-btn ark-tasks-btn-primary ark-task-save', '保存');
         actions.append(cancel, save);
-        editor.append(editorTitle, editorDue, editorStart, editorParent, editorDesc, actions);
+        editor.append(editorTitle, editorDue, editorStart, editorTags, editorParent, editorDesc, actions);
         card.append(editor);
 
         card.onclick = event => {
@@ -818,10 +838,11 @@ export function setup(ctx) {
             parent: editorParent.value || null,
             description: editorDesc.value,
           };
-          // start_at rides only when the user actually changed it: a new value or
-          // null (cleared) is sent explicitly, an untouched field omits the key so
-          // the backend's "key absent = no change" semantics leave the file alone
+          // start_at and tags ride only when the user actually changed them: a new
+          // value or null (cleared) is sent explicitly, an untouched field omits the
+          // key so the backend's "key absent = no change" semantics leave the file alone
           if (editorStart.value !== (task.start_at || '')) body.start_at = editorStart.value || null;
+          if (editorTags.value !== (task.tags || []).join(', ')) body.tags = parseTagsInput(editorTags.value);
           try {
             await patch(body);
             await load();
@@ -1132,12 +1153,14 @@ export function setup(ctx) {
               start_at: createStart.value || null, // null = no start; the key always rides, like due_at
               due_at: createDue.value || null,
               description: createDesc.value || null,
+              tags: parseTagsInput(createTags.value), // array or null; the key always rides
             }),
           });
           createTitle.value = '';
           createStart.value = '';
           createDue.value = '';
           createDesc.value = '';
+          createTags.value = '';
           create.hidden = true;
           await load();
         } catch (error) {

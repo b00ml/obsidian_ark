@@ -85,8 +85,8 @@ it('creates a task from the collapsed form through the plugin API and shows it a
   await vi.waitFor(() => expect(container.textContent).toContain('Form task'));
   expect(created).not.toBeNull();
   expect(created!.method).toBe('POST');
-  // start_at rides along like due_at: always present, null means "no start"
-  expect(JSON.parse(created!.body)).toEqual({ title: 'Form task', start_at: '2026-11-19T08:30:00+08:00', due_at: '2026-11-20T09:00:00+08:00', description: 'From the form.' });
+  // start_at rides along like due_at: always present, null means "no start"; tags too
+  expect(JSON.parse(created!.body)).toEqual({ title: 'Form task', start_at: '2026-11-19T08:30:00+08:00', due_at: '2026-11-20T09:00:00+08:00', description: 'From the form.', tags: null });
   expect((container.querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('');
   expect(form().hidden).toBe(true);
   expect(container.textContent).not.toContain('任务创建失败');
@@ -131,7 +131,7 @@ it('submits the create form with Enter and closes it with Escape keeping the val
   title.value = 'Quick task';
   title.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await vi.waitFor(() => expect(container.textContent).toContain('Quick task'));
-  expect(JSON.parse(created!)).toEqual({ title: 'Quick task', start_at: null, due_at: null, description: null });
+  expect(JSON.parse(created!)).toEqual({ title: 'Quick task', start_at: null, due_at: null, description: null, tags: null });
 
   // Escape closes the form again, keeping what was typed so nothing is lost
   (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click();
@@ -144,6 +144,40 @@ it('submits the create form with Enter and closes it with Escape keeping the val
 });
 
 const dragged = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, parent: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
+
+it('sends tags from the create form: comma input becomes the trimmed array, empty input null', async () => {
+  let created: { body: string; method: string } | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'POST') {
+      created = { body: String(init.body), method: init.method };
+      return new Response(JSON.stringify({ id: 'tagged', title: 'Tagged task', status: 'todo', due_at: null, tags: ['工作', '报告'], path: 'Ark 工作区/tasks/tagged.md' }));
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(initial));
+    throw Error(url);
+  });
+  const container = await mounted(h);
+  (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click();
+  const input = (selector: string) => container.querySelector(selector) as HTMLInputElement;
+  input('input.ark-task-title').value = 'Tagged task';
+  input('input.ark-task-tags').value = '工作, 报告 ,工作';
+  (container.querySelector('button.ark-task-create') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(created).not.toBeNull());
+  // tags rides along like due_at: always present, the comma list split into trimmed parts
+  // (dedupe is the backend's parse rule, the form sends what was typed)
+  expect(JSON.parse(created!.body)).toEqual({ title: 'Tagged task', start_at: null, due_at: null, description: null, tags: ['工作', '报告', '工作'] });
+
+  // empty input = null: still present in the payload, mirroring due_at/start_at
+  created = null;
+  (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click(); // the form closed after the create
+  input('input.ark-task-title').value = 'Second task';
+  input('input.ark-task-tags').value = '   ';
+  (container.querySelector('button.ark-task-create') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(created).not.toBeNull());
+  expect(JSON.parse(created!.body)).toEqual({ title: 'Second task', start_at: null, due_at: null, description: null, tags: null });
+  h.views.dispose();
+  expect(saveResult('tasks-view-create-tags', { listParsed: true, emptyNull: true, alwaysPresent: true }))
+    .toEqual({ listParsed: true, emptyNull: true, alwaysPresent: true });
+});
 
 function column(container: HTMLElement, state: string): HTMLElement {
   return container.querySelector(`.ark-tasks-board section[data-state="${state}"]`) as HTMLElement;
@@ -700,6 +734,80 @@ it('sends start_at in the editor patch only when it changed: new value, null on 
   expect('start_at' in untouched).toBe(false);
   expect(untouched).toEqual(base);
   h.views.dispose();
+});
+
+it('sends tags in the editor patch only when changed: new list, null on clear, key omitted when untouched', async () => {
+  let tags: string[] | null = ['工作', '报告'];
+  let patched: string | null = null;
+  const task = () => ({ id: 'g', title: 'Tagged task', status: 'doing',
+    due_at: '2026-11-25T18:00:00+08:00', tags, parent: null, body: 'Tagged body.',
+    path: 'Ark 工作区/tasks/g.md' });
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'PATCH') {
+      const body = JSON.parse(String(init.body)) as { tags?: string[] | null };
+      if (body.tags !== undefined) tags = body.tags; // the backend writes only an explicit key
+      patched = JSON.stringify(body);
+      return new Response(JSON.stringify(task()));
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify({ tasks: [task()], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Tagged task');
+  const saveWith = async (mutate: (input: HTMLInputElement) => void): Promise<Record<string, unknown>> => {
+    const card = cardOf(container, 'Tagged task');
+    card.click();
+    const editor = card.querySelector('.ark-task-editor') as HTMLElement;
+    expect(editor.hidden).toBe(false);
+    mutate(editor.querySelector('input.ark-task-tags') as HTMLInputElement);
+    (editor.querySelector('button.ark-task-save') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(patched).not.toBeNull());
+    await vi.waitFor(() => expect(container.querySelector('.ark-task-card.editing')).toBeNull()); // re-rendered from the save
+    const payload = JSON.parse(patched!) as Record<string, unknown>;
+    patched = null;
+    return payload;
+  };
+  const base = { id: 'g', title: 'Tagged task', due_at: '2026-11-25T18:00:00+08:00', parent: null, description: 'Tagged body.' };
+
+  // the editor refills the comma list from the served tags
+  const card = cardOf(container, 'Tagged task');
+  card.click();
+  const refill = card.querySelector('.ark-task-editor') as HTMLElement;
+  expect((refill.querySelector('input.ark-task-tags') as HTMLInputElement).value).toBe('工作, 报告');
+  (refill.querySelector('button.ark-task-cancel') as HTMLButtonElement).click();
+
+  // changed: the patch carries the new array
+  const changed = await saveWith(input => { input.value = '出差, 报告'; });
+  expect(changed).toEqual({ ...base, tags: ['出差', '报告'] });
+
+  // cleared (emptied): the patch carries null to clear
+  const cleared = await saveWith(input => { input.value = ''; });
+  expect(cleared).toEqual({ ...base, tags: null });
+
+  // untouched: the key is omitted entirely — the backend's "key absent = no change"
+  const untouched = await saveWith(() => {});
+  expect('tags' in untouched).toBe(false);
+  expect(untouched).toEqual(base);
+  h.views.dispose();
+  expect(saveResult('tasks-view-edit-tags', { changedList: true, nullClears: true, omittedUntouched: true }))
+    .toEqual({ changedList: true, nullClears: true, omittedUntouched: true });
+});
+
+it('renders the served tags as neutral chips on the card in served order, none without tags', async () => {
+  const tagged = { tasks: [
+    { id: 't1', title: 'Tagged card', status: 'todo', due_at: null, tags: ['工作', '报告'], body: '', path: 'Ark 工作区/tasks/t1.md' },
+    { id: 't2', title: 'Untagged card', status: 'todo', due_at: null, tags: null, body: '', path: 'Ark 工作区/tasks/t2.md' },
+  ], problems: [] };
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(tagged));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Tagged card');
+  const chips = [...cardOf(container, 'Tagged card').querySelectorAll('.ark-task-tag')];
+  expect(chips.map(chip => chip.textContent)).toEqual(['工作', '报告']); // the served order, one chip per tag
+  expect(cardOf(container, 'Untagged card').querySelectorAll('.ark-task-tag').length).toBe(0);
+  h.views.dispose();
+  expect(saveResult('tasks-view-card-tags', { chipsInOrder: true, noneWithoutTags: true }))
+    .toEqual({ chipsInOrder: true, noneWithoutTags: true });
 });
 
 /* ---------------------- 工作台（布局 A）：折叠区 / 周月年 / 生成按钮 ---------------------- */

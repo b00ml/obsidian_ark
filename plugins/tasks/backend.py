@@ -30,6 +30,26 @@ def parse_offset_at(value, field):
     return stamp
 
 
+def parse_tags(value, field):
+    """Nonempty distinct strings in order, refused rather than guessed; `field` names it in errors.
+
+    Values are kept verbatim - never stripped or rewritten - so a hand-written
+    vocabulary survives exactly as the user spelled it; only blank (whitespace-only)
+    elements and non-string elements are refused. An empty list is valid and means
+    "no tags" just like null."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a list of nonempty strings or null")
+    tags = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field} must be a list of nonempty strings or null")
+        if item not in tags:
+            tags.append(item)
+    return tags
+
+
 def _split(text):
     """Raw frontmatter properties and body of a note; both sides of one contract."""
     lines = text.splitlines(keepends=True)
@@ -55,6 +75,7 @@ def parse_task(text, path):
     start = parse_offset_at(props.get("start_at"), "start_at")
     created = parse_offset_at(props.get("created_at"), "created_at")
     completed = parse_offset_at(props.get("completed_at"), "completed_at")
+    tags = parse_tags(props.get("tags"), "tags")
     parent = props.get("parent")
     if parent is not None and (not isinstance(parent, str) or not parent.strip()):
         raise ValueError("parent must be a task ID or null")
@@ -63,6 +84,7 @@ def parse_task(text, path):
             "start_at": None if start is None else start.isoformat(),
             "created_at": None if created is None else created.isoformat(),
             "completed_at": None if completed is None else completed.isoformat(),
+            "tags": tags,
             "path": path, "body": body}
 
 
@@ -107,12 +129,13 @@ def _new_id(existing):
     raise ValueError("could not generate an unused task ID")
 
 
-async def create_task(vault, title, due_at, description, parent=None, start_at=None):
+async def create_task(vault, title, due_at, description, parent=None, start_at=None, tags=None):
     """Create one task note: system ID, default todo, explicit-offset due time, body description.
 
     `parent` is an internal seam for split_task; the public create entry always starts
-    orphans. `start_at` is only written when the caller passes one (plan and split never
-    do - no start window is inferred); the reminder contract stays due_at's alone.
+    orphans. `start_at` and `tags` are only written when the caller passes one (plan and
+    split never do - no start window and no organization is inferred); the reminder
+    contract stays due_at's alone.
     """
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title must be nonempty text")
@@ -124,7 +147,8 @@ async def create_task(vault, title, due_at, description, parent=None, start_at=N
               "title": title.strip(), "status": "todo",
               "due_at": None if due is None else due.isoformat(), "parent": parent,
               "start_at": None if start is None else start.isoformat(),
-              "created_at": datetime.now().astimezone().isoformat()}
+              "created_at": datetime.now().astimezone().isoformat(),
+              "tags": parse_tags(tags, "tags")}
     body = "" if description is None else description
     note = f"---\n{yaml.safe_dump(record, sort_keys=False, allow_unicode=True)}---\n{body}"
     path = await vault.write(f"{record['id']}.md", note)
@@ -142,7 +166,8 @@ async def update_task(vault, task_id, changes):
         raise ValueError("id must be a task ID")
     if not isinstance(changes, dict) or not changes:
         raise ValueError("changes must be a nonempty object of fields to change")
-    unknown = sorted(set(changes) - {"title", "status", "due_at", "start_at", "parent", "description"})
+    unknown = sorted(set(changes) - {"title", "status", "due_at", "start_at", "parent",
+                                     "description", "tags"})
     if unknown:
         raise ValueError(f"unknown change fields: {unknown}")
     tasks = (await list_tasks(vault))["tasks"]
@@ -171,6 +196,10 @@ async def update_task(vault, task_id, changes):
     if "start_at" in changes:
         start = parse_offset_at(changes["start_at"], "start_at")
         updates["start_at"] = None if start is None else start.isoformat()
+    if "tags" in changes:
+        # explicit list writes it deduplicated in order, null clears to `tags: null`,
+        # an absent key leaves the hand-written list alone
+        updates["tags"] = parse_tags(changes["tags"], "tags")
     if "parent" in changes:
         parent = changes["parent"]
         if parent is not None:
@@ -493,8 +522,8 @@ async def setup(ctx):
         "each judged by the task's own UTC offset and sorted by due time then ID. Read "
         "only; no model, no writes. Tasks without a due time stay in the full listing."))
 
-    async def create(title, due_at=None, description=None, start_at=None) -> dict:
-        record = await create_task(ctx.vault, title, due_at, description, start_at=start_at)
+    async def create(title, due_at=None, description=None, start_at=None, tags=None) -> dict:
+        record = await create_task(ctx.vault, title, due_at, description, start_at=start_at, tags=tags)
         await sync_today(ctx)
         return record
 
@@ -506,7 +535,8 @@ async def setup(ctx):
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
         record = await create_task(ctx.vault, data.get("title"), data.get("due_at"),
-                                   data.get("description"), start_at=data.get("start_at"))
+                                   data.get("description"), start_at=data.get("start_at"),
+                                   tags=data.get("tags"))
         await sync_today(ctx)
         return record
 
@@ -514,7 +544,9 @@ async def setup(ctx):
         "Create a Markdown task in the vault. Returns the task ID, note path and final fields. "
         "The system generates the ID; the task starts as todo; `due_at` and `start_at` are "
         "optional and must carry an explicit UTC offset (start_at is the board's start window, "
-        "never a reminder time); the description becomes the note body."))
+        "never a reminder time); `tags` is an optional list of nonempty strings (the user's own "
+        "organization words, kept verbatim, deduplicated in order); the description becomes the "
+        "note body."))
     ctx.http("/tasks", http_create, method="POST")
 
     async def update(id: str, changes: dict) -> dict:
@@ -538,7 +570,8 @@ async def setup(ctx):
         "Update one Markdown task by `id`. `changes` holds only the fields to move: title, "
         "status (todo/doing/done), due_at (offset ISO timestamp; null clears it), start_at "
         "(offset ISO timestamp; null clears it; absent leaves it alone), parent (an existing "
-        "task ID; null clears it), description (the note body; null clears it). Unknown "
+        "task ID; null clears it), description (the note body; null clears it), tags (a list "
+        "of nonempty strings; null clears it; absent leaves the list alone). Unknown "
         "frontmatter and other parts of the note are kept. Returns the saved task fields "
         "read back from the file."))
     ctx.http("/tasks", http_update, method="PATCH")
