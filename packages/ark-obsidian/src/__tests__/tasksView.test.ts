@@ -827,6 +827,33 @@ it('renders the week overlay: continuous doing bars, lane packing and the honest
   h.views.dispose();
 });
 
+/* ticket 06 end-to-end: a task created with a start_at window (start Tue 11-17,
+ * due Fri 11-20) must stretch across the day columns from its real start day —
+ * the entry the create form and the editor now feed. */
+it('lays a doing bar across the days from start_at to due_at in the week overlay', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify({ tasks: [
+      { id: 'x', title: 'Cross-day stretch', status: 'doing',
+        due_at: `2026-11-20T18:00:00${offset}`, start_at: `2026-11-17T09:00:00${offset}`,
+        completed_at: null, path: 'Ark 工作区/tasks/x.md' },
+    ], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Cross-day stretch');
+  openWeek(container);
+  const bar = barOf(container, 'Cross-day stretch');
+  expect(bar.classList.contains('ark-tasks-wbar-doing')).toBe(true);
+  // starts on the start_at day (Tuesday, the second of seven columns) and runs
+  // through the due day (Friday): 4 of 7 columns wide (1/7 and 4/7 as jsdom
+  // serializes the calc percentages)
+  expect(bar.style.left).toBe('calc(14.2857% + 3px)');
+  expect(bar.style.width).toBe('calc(57.1429% - 6px)');
+  expect(bar.textContent).not.toContain('从今天'); // a real start_at needs no honest-approximation note
+  h.views.dispose();
+});
+
 it('marks a doing bar that started before the week window with the same ↳ continuation the month rows use', async () => {
   vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
   const offset = localOffset();
