@@ -11,10 +11,13 @@ the year covers the current year as a regenerable snapshot. Every scenario runs 
 covered periods are exact.
 """
 
+import json
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 import yaml
@@ -406,6 +409,57 @@ def test_generation_follows_tags_and_query_filters(start_serve, save_manifest):
         "combined_calibre": True,
         "response_contract_unchanged": True,
         "five_generation_snapshots": 5,
+    }
+
+
+def test_year_review_query_matches_shared_unicode_cases(start_serve, save_manifest):
+    fixture_path = Path(__file__).parent / "fixtures" / "review_query_parity.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    files = {
+        f"Ark 工作区/tasks/{task['id']}.md": note_text(
+            task["id"], task["title"], "done", completed_at=fixture["completed_at"], body=task["body"],
+        )
+        for task in fixture["tasks"]
+    }
+    server = start_serve(toml=TASKS_TOML, env=f"ARK_CLOCK_BASE={MONTH_EDGE.isoformat()}\n", files=files)
+    wait_for_scan_anchor(server)
+    cases = [{"name": "omitted", "ids": [task["id"] for task in fixture["tasks"]]}, *fixture["queries"]]
+    results = {}
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        before_asset = commits(server)
+        asset = http.get("/v1/plugins/tasks/assets/view.js")
+        assert asset.status_code == 200, asset.text
+        assert asset.headers["content-type"].split(";")[0] in {"text/javascript", "application/javascript"}
+        prefix = "const KEYWORD_UNICODE = "
+        preamble, _, source = asset.text.partition("\n")
+        assert preamble.startswith(prefix) and preamble.endswith(";") and source
+        data = json.loads(preamble[len(prefix):-1])
+        folds, whitespace = {}, []
+        for char in map(chr, range(sys.maxunicode + 1)):
+            folded = char.casefold()
+            if folded != char:
+                folds[char] = folded
+            if char.isspace():
+                whitespace.append(char)
+        assert data == {"fold": folds, "whitespace": "".join(whitespace)}
+        assert commits(server) == before_asset
+
+        for case in cases:
+            payload = {"period": "year"}
+            if "query" in case:
+                payload["query"] = case["query"]
+            response = http.post("/v1/plugins/tasks/reviews", json=payload)
+            assert response.status_code == 200, (case["name"], response.text)
+            assert response.json() == {"path": YEAR}
+            note = (server.vault / YEAR).read_text(encoding="utf-8")
+            results[case["name"]] = sorted(re.findall(r"\[\[([^\]|]+)\|", note))
+
+        rows = wait_for_review_row(server, YEAR, count=len(cases))
+
+    assert save_manifest({"ids": results, "snapshots": len(rows)}) == {
+        "ids": {case["name"]: sorted(case.get("ids_when_cyrillic_tje_folds", case["ids"])
+                                   if "\u1c89".casefold() == "\u1c8a" else case["ids"]) for case in cases},
+        "snapshots": len(cases),
     }
 
 

@@ -8,18 +8,20 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>');
 vi.stubGlobal('document', dom.window.document);
 afterEach(() => dom.window.document.body.replaceChildren());
 
+const taskAsset = `const KEYWORD_UNICODE = {"fold":{},"whitespace":" "};\n${readFileSync(
+  new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8')}`;
+
 it('loads the real tasks asset, renders Markdown records, opens notes and removes disabled views', async () => {
   let enabled = true;
   let title = 'Read handwritten task';
   const openNote = vi.fn();
-  const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer secret');
     if (url.endsWith('/v1/plugins')) return new Response(JSON.stringify({ plugins: [
       { name: 'tasks', state: enabled ? 'enabled' : 'disabled', version: '0.1.0', error: null,
         trusted: true, view: enabled ? '/v1/plugins/tasks/assets/view.js' : null },
     ], trust_notice: 'trusted code' }));
-    if (url.endsWith('/assets/view.js')) return new Response(asset);
+    if (url.endsWith('/assets/view.js')) return new Response(taskAsset);
     if (url.endsWith('/tasks/tasks')) return new Response(JSON.stringify({ tasks: [
       { id: 'one', title, status: 'doing', due_at: null, path: 'Ark 工作区/tasks/one.md' },
     ], problems: [] }));
@@ -54,7 +56,6 @@ it('keeps loading views when the platform requires fetch to be called on the glo
   // Chromium (real Obsidian) throws "Illegal invocation" when fetch is invoked detached
   // from the global object; jsdom/Node fetch does not, so the default fetcher binding
   // must be exercised against the platform contract, not just an injected test double.
-  const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
   const strictFetch = function (this: unknown, url: RequestInfo | URL, _init?: RequestInit) {
     if (this !== globalThis && this !== undefined && this !== null) {
       throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
@@ -63,7 +64,7 @@ it('keeps loading views when the platform requires fetch to be called on the glo
     if (target.endsWith('/v1/plugins')) return Promise.resolve(new Response(JSON.stringify({ plugins: [
       { name: 'tasks', state: 'enabled', version: '0.1.0', error: null, view: '/v1/plugins/tasks/assets/view.js' },
     ] })));
-    if (target.endsWith('/assets/view.js')) return Promise.resolve(new Response(asset));
+    if (target.endsWith('/assets/view.js')) return Promise.resolve(new Response(taskAsset));
     return Promise.reject(Error(target));
   } as typeof fetch;
   vi.stubGlobal('fetch', strictFetch);
@@ -92,12 +93,11 @@ it('rolls back views registered before a frontend setup failure', async () => {
 
 it('retries a failed frontend asset on the next refresh of the same catalog', async () => {
   let available = false;
-  const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
   const fetcher = vi.fn(async (url: string) => {
     if (url.endsWith('/v1/plugins')) return new Response(JSON.stringify({ plugins: [
       { name: 'tasks', state: 'enabled', version: '0.1.0', error: null, view: '/v1/plugins/tasks/assets/view.js' },
     ] }));
-    return new Response(available ? asset : '', { status: available ? 200 : 503 });
+    return new Response(available ? taskAsset : '', { status: available ? 200 : 503 });
   });
   const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
     fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));

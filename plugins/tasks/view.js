@@ -251,21 +251,29 @@ function parseTagsInput(value) {
   return tags.length ? tags : null;
 }
 
-/** One filter state shape; the board (A) and the workbench (B) each hold their own
- * independent instance. A null tag means unfiltered; otherwise it is a literal tag.
- * Query is a trimmed keyword. */
+// KEYWORD_UNICODE is prepended by the existing asset response from the serving runtime.
+const KEYWORD_EDGE_SPACE = new RegExp(
+  `^[${KEYWORD_UNICODE.whitespace}]+|[${KEYWORD_UNICODE.whitespace}]+$`, 'gu',
+);
 
-/** The pure browse predicate: tag membership plus a case-insensitive keyword over
- * title and description (the served note body). Pure front-end computation: browsing
- * never writes. Display-side approximation only: the authority for generated review
- * records is the backend's `filter_records` (casefold); this board filter mirrors it
- * with `toLowerCase` — identical for common text, differing only in exotic Unicode
- * casings, and never a second source of truth. */
+function trimKeyword(text) {
+  return text.replace(KEYWORD_EDGE_SPACE, '');
+}
+
+function foldKeyword(text) {
+  let folded = '';
+  for (const char of text) folded += KEYWORD_UNICODE.fold[char] ?? char;
+  return folded;
+}
+
+/** Tag membership and a casefolded substring over the concatenated title and body,
+ * matching the serving Python runtime's `filter_records`. A null tag or empty trimmed
+ * query imposes no constraint. The board and workbench each keep their own filter. */
 function matchesFilter(task, filter) {
   if (filter.tag !== null && !(task.tags || []).includes(filter.tag)) return false;
   if (filter.query) {
-    const haystack = `${task.title || ''}${task.body || ''}`.toLowerCase();
-    if (!haystack.includes(filter.query.toLowerCase())) return false;
+    const haystack = foldKeyword(`${task.title || ''}${task.body || ''}`);
+    if (!haystack.includes(foldKeyword(filter.query))) return false;
   }
   return true;
 }
@@ -775,7 +783,7 @@ export function setup(ctx) {
       }
 
       boardSearch.oninput = () => {
-        boardFilter.query = boardSearch.value.trim();
+        boardFilter.query = trimKeyword(boardSearch.value);
         refreshBoard();
       };
 
@@ -792,7 +800,7 @@ export function setup(ctx) {
       }
 
       wbSearch.oninput = () => {
-        reviewFilter.query = wbSearch.value.trim();
+        reviewFilter.query = trimKeyword(wbSearch.value);
         renderWorkbench();
       };
 
