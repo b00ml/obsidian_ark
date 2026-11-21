@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -16,21 +17,37 @@ afterEach(() => {
 });
 
 const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
-const cyrillicTjeFold = '\u1c89'.toLowerCase() === '\u1c8a' ? '\u1c8a' : undefined;
-const testKeywordUnicode = {
-  fold: {
-    ...Object.fromEntries(Array.from({ length: 26 }, (_, index) => {
-      const upper = String.fromCharCode(65 + index);
-      return [upper, upper.toLowerCase()];
-    })),
-    'ß': 'ss', 'ẞ': 'ss', 'Σ': 'σ', 'ς': 'σ', 'ﬃ': 'ffi', '𐐀': '𐐨',
-    ...(cyrillicTjeFold ? { '\u1c89': cyrillicTjeFold } : {}),
-  },
-  whitespace: '\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f \u0085\u00a0\u1680'
-    + '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
-    + '\u2028\u2029\u202f\u205f\u3000',
+const parityFixture = JSON.parse(readFileSync(new URL(
+  '../../../ark-agent/tests/fixtures/review_query_parity.json', import.meta.url), 'utf8'));
+const runtimeParitySource = String.raw`
+import json, sys
+fixture = json.load(sys.stdin)
+fold, whitespace = {}, []
+for codepoint in range(sys.maxunicode + 1):
+    char = chr(codepoint)
+    folded = char.casefold()
+    if folded != char:
+        fold[char] = folded
+    if char.isspace():
+        whitespace.append(char)
+cases = [{'name': 'omitted', 'query': ''}, *fixture['queries']]
+expected = {}
+for case in cases:
+    needle = case['query'].strip().casefold()
+    expected[case['name']] = [task['id'] for task in fixture['tasks']
+                              if not needle or needle in (task['title'] + task['body']).casefold()]
+print(json.dumps({'unicode': {'fold': fold, 'whitespace': ''.join(whitespace)},
+                  'expected': expected}, ensure_ascii=False, separators=(',', ':')))
+`;
+const python = spawnSync(process.env.PYTHON ?? 'python', ['-X', 'utf8', '-c', runtimeParitySource], {
+  input: JSON.stringify(parityFixture), encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' },
+});
+if (python.status !== 0) throw new Error(`Python Unicode parity fixture failed: ${python.stderr}`);
+const runtimeParity = JSON.parse(python.stdout) as {
+  unicode: { fold: Record<string, string>; whitespace: string };
+  expected: Record<string, string[]>;
 };
-const servedAsset = `const KEYWORD_UNICODE = ${JSON.stringify(testKeywordUnicode)};\n${asset}`;
+const servedAsset = `const KEYWORD_UNICODE = ${JSON.stringify(runtimeParity.unicode)};\n${asset}`;
 const pad = (n: number) => String(n).padStart(2, '0');
 /** The same offset spelling the calendar uses: derived from the machine zone. */
 function localOffset(): string {
@@ -583,12 +600,11 @@ function boardCards(container: HTMLElement): string[] {
 }
 
 it('matches the shared year-export keyword cases on the board and in the workbench', async () => {
-  const fixture: {
+  const fixture = parityFixture as {
     completed_at: string;
     tasks: { id: string; title: string; body: string }[];
-    queries: { name: string; query: string; ids: string[]; ids_when_cyrillic_tje_folds?: string[] }[];
-  } = JSON.parse(readFileSync(new URL(
-    '../../../ark-agent/tests/fixtures/review_query_parity.json', import.meta.url), 'utf8'));
+    queries: { name: string; query: string }[];
+  };
   vi.useFakeTimers({ now: new Date(fixture.completed_at), shouldAdvanceTime: true });
   const pathFor = (id: string) => `Ark 工作区/tasks/${id}.md`;
   const tasks = fixture.tasks.map(task => ({
@@ -610,7 +626,7 @@ it('matches the shared year-export keyword cases on the board and in the workben
     return h.openNote.mock.calls.map(([path]) => path).sort();
   };
   const requests = h.fetcher.mock.calls.length;
-  for (const testCase of [{ name: 'omitted', query: '', ids: tasks.map(task => task.id) }, ...fixture.queries]) {
+  for (const testCase of [{ name: 'omitted', query: '' }, ...fixture.queries]) {
     for (const [searchSelector, openSelector] of [
       ['.ark-tasks-bsearch', '.ark-tasks-board .ark-tasks-card-title'],
       ['.ark-tasks-wsearch', '.ark-tasks-wb-year .ark-tasks-dopen'],
@@ -618,11 +634,8 @@ it('matches the shared year-export keyword cases on the board and in the workben
       const search = container.querySelector<HTMLInputElement>(searchSelector)!;
       search.value = testCase.query;
       search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-      const expectedIds = cyrillicTjeFold && testCase.ids_when_cyrillic_tje_folds
-        ? testCase.ids_when_cyrillic_tje_folds
-        : testCase.ids;
       expect.soft(renderedPaths(openSelector), `${testCase.name} in ${searchSelector}`)
-        .toEqual(expectedIds.map(pathFor).sort());
+        .toEqual(runtimeParity.expected[testCase.name].map(pathFor).sort());
     }
   }
   expect(h.fetcher).toHaveBeenCalledTimes(requests);
