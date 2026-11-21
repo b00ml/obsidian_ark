@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ArkMainView } from '../mainView';
 import { PluginViews } from '../pluginViews';
 import { DEFAULT_SETTINGS } from '../settings';
+import { Setting } from './fixtures/obsidian';
 import { saveResult } from './fixtures/result';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -27,6 +29,41 @@ Object.assign(dom.window.Element.prototype, {
 });
 afterEach(() => { dom.window.document.body.replaceChildren(); vi.restoreAllMocks(); });
 
+/* The settings tab renders Obsidian's Setting form; chainable no-op components keep the shell
+   test focused on the content container instead of the form controls it mounts. */
+type StubComponent = Record<string, unknown> & { inputEl: HTMLInputElement };
+function stubComponent(): StubComponent {
+  const target = { inputEl: document.createElement('input') } as StubComponent;
+  let proxy!: StubComponent;
+  proxy = new Proxy(target, {
+    get(obj, prop) {
+      const key = prop as string;
+      if (key in obj) return obj[key];
+      return (...args: unknown[]) => {
+        if (typeof args[0] === 'function' && /^(addText|addTextArea|addSearch|addToggle|addSlider|addDropdown|addColorPicker|addExtraButton|addButton|addMomentFormat)$/.test(String(prop))) {
+          (args[0] as (component: StubComponent) => void)(stubComponent());
+        }
+        return proxy;
+      };
+    },
+    set(obj, prop, value) { obj[prop as string] = value; return true; },
+  });
+  return proxy;
+}
+Object.assign(Setting.prototype, {
+  setName() { return this; },
+  setDesc() { return this; },
+  setClass() { return this; },
+  setTooltip() { return this; },
+  addText(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+  addTextArea(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+  addToggle(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+  addSlider(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+  addDropdown(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+  addExtraButton(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+  addButton(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+});
+
 it('keeps an unsent draft and one chat lifecycle across failed plugin catalog polls', async () => {
   const interval = vi.spyOn(window, 'setInterval');
   const workspace = { on: vi.fn(), offref: vi.fn(), getActiveFile: () => null };
@@ -47,6 +84,53 @@ it('keeps an unsent draft and one chat lifecycle across failed plugin catalog po
     draft: input.value, timers: interval.mock.calls.length,
     workspaceListeners: workspace.on.mock.calls.length, vaultListeners: vault.on.mock.calls.length,
   })).toEqual({ sameTextarea: true, draft: 'Unsaved thought', timers: 1, workspaceListeners: 2, vaultListeners: 1 });
+  await view.onClose();
+  views.dispose();
+});
+
+it('scrolls plugin view tabs and keeps the base tabs internally scrolling', async () => {
+  // The plugin ships styles.css next to main.js; cascade it so the container's computed
+  // overflow reflects what Obsidian actually applies.
+  const head = dom.window.document.head;
+  if (!head.querySelector('style[data-ark-shell-styles]')) {
+    const style = dom.window.document.createElement('style');
+    style.setAttribute('data-ark-shell-styles', '');
+    style.textContent = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
+    head.append(style);
+  }
+  const views = new PluginViews(() => DEFAULT_SETTINGS, vi.fn(), async (url: string) => new Response(
+    url.endsWith('/v1/plugins')
+      ? JSON.stringify({ plugins: [
+        { name: 'tasks', state: 'enabled', version: '0.1.0', error: null, view: '/v1/plugins/tasks/assets/view.js' },
+      ] })
+      : `export function setup(ctx) {ctx.registerView({id:'board',label:'Tasks',icon:'list',mount(){}});}`,
+  ), source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  const view = new ArkMainView({ app: { workspace: { on: vi.fn(), offref: vi.fn(), getActiveFile: () => null }, vault: { on: vi.fn(), getName: () => 'test' } } } as never, {
+    settings: DEFAULT_SETTINGS, pluginViews: views, mcp: vi.fn(), rememberSession: vi.fn(),
+    // refreshStatus reads the vault path from the plugin while probing the server.
+    app: { vault: { adapter: { basePath: 'test-vault' } } },
+  } as never);
+  document.body.append(view.containerEl);
+  await view.onOpen();
+  await vi.waitFor(() => expect(views.views.map(v => v.id)).toEqual(['plugin:tasks/board']));
+
+  const content = () => view.containerEl.querySelector('.ark-content')!;
+  // Base tabs (chat is open first) keep the clipping flex column the chat scroll design needs.
+  // (jsdom cascades longhands but not the `overflow` shorthand, so the base overflow-y:hidden
+  // contract is pinned by class absence plus the shipped rule, not by computed style here.)
+  expect(dom.window.getComputedStyle(content()).display).toBe('flex');
+  expect(content().classList.contains('ark-content-scroll')).toBe(false);
+
+  view.switchTab('plugin:tasks/board');
+  expect(content().classList.contains('ark-content-scroll')).toBe(true);
+  expect(dom.window.getComputedStyle(content()).overflowY).toBe('auto');
+  expect(dom.window.getComputedStyle(content()).display).toBe('block');
+
+  for (const tab of ['chat', 'history', 'memory', 'settings']) {
+    view.switchTab(tab);
+    expect(content().classList.contains('ark-content-scroll')).toBe(false);
+    expect(dom.window.getComputedStyle(content()).display).toBe('flex');
+  }
   await view.onClose();
   views.dispose();
 });
