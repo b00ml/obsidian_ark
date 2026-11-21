@@ -65,6 +65,7 @@ def _split(text):
 
 
 def parse_task(text, path):
+    """Return the task and its tag problem, if any; invalid core fields still raise."""
     props, body = _split(text)
     for field in ("id", "title"):
         if not isinstance(props.get(field), str) or not props[field].strip():
@@ -75,17 +76,22 @@ def parse_task(text, path):
     start = parse_offset_at(props.get("start_at"), "start_at")
     created = parse_offset_at(props.get("created_at"), "created_at")
     completed = parse_offset_at(props.get("completed_at"), "completed_at")
-    tags = parse_tags(props.get("tags"), "tags")
     parent = props.get("parent")
     if parent is not None and (not isinstance(parent, str) or not parent.strip()):
         raise ValueError("parent must be a task ID or null")
-    return {"id": props["id"], "title": props["title"], "status": props["status"],
+    tag_error = None
+    try:
+        tags = parse_tags(props.get("tags"), "tags")
+    except ValueError as e:
+        tags, tag_error = None, str(e)
+    task = {"id": props["id"], "title": props["title"], "status": props["status"],
             "due_at": None if due is None else due.isoformat(), "parent": parent,
             "start_at": None if start is None else start.isoformat(),
             "created_at": None if created is None else created.isoformat(),
             "completed_at": None if completed is None else completed.isoformat(),
             "tags": tags,
             "path": path, "body": body}
+    return task, tag_error
 
 
 async def list_tasks(vault):
@@ -96,7 +102,10 @@ async def list_tasks(vault):
                 or "reviews" in parts[:-1]:
             continue  # reserved plugin notes and the whole reserved reviews/ tree: never tasks
         try:
-            task = parse_task(await vault.read(vault.relative(path)), path)
+            text = await vault.read(vault.relative(path))
+            task, tag_error = parse_task(text, path)
+            if tag_error is not None:
+                problems.append({"path": path, "error": tag_error})
             if task["id"] in records:
                 duplicate.add(task["id"])
                 raise ValueError(f"duplicate task ID: {task['id']}")
@@ -226,7 +235,8 @@ async def update_task(vault, task_id, changes):
         props = {key: value for key, value in props.items() if key != "completed_at"}
     note = f"---\n{yaml.safe_dump({**props, **updates}, sort_keys=False, allow_unicode=True)}---\n{body}"
     await vault.write(vault.relative(current["path"]), note, mode="overwrite")
-    return parse_task(await vault.read(vault.relative(current["path"])), current["path"])
+    saved, _ = parse_task(await vault.read(vault.relative(current["path"])), current["path"])
+    return saved
 
 
 _PLAN_SHAPE = ("Reply with JSON only, shaped "
@@ -567,7 +577,9 @@ async def setup(ctx):
     async def http_query(request):
         return await query()
 
-    ctx.tools("list_tasks", query, description="List all valid Markdown tasks and report invalid records. Read only.", readonly=True)
+    ctx.tools("list_tasks", query, description=(
+        "List valid Markdown tasks and report note problems. Invalid tags are reported without "
+        "excluding otherwise valid tasks. Read only."), readonly=True)
     ctx.http("/tasks", http_query)
 
     async def today() -> dict:
