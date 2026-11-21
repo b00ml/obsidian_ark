@@ -16,6 +16,7 @@ afterEach(() => {
 });
 
 const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
+const cyrillicTjeFold = '\u1c89'.toLowerCase() === '\u1c8a' ? '\u1c8a' : undefined;
 const testKeywordUnicode = {
   fold: {
     ...Object.fromEntries(Array.from({ length: 26 }, (_, index) => {
@@ -23,6 +24,7 @@ const testKeywordUnicode = {
       return [upper, upper.toLowerCase()];
     })),
     'ß': 'ss', 'ẞ': 'ss', 'Σ': 'σ', 'ς': 'σ', 'ﬃ': 'ffi', '𐐀': '𐐨',
+    ...(cyrillicTjeFold ? { '\u1c89': cyrillicTjeFold } : {}),
   },
   whitespace: '\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f \u0085\u00a0\u1680'
     + '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
@@ -584,7 +586,7 @@ it('matches the shared year-export keyword cases on the board and in the workben
   const fixture: {
     completed_at: string;
     tasks: { id: string; title: string; body: string }[];
-    queries: { name: string; query: string; ids: string[] }[];
+    queries: { name: string; query: string; ids: string[]; ids_when_cyrillic_tje_folds?: string[] }[];
   } = JSON.parse(readFileSync(new URL(
     '../../../ark-agent/tests/fixtures/review_query_parity.json', import.meta.url), 'utf8'));
   vi.useFakeTimers({ now: new Date(fixture.completed_at), shouldAdvanceTime: true });
@@ -616,8 +618,11 @@ it('matches the shared year-export keyword cases on the board and in the workben
       const search = container.querySelector<HTMLInputElement>(searchSelector)!;
       search.value = testCase.query;
       search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      const expectedIds = cyrillicTjeFold && testCase.ids_when_cyrillic_tje_folds
+        ? testCase.ids_when_cyrillic_tje_folds
+        : testCase.ids;
       expect.soft(renderedPaths(openSelector), `${testCase.name} in ${searchSelector}`)
-        .toEqual(testCase.ids.map(pathFor).sort());
+        .toEqual(expectedIds.map(pathFor).sort());
     }
   }
   expect(h.fetcher).toHaveBeenCalledTimes(requests);
