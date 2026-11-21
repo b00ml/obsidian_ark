@@ -173,3 +173,84 @@ def test_rendering_titles_the_yearly_report_deterministically():
     assert "覆盖 2026-01-01 至 2026-12-31。" in rendered
     assert rendered.count("（无）") == 3
     assert rendered == backend.render_review(frame, backend.review_lists([], NOW, frame))
+
+
+# ------------------------------------------- 生成记录的回顾筛选（票 oi-02） --
+
+
+def tagged(id, status, tags=None, due_at=None, completed_at=None, title=None, body=""):
+    record = task(id, status, due_at=due_at, completed_at=completed_at, title=title)
+    record["tags"] = tags
+    record["body"] = body
+    return record
+
+
+def test_filter_records_without_arguments_passes_everything_through():
+    records = [tagged("a", "done", ["工作"]), tagged("b", "todo", None)]
+    assert backend.filter_records(records, None, None) == records
+    assert backend.filter_records(records, [], None) == records  # empty list = no constraint
+    assert backend.filter_records(records, None, "") == records  # empty query = no constraint
+
+
+def test_filter_records_tags_require_every_requested_tag():
+    records = [
+        tagged("work-report", "done", ["工作", "报告"]),
+        tagged("work-only", "done", ["工作"]),
+        tagged("life", "done", ["生活"]),
+        tagged("untagged", "done", None),
+    ]
+    assert [r["id"] for r in backend.filter_records(records, ["工作"], None)] == ["work-report", "work-only"]
+    # several tags: AND semantics - the record must carry all of them
+    assert [r["id"] for r in backend.filter_records(records, ["工作", "报告"], None)] == ["work-report"]
+    assert backend.filter_records(records, ["不存在的"], None) == []
+
+
+def test_filter_records_query_matches_title_and_body_case_insensitively():
+    records = [
+        tagged("title-hit", "done", None, title="Reply to Reviewers"),
+        tagged("body-hit", "done", None, title="无关标题", body="Read PAPER notes."),
+        tagged("miss", "done", None, title="周末采购", body="买菜清单。"),
+    ]
+    assert [r["id"] for r in backend.filter_records(records, None, "review")] == ["title-hit"]
+    assert [r["id"] for r in backend.filter_records(records, None, "PAPER")] == ["body-hit"]
+    assert [r["id"] for r in backend.filter_records(records, None, "采购")] == ["miss"]
+    # tag and query combine (both must hold)
+    records = [
+        tagged("both", "done", ["工作"], title="Review the drafts"),
+        tagged("tag-only", "done", ["工作"], title="无关键词"),
+        tagged("query-only", "done", ["生活"], title="Review again"),
+    ]
+    assert [r["id"] for r in backend.filter_records(records, ["工作"], "review")] == ["both"]
+
+
+def test_filter_records_refuses_invalid_types_without_guessing():
+    import pytest
+    with pytest.raises(ValueError):
+        backend.filter_records([], "工作", None)  # tags must be a list
+    with pytest.raises(ValueError):
+        backend.filter_records([], [7], None)  # tag elements must be strings
+    with pytest.raises(ValueError):
+        backend.filter_records([], [""], None)  # blank tags are refused, not skipped
+    with pytest.raises(ValueError):
+        backend.filter_records([], None, 7)  # query must be a string or null
+
+
+def test_review_scope_names_the_active_filter_for_the_calibre_note():
+    assert backend.review_scope(None, None) is None
+    assert backend.review_scope([], "  ") is None  # blank query states nothing
+    assert backend.review_scope(["工作"], None) == "须带有标签 工作"
+    assert backend.review_scope(["工作", "报告"], None) == "须带有标签 工作+报告"
+    assert backend.review_scope(None, "paper") == "标题或描述含关键词 “paper”"
+    assert backend.review_scope(["工作"], "paper") == "须带有标签 工作；标题或描述含关键词 “paper”"
+
+
+def test_rendering_states_the_filter_scope_inside_the_calibre_section():
+    records = [tagged("week-one", "done", ["工作"], completed_at="2026-11-25T18:00:00+08:00")]
+    frame = backend.review_frame(NOW, "weekly")
+    unfiltered = backend.render_review(frame, backend.review_lists(records, NOW, frame))
+    assert "回顾筛选" not in unfiltered  # no parameters: the calibre section is untouched
+
+    scoped = backend.render_review(frame, backend.review_lists(records, NOW, frame),
+                                   scope="须带有标签 工作")
+    assert scoped.startswith(unfiltered.split("## 口径")[0])  # stats and sections identical
+    assert "- 本篇聚合遵循回顾筛选：须带有标签 工作。" in scoped

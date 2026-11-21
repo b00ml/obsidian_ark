@@ -34,11 +34,12 @@ HAND_PLACED = "Ark 工作区/tasks/reviews/hand-placed.md"
 SCHEDULER_NOTE = "Ark 工作区/tasks/scheduler.md"
 
 
-def note_text(id, title, status, due_at=None, completed_at=None):
+def note_text(id, title, status, due_at=None, completed_at=None, tags=None, body=None):
     due = "null" if due_at is None else f"'{due_at}'"
     stamp = "null" if completed_at is None else f"'{completed_at}'"
+    tag_line = "" if tags is None else "tags: [" + ", ".join(repr(tag) for tag in tags) + "]\n"
     return (f"---\nid: {id}\ntitle: {title}\nstatus: {status}\ndue_at: {due}\n"
-            f"parent: null\ncompleted_at: {stamp}\n---\n{title} 的说明。\n")
+            f"parent: null\ncompleted_at: {stamp}\n{tag_line}---\n{body or title + ' 的说明。'}\n")
 
 
 WEEK_FILES = {
@@ -71,6 +72,22 @@ MONTH_FILES = {
 
 ALL_FILES = {**WEEK_FILES, **MONTH_FILES,
              HAND_PLACED: "# 手工放置的回顾\n\n这张笔记不属于插件。\n"}
+
+# tagged fixture for the review-filter generation scenarios (ticket oi-02): four
+# 2026 completions across tags plus one overdue unfinished tagged task
+FILTERED_FILES = {
+    "Ark 工作区/tasks/eng-report.md": note_text("eng-report", "Reply to Reviewers", "done",
+                                               None, "2026-11-25T18:00:00+08:00",
+                                               tags=["工作", "报告"], body="PAPER draft notes."),
+    "Ark 工作区/tasks/eng-only.md": note_text("eng-only", "部署验收", "done",
+                                             None, "2026-11-26T10:00:00+08:00", tags=["工作"]),
+    "Ark 工作区/tasks/trip-one.md": note_text("trip-one", "广州出差", "done",
+                                             None, "2026-11-27T10:00:00+08:00", tags=["工作", "出差"]),
+    "Ark 工作区/tasks/life-one.md": note_text("life-one", "周末采购", "done",
+                                             None, "2026-11-10T09:00:00+08:00", tags=["生活"]),
+    "Ark 工作区/tasks/late-tagged.md": note_text("late-tagged", "逾期回复", "todo",
+                                                "2026-11-20T18:00:00+08:00", tags=["工作"]),
+}
 
 
 def wait_for_scan_anchor(server, timeout=60):
@@ -316,4 +333,112 @@ def test_automatic_scheduling_is_gone_and_disabling_revokes_the_route_keeps_file
         "disabled_state": "disabled",
         "route_revoked": 404,
         "review_file_kept_after_disable": True,
+    }
+
+
+# --------------------------------- 生成记录遵循回顾筛选（票 oi-02） --
+
+
+def test_generation_follows_tags_and_query_filters(start_serve, save_manifest):
+    server = start_serve(toml=TASKS_TOML, env=f"ARK_CLOCK_BASE={MONTH_EDGE.isoformat()}\n",
+                         files=FILTERED_FILES)
+    wait_for_scan_anchor(server)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        unfiltered = http.post("/v1/plugins/tasks/reviews", json={"period": "year"})
+        assert unfiltered.status_code == 200, unfiltered.text
+        plain_note = (server.vault / YEAR).read_text(encoding="utf-8")
+
+        tagged = http.post("/v1/plugins/tasks/reviews", json={"period": "year", "tags": ["工作"]})
+        assert tagged.status_code == 200, tagged.text
+        tagged_note = (server.vault / YEAR).read_text(encoding="utf-8")
+
+        both = http.post("/v1/plugins/tasks/reviews", json={"period": "year", "tags": ["工作", "报告"]})
+        assert both.status_code == 200, both.text
+        both_note = (server.vault / YEAR).read_text(encoding="utf-8")
+
+        keyword = http.post("/v1/plugins/tasks/reviews", json={"period": "year", "query": "review"})
+        assert keyword.status_code == 200, keyword.text
+        keyword_note = (server.vault / YEAR).read_text(encoding="utf-8")
+
+        combined = http.post("/v1/plugins/tasks/reviews",
+                             json={"period": "year", "tags": ["工作"], "query": "PAPER"})
+        assert combined.status_code == 200, combined.text
+        combined_note = (server.vault / YEAR).read_text(encoding="utf-8")
+
+        rows = wait_for_review_row(server, YEAR, count=5)
+
+    assert save_manifest({
+        "unfiltered_path": unfiltered.json()["path"],
+        "unfiltered_stats": "本周期完成 4 · 当前逾期 1 · 当前未完成 1" in plain_note,
+        "unfiltered_no_scope_note": "回顾筛选" not in plain_note,
+        "tags_stats": "本周期完成 3 · 当前逾期 1 · 当前未完成 1" in tagged_note,
+        "tags_completed": ["[[eng-report|Reply to Reviewers]]（完成于 2026-11-25）" in tagged_note,
+                           "[[eng-only|部署验收]]（完成于 2026-11-26）" in tagged_note,
+                           "[[trip-one|广州出差]]（完成于 2026-11-27）" in tagged_note],
+        "tags_excludes_untagged": "周末采购" not in tagged_note,
+        "tags_calibre": "- 本篇聚合遵循回顾筛选：须带有标签 工作。" in tagged_note,
+        "both_tags_stats": "本周期完成 1 · 当前逾期 0 · 当前未完成 0" in both_note,
+        "both_tags_and_semantics": "[[eng-report|Reply to Reviewers]]" in both_note
+                                   and "部署验收" not in both_note,
+        "query_hits_title_and_body_casefold": "[[eng-report|Reply to Reviewers]]（完成于 2026-11-25）" in keyword_note,
+        "query_excludes_everything_else": all(name not in keyword_note for name in
+                                              ("部署验收", "广州出差", "周末采购", "逾期回复")),
+        "query_calibre": "- 本篇聚合遵循回顾筛选：标题或描述含关键词 “review”。" in keyword_note,
+        "combined_stats": "本周期完成 1 · 当前逾期 0 · 当前未完成 0" in combined_note,
+        "combined_calibre": "- 本篇聚合遵循回顾筛选：须带有标签 工作；标题或描述含关键词 “PAPER”。" in combined_note,
+        "response_contract_unchanged": [tagged.json(), both.json(), keyword.json(), combined.json()]
+                                       == [{"path": YEAR}] * 4,
+        "five_generation_snapshots": len(rows),
+    }) == {
+        "unfiltered_path": YEAR,
+        "unfiltered_stats": True,
+        "unfiltered_no_scope_note": True,
+        "tags_stats": True,
+        "tags_completed": [True, True, True],
+        "tags_excludes_untagged": True,
+        "tags_calibre": True,
+        "both_tags_stats": True,
+        "both_tags_and_semantics": True,
+        "query_hits_title_and_body_casefold": True,
+        "query_excludes_everything_else": True,
+        "query_calibre": True,
+        "combined_stats": True,
+        "combined_calibre": True,
+        "response_contract_unchanged": True,
+        "five_generation_snapshots": 5,
+    }
+
+
+def test_invalid_filter_parameters_are_refused_without_writes(start_serve, save_manifest):
+    server = start_serve(toml=TASKS_TOML, env=f"ARK_CLOCK_BASE={MONTH_EDGE.isoformat()}\n",
+                         files=FILTERED_FILES)
+    wait_for_scan_anchor(server)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        assert http.post("/v1/plugins/tasks/reviews", json={"period": "year"}).status_code == 200
+        wait_for_review_row(server, YEAR)
+        before_files = sorted(p.name for p in (server.vault / "Ark 工作区/tasks/reviews").glob("*.md"))
+        before_commits = commits(server, "plugin:tasks")
+
+        refusals = {}
+        for name, payload in (
+            ("tags-string", {"period": "year", "tags": "工作"}),
+            ("tags-number-element", {"period": "year", "tags": ["工作", 7]}),
+            ("tags-blank-element", {"period": "year", "tags": [""]}),
+            ("query-number", {"period": "year", "query": 7}),
+            ("query-list", {"period": "year", "query": ["工作"]}),
+        ):
+            response = http.post("/v1/plugins/tasks/reviews", json=payload)
+            assert response.status_code == 400, (name, response.status_code, response.text)
+            refusals[name] = response.json()["error"]
+        after_files = sorted(p.name for p in (server.vault / "Ark 工作区/tasks/reviews").glob("*.md"))
+        no_writes = [after_files == before_files, commits(server, "plugin:tasks") == before_commits]
+
+    assert save_manifest({
+        "refusals": {name: ("tags" in error or "query" in error) for name, error in refusals.items()},
+        "no_new_review_files": no_writes[0],
+        "no_new_snapshots": no_writes[1],
+    }) == {
+        "refusals": {name: True for name in refusals},
+        "no_new_review_files": True,
+        "no_new_snapshots": True,
     }
