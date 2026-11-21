@@ -39,7 +39,9 @@ it('loads the real tasks asset, renders Markdown records, opens notes and remove
   card.click();
   expect(openNote).toHaveBeenCalledWith('Ark 工作区/tasks/one.md');
   title = 'Edited in Markdown';
-  container.querySelector('button')!.click();
+  // the refresh button re-reads the authoritative list (the toolbar now carries the
+  // oi-02 filter chips before it, so the first button is no longer the refresh one)
+  (container.querySelector('.ark-tasks-refresh') as HTMLButtonElement).click();
   await vi.waitFor(() => expect(container.textContent).toContain(title));
   enabled = false;
   await views.refresh();

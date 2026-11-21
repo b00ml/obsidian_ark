@@ -359,11 +359,60 @@ def review_lists(records, now, frame):
             "pending": sorted(pending, key=_by_activity)}
 
 
-def render_review(frame, lists):
+def _query_text(query):
+    """The keyword filter as one validated, trimmed term; None when it constrains nothing."""
+    if query is None:
+        return None
+    if not isinstance(query, str):
+        raise ValueError("query must be a string or null")
+    return query.strip() or None
+
+
+def filter_records(records, tags, query):
+    """The review scope: the records matching the optional tag and keyword filter.
+
+    Tags reuse the contract's `parse_tags` validation (a list of nonempty strings or
+    null; dedupe kept); a record matches when it carries **every** requested tag. The
+    query is a case-insensitive substring over title and note body. Absent, null or
+    blank arguments constrain nothing, so a request without them aggregates exactly
+    as before. Invalid types are refused rather than guessed away.
+    """
+    tags = parse_tags(tags, "tags") or []
+    needle = _query_text(query)
+    if needle:
+        needle = needle.casefold()
+    kept = []
+    for record in records:
+        record_tags = record.get("tags") or []
+        if tags and not all(tag in record_tags for tag in tags):
+            continue
+        if needle is not None:
+            haystack = f"{record.get('title') or ''}{record.get('body') or ''}".casefold()
+            if needle not in haystack:
+                continue
+        kept.append(record)
+    return kept
+
+
+def review_scope(tags, query):
+    """The one-line 口径 wording of the active filter; None when nothing constrains."""
+    tags = parse_tags(tags, "tags") or []
+    query = _query_text(query)
+    clauses = []
+    if tags:
+        clauses.append("须带有标签 " + "+".join(tags))
+    if query:
+        clauses.append(f"标题或描述含关键词 “{query}”")
+    return "；".join(clauses) if clauses else None
+
+
+def render_review(frame, lists, scope=None):
     """The deterministic body of one review note: stats line, three sections, 口径 note.
 
     The generation moment is deliberately not part of the body: it stamps the
     frontmatter, so the aggregated content itself is reproducible byte for byte.
+    `scope` names an active review filter; it only adds one 口径 line so a filtered
+    report stays self-describing while an unfiltered one renders byte-identical.
     """
     def link(record):
         return f"[[{record['id']}|{record['title']}]]"
@@ -394,6 +443,8 @@ def render_review(frame, lists):
                  "按该时刻自身 UTC 偏移换算的日历日归入周期。")
     lines.append("- 手工完成的任务文件若缺失 `completed_at`，不在完成清单中。")
     lines.append("- 「当前逾期」与「待办与进行中」互斥：逾期任务只列在逾期一节。")
+    if scope:
+        lines.append(f"- 本篇聚合遵循回顾筛选：{scope}。")
     return "\n".join(lines)
 
 
@@ -420,22 +471,24 @@ async def sync_today(ctx):
 PERIOD_KINDS = {"week": "weekly", "month": "monthly", "year": "yearly"}
 
 
-async def generate_review(ctx, period):
+async def generate_review(ctx, period, tags=None, query=None):
     """Generate one review note on demand for `period` (week, month or year), computed at
     the serving clock's current moment over the current task files.
 
     Every generation overwrites the period's file with a fresh frontmatter stamp, so one
     request is exactly one undoable `plugin:tasks` snapshot; the deterministic body means
     a repeat differs only in that stamp. There is no daily period and no model call.
-    Returns the note's vault-relative path.
+    The optional `tags`/`query` scope (ticket oi-02) restricts every section to the
+    matching records - the exported note follows the review filter the caller sees;
+    without them the aggregation is unchanged. Returns the note's vault-relative path.
     """
     kind = PERIOD_KINDS.get(period) if isinstance(period, str) else None
     if kind is None:
         raise ValueError("period must be week, month or year")
-    records = (await list_tasks(ctx.vault))["tasks"]
+    records = filter_records((await list_tasks(ctx.vault))["tasks"], tags, query)
     now = ctx.clock()
     frame = review_frame(now, kind)
-    body = render_review(frame, review_lists(records, now, frame))
+    body = render_review(frame, review_lists(records, now, frame), scope=review_scope(tags, query))
     stamp = yaml.safe_dump({"generated_at": datetime.now().astimezone().isoformat(),
                             "period": frame["label"], "kind": kind},
                            sort_keys=False, allow_unicode=True)
@@ -629,7 +682,8 @@ async def setup(ctx):
             raise ValueError("request body must be JSON") from None
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
-        return {"path": await generate_review(ctx, data.get("period"))}
+        return {"path": await generate_review(ctx, data.get("period"),
+                                              tags=data.get("tags"), query=data.get("query"))}
 
     # reviews are made on demand (ticket ui-04): one POST is one overwrite of the
     # period's note, computed at the current moment - no scheduled registration, no model

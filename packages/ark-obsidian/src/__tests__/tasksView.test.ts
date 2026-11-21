@@ -536,31 +536,117 @@ it('shows the error and reloads when marking a focus item done fails', async () 
   h.views.dispose();
 });
 
-/* --------------------------------------------------------- 已完成收敛 -- */
+/* --------------------------------- oi-02：本周收敛 + 看板过滤器（独立状态 A） -- */
 
-it('collapses the done column to the latest five cards with an expand entry', async () => {
-  const many = { tasks: [
-    ...['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'].map((id, index) => ({
-      id, title: `Done ${index + 1}`, status: 'done', due_at: null, path: `${id}.md`,
-    })),
-    { id: 'a1', title: 'Open task', status: 'todo', due_at: null, path: 'a1.md' },
+/** Frozen at Thu 2026-11-19 local: the machine-local ISO week is Mon 11-16 .. Sun 11-22;
+ * the completions on 11-10 / 10-05 / 2025-09-09 fall outside it. Tag counts:
+ * 工作 x5, 报告 x2, 生活 x1, 阅读 x2 (first appearance: 报告 before 阅读). */
+function orgFixture(offset: string) {
+  return { tasks: [
+    { id: 'b1', title: 'Paper experiments', status: 'doing', due_at: `2026-11-20T18:00:00${offset}`,
+      tags: ['工作', '报告'], body: 'draft section two', completed_at: null, path: 'Ark 工作区/tasks/b1.md' },
+    { id: 'b2', title: 'Reply reviewers', status: 'todo', due_at: null,
+      tags: ['工作'], body: 'two major comments', completed_at: null, path: 'Ark 工作区/tasks/b2.md' },
+    { id: 'b3', title: 'Weekend laundry', status: 'todo', due_at: null,
+      tags: ['生活'], body: '', completed_at: null, path: 'Ark 工作区/tasks/b3.md' },
+    { id: 'd1', title: 'Fetch fix', status: 'done', due_at: null,
+      tags: ['工作'], completed_at: `2026-11-18T15:00:00${offset}`, path: 'Ark 工作区/tasks/d1.md' },
+    { id: 'd2', title: 'Deploy note', status: 'done', due_at: null,
+      tags: ['工作', '报告'], completed_at: `2026-11-16T10:00:00${offset}`, path: 'Ark 工作区/tasks/d2.md' },
+    { id: 'd3', title: 'Older fix', status: 'done', due_at: null,
+      tags: ['工作'], completed_at: `2026-11-10T09:00:00${offset}`, path: 'Ark 工作区/tasks/d3.md' },
+    { id: 'd4', title: 'October reading', status: 'done', due_at: null,
+      tags: ['阅读'], completed_at: `2026-10-05T09:00:00${offset}`, path: 'Ark 工作区/tasks/d4.md' },
+    { id: 'd5', title: 'Last year reading', status: 'done', due_at: null,
+      tags: ['阅读'], completed_at: `2025-09-09T09:00:00${offset}`, path: 'Ark 工作区/tasks/d5.md' },
   ], problems: [] };
+}
+
+function boardCards(container: HTMLElement): string[] {
+  return [...container.querySelectorAll('.ark-tasks-board .ark-task-card .ark-tasks-card-title')]
+    .map(title => title.textContent!);
+}
+
+it('keeps only this ISO week\'s completions in the done column and points earlier ones to the workbench', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
   const h = harness(async url => {
-    if (url.endsWith('/tasks')) return new Response(JSON.stringify(many));
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(orgFixture(offset)));
     throw Error(url);
   });
-  const container = await mounted(h, 'Open task');
+  const container = await mounted(h, 'Paper experiments');
   const doneColumn = () => column(container, 'done');
-  const cards = () => doneColumn().querySelectorAll('.ark-task-card');
-  expect(cards().length).toBe(5); // the latest five by list order
-  const more = doneColumn().querySelector('.ark-tasks-more-done') as HTMLButtonElement;
-  expect(more.textContent).toContain('显示更早');
-  expect(more.textContent).toContain('2');
-  more.click();
-  expect(cards().length).toBe(7); // expanded re-renders the column
-  expect(doneColumn().querySelector('.ark-tasks-more-done')!.textContent).toContain('收起');
-  (doneColumn().querySelector('.ark-tasks-more-done') as HTMLButtonElement).click();
-  expect(cards().length).toBe(5);
+  // only the two completions inside the machine-local ISO week remain visible
+  expect([...doneColumn().querySelectorAll('.ark-task-card .ark-tasks-card-title')].map(t => t.textContent))
+    .toEqual(['Fetch fix', 'Deploy note']);
+  expect(doneColumn().querySelector('.ark-tasks-col-count')!.textContent).toBe('本周 2');
+  // the earlier completions collapse into one pointer to the workbench month/year views
+  expect(doneColumn().querySelector('.ark-tasks-more-done')!.textContent)
+    .toBe('更早的 3 条完成 → 见工作台 月 / 年视图');
+  // the workbench still consumes the full history: October stays in the year heat
+  openWeek(container);
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'year') as HTMLElement).click();
+  const yearPanel = container.querySelector('.ark-tasks-wb-year') as HTMLElement;
+  const cell10 = [...yearPanel.querySelectorAll('.ark-tasks-ycell')]
+    .find(c => (c as HTMLElement).dataset.month === '10')!;
+  expect(cell10.textContent).toContain('1');
+  // the stat chips keep counting everything; only the columns converge
+  expect(chipCount(container, 'all')).toBe('8');
+  h.views.dispose();
+});
+
+it('filters the board with its own tag chips and keyword search, independent of the workbench', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(orgFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Paper experiments');
+  // chips are derived from the served tags, sorted by occurrence with 全部 first
+  // (ties keep first-appearance order: 报告 and 阅读 both count 2)
+  const chipRow = () => container.querySelector('.ark-tasks-bchips') as HTMLElement;
+  const chips = () => [...chipRow().querySelectorAll('.ark-tasks-fchip')] as HTMLElement[];
+  expect(chips().map(c => c.textContent)).toEqual(['全部', '工作', '报告', '阅读', '生活']);
+  (chips().find(c => c.textContent === '工作') as HTMLElement).click();
+  // column-major DOM order; Older fix (completed last week) stays converged into
+  // the pointer even under the filter: 4 cards + 更早的 1 条 = the 5 matches
+  expect(boardCards(container)).toEqual(['Reply reviewers', 'Paper experiments', 'Fetch fix', 'Deploy note']);
+  expect(chips().find(c => c.textContent === '工作')!.classList.contains('ark-tasks-fchip-on')).toBe(true);
+  // the stat chips follow the board scope while it is active
+  expect(chipCount(container, 'todo')).toBe('1');
+  expect(chipCount(container, 'doing')).toBe('1');
+  expect(chipCount(container, 'all')).toBe('5');
+  expect(column(container, 'done').querySelector('.ark-tasks-more-done')!.textContent)
+    .toBe('更早的 1 条完成 → 见工作台 月 / 年视图');
+
+  // keyword search over title and body, case-insensitive
+  const search = container.querySelector('.ark-tasks-bsearch') as HTMLInputElement;
+  const type = (value: string) => { search.value = value; search.dispatchEvent(new dom.window.Event('input', { bubbles: true })); };
+  type('PAPER');
+  expect(boardCards(container)).toEqual(['Paper experiments']);
+
+  // the workbench ignores the board filter entirely: same stats with the filter on
+  openWeek(container);
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('done')).toBe('2'); // both this-week completions, board search notwithstanding
+
+  // zero matches show the no-match hint in every column
+  (chips().find(c => c.textContent === '全部') as HTMLElement).click();
+  type('不存在的词');
+  expect(boardCards(container)).toEqual([]);
+  const empties = [...container.querySelectorAll('.ark-tasks-col .ark-tasks-empty')] as HTMLElement[];
+  expect(empties).toHaveLength(3);
+  expect(empties.every(e => e.textContent === '没有匹配的任务')).toBe(true);
+
+  // the search state survives a data reload (it is view state, not form state)
+  type('PAPER');
+  const taskCalls = () => h.fetcher.mock.calls.filter(([url]) => String(url).endsWith('/tasks')).length;
+  (container.querySelector('.ark-tasks-refresh') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(taskCalls()).toBe(2));
+  expect(boardCards(container)).toEqual(['Paper experiments']);
   h.views.dispose();
 });
 
@@ -1202,6 +1288,246 @@ it('renders file problems from the list response', async () => {
   const container = await mounted(h);
   expect(container.textContent).toContain('Ark 工作区/tasks/broken.md: invalid frontmatter');
   h.views.dispose();
+});
+
+/* ------------------- oi-02：回顾筛选（独立状态 B）/ 精力流向 / 完成清单 / 生成条 -- */
+
+function wchipsOf(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll('.ark-tasks-wb-filter .ark-tasks-fchip')] as HTMLElement[];
+}
+
+function pickChip(chips: HTMLElement[], label: string): void {
+  (chips.find(c => c.textContent === label) as HTMLElement).click();
+}
+
+it('gives the workbench its own review filter row that recomputes every panel', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(orgFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Paper experiments');
+  openWeek(container);
+  const filterRow = () => container.querySelector('.ark-tasks-wb-filter') as HTMLElement;
+  expect(wchipsOf(container).map(c => c.textContent)).toEqual(['全部', '工作', '报告', '阅读', '生活']);
+  const stat = (name: string) =>
+    container.querySelector(`.ark-tasks-wb-stat[data-stat="${name}"] .num`)!.textContent;
+  expect(stat('done')).toBe('2'); // d1 + d2 completed inside the current week
+
+  pickChip(wchipsOf(container), '阅读');
+  expect(stat('done')).toBe('0'); // no 阅读 completion inside the current week
+  expect(filterRow().querySelector('.ark-tasks-wb-filter-note')!.textContent).toBe('当前回顾筛选：阅读');
+  expect(wchipsOf(container).find(c => c.textContent === '阅读')!.classList.contains('ark-tasks-fchip-on')).toBe(true);
+  // the board keeps its own scope: the same visible cards before and after the
+  // review filter flipped (three done ones stay converged into the pointer) —
+  // the two filters never touch each other
+  expect(boardCards(container)).toEqual(['Reply reviewers', 'Weekend laundry', 'Paper experiments', 'Fetch fix', 'Deploy note']);
+
+  // the year heat recomputes under the filter: only the October reading stays
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'year') as HTMLElement).click();
+  const cells = () => [...(container.querySelector('.ark-tasks-wb-year') as HTMLElement)
+    .querySelectorAll('.ark-tasks-ycell')] as HTMLElement[];
+  const cellOf = (month: string) => cells().find(c => c.dataset.month === month)!;
+  expect(cellOf('10').textContent).toContain('1');
+  expect(cellOf('11').textContent).toContain('0');
+
+  // the keyword search recomputes the same panels and shows in the note
+  pickChip(wchipsOf(container), '全部');
+  const wsearch = container.querySelector('.ark-tasks-wsearch') as HTMLInputElement;
+  wsearch.value = 'laundry';
+  wsearch.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  expect(filterRow().querySelector('.ark-tasks-wb-filter-note')!.textContent)
+    .toBe('当前回顾筛选：全部标签 · “laundry”');
+  expect(stat('done')).toBe('0'); // Weekend laundry is not done, so nothing counts
+  expect(cellOf('10').textContent).toContain('0');
+
+  // clearing the filter restores the unfiltered view and empties the note
+  pickChip(wchipsOf(container), '全部');
+  wsearch.value = '';
+  wsearch.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  expect(filterRow().querySelector('.ark-tasks-wb-filter-note')!.textContent).toBe('');
+  expect(stat('done')).toBe('2');
+  expect(cellOf('11').textContent).toContain('3'); // d1/d2/d3 in November
+  // the review filter also survives a data reload
+  const taskCalls = () => h.fetcher.mock.calls.filter(([url]) => String(url).endsWith('/tasks')).length;
+  (container.querySelector('.ark-tasks-refresh') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(taskCalls()).toBe(2));
+  expect(stat('done')).toBe('2');
+  h.views.dispose();
+});
+
+/** Six 2026 completions: 工作 x3 (f1/f2/f3), 报告 x2 (f1/f5), 阅读 x2 (f4/f5),
+ * 出差 x1 (f2), 计划 x1 (f6, alone - its co-occurrence is empty). */
+function flowFixture(offset: string) {
+  return { tasks: [
+    { id: 'f1', title: 'One draft', status: 'done', due_at: null, tags: ['工作', '报告'],
+      completed_at: `2026-03-05T10:00:00${offset}`, path: 'Ark 工作区/tasks/f1.md' },
+    { id: 'f2', title: 'Two trips', status: 'done', due_at: null, tags: ['工作', '出差'],
+      completed_at: `2026-05-06T10:00:00${offset}`, path: 'Ark 工作区/tasks/f2.md' },
+    { id: 'f3', title: 'Three fixes', status: 'done', due_at: null, tags: ['工作'],
+      completed_at: `2026-08-07T10:00:00${offset}`, path: 'Ark 工作区/tasks/f3.md' },
+    { id: 'f4', title: 'Four books', status: 'done', due_at: null, tags: ['阅读'],
+      completed_at: `2026-09-08T10:00:00${offset}`, path: 'Ark 工作区/tasks/f4.md' },
+    { id: 'f5', title: 'Five notes', status: 'done', due_at: null, tags: ['阅读', '报告'],
+      completed_at: `2026-11-09T10:00:00${offset}`, path: 'Ark 工作区/tasks/f5.md' },
+    { id: 'f6', title: 'Six plans', status: 'done', due_at: null, tags: ['计划'],
+      completed_at: `2026-06-06T10:00:00${offset}`, path: 'Ark 工作区/tasks/f6.md' },
+  ], problems: [] };
+}
+
+it('renders the year tag distribution and drills into co-occurrence with clickable labels', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(flowFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'One draft');
+  openWeek(container);
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'year') as HTMLElement).click();
+  const panel = () => container.querySelector('.ark-tasks-wb-year') as HTMLElement;
+  const rows = () => [...panel().querySelectorAll('.ark-tasks-frow')] as HTMLElement[];
+  const names = () => rows().map(r => r.querySelector('.ark-tasks-flow-name')!.textContent);
+
+  // distribution: the year's completions by tag, top first, share in percent
+  // (the count order is deterministic; ties keep the newest-first completions' order)
+  expect(names()).toEqual(['工作', '阅读', '报告', '计划', '出差']);
+  expect(rows()[0].querySelector('.ark-tasks-flow-fill')!.textContent).toBe('3');
+  expect((rows()[0].querySelector('.ark-tasks-flow-fill') as HTMLElement).style.width).toBe('50%');
+  expect(rows()[0].querySelector('.ark-tasks-flow-n')!.textContent).toBe('50%');
+  expect(rows()[4].querySelector('.ark-tasks-flow-n')!.textContent).toBe('17%');
+  expect(panel().querySelector('.ark-tasks-flow-note')!.textContent).toContain('当年完成数按标签');
+
+  // filtering 工作 turns the flow into the co-occurrence make-up (no 工作 itself)
+  pickChip(wchipsOf(container), '工作');
+  expect(names()).toEqual(['出差', '报告']);
+  expect(rows()[0].querySelector('.ark-tasks-flow-fill')!.textContent).toBe('1');
+  expect(panel().querySelector('.ark-tasks-flow-note')!.textContent)
+    .toBe('含「工作」的 3 件完成的标签构成 · 点击标签名切换筛选');
+
+  // clicking a flow label switches the review filter (drill down without the chip row)
+  ([...panel().querySelectorAll('.ark-tasks-flow-name')]
+    .find(n => n.textContent === '报告') as HTMLElement).click();
+  expect(wchipsOf(container).find(c => c.textContent === '报告')!.classList.contains('ark-tasks-fchip-on')).toBe(true);
+  expect(names()).toEqual(['阅读', '工作']);
+  expect(panel().querySelector('.ark-tasks-flow-note')!.textContent)
+    .toBe('含「报告」的 2 件完成的标签构成 · 点击标签名切换筛选');
+
+  // a filter whose completions carry no other tags shows the empty wording
+  pickChip(wchipsOf(container), '计划');
+  expect(panel().querySelector('.ark-tasks-flow-empty')!.textContent).toBe('没有共现标签');
+
+  // back to 全部: the distribution also recomputes with the keyword search
+  pickChip(wchipsOf(container), '全部');
+  const wsearch = container.querySelector('.ark-tasks-wsearch') as HTMLInputElement;
+  wsearch.value = 'three';
+  wsearch.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  expect(names()).toEqual(['工作']);
+  expect(rows()[0].querySelector('.ark-tasks-flow-n')!.textContent).toBe('100%');
+  h.views.dispose();
+});
+
+it('lists the month and year completions with tags, date and an open entry, following filter and paging', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(orgFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Paper experiments');
+  openWeek(container);
+  // both lists live in the DOM at once, so every query scopes to its own panel
+  const items = () => [...container.querySelectorAll('.ark-tasks-wb-month .ark-tasks-ditem')] as HTMLElement[];
+  const yearItems = () => [...container.querySelectorAll('.ark-tasks-wb-year .ark-tasks-ditem')] as HTMLElement[];
+  const titles = () => items().map(i => i.querySelector('b')!.textContent);
+  const yearTitles = () => yearItems().map(i => i.querySelector('b')!.textContent);
+  const monthPanel = () => container.querySelector('.ark-tasks-wb-month') as HTMLElement;
+
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'month') as HTMLElement).click();
+  // November 2026 newest first: 11-18, 11-16, 11-10
+  expect(titles()).toEqual(['Fetch fix', 'Deploy note', 'Older fix']);
+  const first = items()[0];
+  expect(first.querySelector('.ark-tasks-ditem-when')!.textContent).toBe('✓ 2026-11-18');
+  expect([...first.querySelectorAll('.ark-tasks-ditem-tags .ark-tasks-tag')].map(t => t.textContent))
+    .toEqual(['工作']);
+  (first.querySelector('.ark-tasks-dopen') as HTMLButtonElement).click();
+  expect(h.openNote).toHaveBeenCalledWith('Ark 工作区/tasks/d1.md');
+  expect(monthPanel().querySelector('.ark-tasks-h2-pill')!.textContent).toBe('3 件');
+
+  // paging to a month without completions shows the filtered-empty state
+  (monthPanel().querySelector('.ark-tasks-mnext') as HTMLButtonElement).click();
+  expect(monthPanel().querySelector('.ark-tasks-empty')!.textContent)
+    .toBe('当前回顾筛选下本月没有完成记录');
+  (monthPanel().querySelector('.ark-tasks-mnow') as HTMLButtonElement).click();
+  expect(titles()).toHaveLength(3);
+
+  // the month list follows the review filter
+  pickChip(wchipsOf(container), '生活');
+  expect(titles()).toHaveLength(0);
+  expect(monthPanel().querySelector('.ark-tasks-empty')!.textContent)
+    .toBe('当前回顾筛选下本月没有完成记录');
+
+  // the year list consumes the full history and follows the filter too
+  ([...container.querySelectorAll('.ark-tasks-wtab')]
+    .find(t => (t as HTMLElement).dataset.tab === 'year') as HTMLElement).click();
+  pickChip(wchipsOf(container), '阅读');
+  expect(yearTitles()).toEqual(['October reading']);
+  expect(yearItems()[0].querySelector('.ark-tasks-ditem-when')!.textContent).toBe('✓ 2026-10-05');
+  pickChip(wchipsOf(container), '全部');
+  expect(yearTitles()).toEqual(['Fetch fix', 'Deploy note', 'Older fix', 'October reading']);
+  expect(container.querySelector('.ark-tasks-wb-year .ark-tasks-h2-pill')!.textContent).toBe('4 件');
+  h.views.dispose();
+});
+
+it('places the generate bar under the workbench head above the filter row and sends the review filter', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const posts: string[] = [];
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/reviews') && init?.method === 'POST') {
+      posts.push(String(init.body));
+      return new Response(JSON.stringify({ path: 'Ark 工作区/tasks/reviews/2026-W47.md' }));
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(orgFixture(offset)));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Paper experiments');
+  openWeek(container);
+  const bench = workbench(container);
+  // placement contract: head, generate bar, review filter row, body
+  const parts = [...bench.children] as HTMLElement[];
+  expect(parts.findIndex(n => n.classList.contains('ark-tasks-genbar'))).toBe(1);
+  expect(parts.findIndex(n => n.classList.contains('ark-tasks-wb-filter'))).toBe(2);
+  expect(parts.findIndex(n => n.classList.contains('ark-tasks-wb-body'))).toBe(3);
+
+  // the payload carries the current review filter
+  pickChip(wchipsOf(container), '报告');
+  const wsearch = container.querySelector('.ark-tasks-wsearch') as HTMLInputElement;
+  wsearch.value = 'review';
+  wsearch.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  (container.querySelector('.ark-tasks-gen[data-period="week"]') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  expect(JSON.parse(posts[0])).toEqual({ period: 'week', tags: ['报告'], query: 'review' });
+
+  // with no filter active the payload stays exactly the period: the contract is unchanged
+  pickChip(wchipsOf(container), '全部');
+  wsearch.value = '';
+  wsearch.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  (container.querySelector('.ark-tasks-gen[data-period="month"]') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(JSON.parse(posts[1])).toEqual({ period: 'month' });
+
+  // collapsing the bench hides the generate bar and the filter row with the body
+  (bench.querySelector('.ark-tasks-wb-head') as HTMLElement).click();
+  expect((bench.querySelector('.ark-tasks-genbar') as HTMLElement).hidden).toBe(true);
+  expect((bench.querySelector('.ark-tasks-wb-filter') as HTMLElement).hidden).toBe(true);
+  h.views.dispose();
+  expect(saveResult('tasks-view-review-filter-gen', { filteredPayload: true, plainPayload: true }))
+    .toEqual({ filteredPayload: true, plainPayload: true });
 });
 
 /* --------------------------------------------------------- 令牌纪律 -- */

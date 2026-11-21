@@ -6,8 +6,8 @@ const VIEW_CSS = `
 .ark-tasks-view{display:flex;flex-direction:column;gap:var(--ark-space-4);color:var(--ark-text);font-size:var(--ark-text-base)}
 .ark-tasks-view :focus-visible{outline:2px solid var(--ark-accent)}
 
-/* toolbar: stat chips + actions */
-.ark-tasks-toolbar{display:flex;align-items:center;gap:var(--ark-space-2)}
+/* toolbar: stat chips + filter row (state A) + actions; wraps like the v7 header */
+.ark-tasks-toolbar{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-tasks-title{font-size:var(--ark-text-md);font-weight:600;margin:0}
 .ark-tasks-chips{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
 .ark-tasks-chip{display:inline-flex;align-items:center;gap:var(--ark-space-1);border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);color:var(--ark-text-muted)}
@@ -22,6 +22,14 @@ const VIEW_CSS = `
 .ark-tasks-btn-primary{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600}
 .ark-tasks-btn-primary:hover{background:color-mix(in srgb,var(--ark-accent) 85%,var(--ark-text))}
 .ark-tasks-btn-ghost{background:transparent}
+
+/* filter rows: the board's and the workbench's independent tag chips + keyword search
+   (v7 contract: rounded search input, pill chips with the accent "on" state) */
+.ark-tasks-search-input{width:200px;background:var(--ark-bg-sunken);border:1px solid var(--ark-border);color:var(--ark-text);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font:inherit;font-size:var(--ark-text-sm)}
+.ark-tasks-search-input:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 22%,transparent)}
+.ark-tasks-fchip{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:1px var(--ark-space-3);font-size:var(--ark-text-sm);cursor:pointer;font-family:var(--ark-font);transition:all var(--ark-motion)}
+.ark-tasks-fchip:hover{color:var(--ark-text);border-color:var(--ark-text-faint)}
+.ark-tasks-fchip-on{background:color-mix(in srgb,var(--ark-accent) 16%,transparent);border-color:var(--ark-accent);color:var(--ark-accent);font-weight:600}
 
 /* focus bar: what needs attention now */
 .ark-tasks-focus{border:1px solid var(--ark-border);border-left:3px solid var(--ark-warn);border-radius:var(--ark-radius);background:var(--ark-bg-sunken);padding:var(--ark-space-2) var(--ark-space-3)}
@@ -95,9 +103,8 @@ const VIEW_CSS = `
 .ark-task-editor .actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:var(--ark-space-1)}
 .ark-task-editor .ark-tasks-btn{padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm)}
 
-/* done column collapse */
-.ark-tasks-more-done{border:none;background:transparent;color:var(--ark-text-faint);font-size:var(--ark-text-xs);cursor:pointer;padding:var(--ark-space-1);text-align:left}
-.ark-tasks-more-done:hover{color:var(--ark-accent)}
+/* done column convergence: the passive pointer to the workbench's month/year views */
+.ark-tasks-more-done{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs);padding:var(--ark-space-1);text-align:left}
 
 /* workbench (layout A): the collapsible week/month/year bench under the board.
    The 4-column stat grid is a layout measure, not a theme token, like the board
@@ -172,13 +179,38 @@ const VIEW_CSS = `
 .ark-tasks-ylv2{background:color-mix(in srgb,var(--ark-ok) 26%,var(--ark-bg))}
 .ark-tasks-ylv3{background:color-mix(in srgb,var(--ark-ok) 42%,var(--ark-bg))}
 
-/* manual review generation bar (inside the workbench only) + the shared toast */
+/* manual review generation bar (under the workbench head, above the filter row)
+   + the workbench's own review filter row (state B) + the shared toast */
 .ark-tasks-genbar{display:flex;gap:var(--ark-space-2);align-items:center;flex-wrap:wrap}
 .ark-tasks-genbar-lbl{color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+.ark-tasks-wb-filter{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;background:var(--ark-bg-raised);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3)}
+.ark-tasks-wb-filter-lbl{color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-tasks-wb-filter-note{color:var(--ark-accent);font-size:var(--ark-text-xs)}
 .ark-tasks-wb-msg{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);flex-basis:100%}
 .ark-tasks-wb-msg:empty{display:none}
 .ark-tasks-toast{position:fixed;right:var(--ark-space-4);bottom:var(--ark-space-4);background:var(--ark-bg-raised);border:1px solid var(--ark-ok);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-3) var(--ark-space-4);font-size:var(--ark-text-sm);z-index:60;max-width:440px}
 .ark-tasks-toast[hidden]{display:none}
+
+/* year insight (v7 contract): section headings, flow rows and the done lists below
+   the heat grid; the 90px/48px frow measures are the prototype's layout columns */
+.ark-tasks-h2{font-size:var(--ark-text-md);margin:0;color:var(--ark-text-muted);display:flex;align-items:center;gap:var(--ark-space-2);font-weight:600}
+.ark-tasks-h2-pill{font-size:var(--ark-text-xs);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);border:1px solid var(--ark-border);font-weight:400;color:var(--ark-text-muted)}
+.ark-tasks-flow{display:flex;flex-direction:column;gap:var(--ark-space-2)}
+.ark-tasks-frow{display:grid;grid-template-columns:90px 1fr 48px;align-items:center;gap:var(--ark-space-3)}
+.ark-tasks-flow-name{border:none;background:transparent;color:var(--ark-text-muted);font-size:var(--ark-text-sm);text-align:right;cursor:pointer;padding:0;font-family:var(--ark-font)}
+.ark-tasks-flow-name:hover{color:var(--ark-accent);text-decoration:underline}
+.ark-tasks-flow-track{height:14px;background:var(--ark-bg);border-radius:var(--ark-radius-pill);overflow:hidden}
+.ark-tasks-flow-fill{display:block;height:100%;background:var(--ark-accent);border-radius:var(--ark-radius-pill);min-width:24px;box-sizing:border-box;color:var(--ark-accent-text);font-size:var(--ark-text-xs);text-align:right;line-height:14px;padding-right:6px}
+.ark-tasks-flow-n{color:var(--ark-text-muted);font-size:var(--ark-text-sm);text-align:right}
+.ark-tasks-flow-empty{color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-tasks-dlist{display:flex;flex-direction:column;background:var(--ark-bg);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg)}
+.ark-tasks-ditem{display:flex;align-items:center;gap:var(--ark-space-3);padding:var(--ark-space-2) var(--ark-space-3);border-bottom:1px solid var(--ark-border-soft)}
+.ark-tasks-ditem:last-child{border-bottom:none}
+.ark-tasks-ditem-main{flex:1;min-width:0}
+.ark-tasks-ditem-main b{font-weight:600}
+.ark-tasks-ditem-tags{display:flex;gap:var(--ark-space-1);flex-wrap:wrap;margin-top:2px}
+.ark-tasks-ditem-when{color:var(--ark-ok);font-size:var(--ark-text-sm);white-space:nowrap}
+.ark-tasks-dopen{font-size:var(--ark-text-xs)}
 
 /* guidance and problems */
 .ark-tasks-focus-slot:empty{display:none}
@@ -216,6 +248,31 @@ const DUE_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|z|[+-]\d
 function parseTagsInput(value) {
   const tags = String(value || '').split(',').map(tag => tag.trim()).filter(tag => tag !== '');
   return tags.length ? tags : null;
+}
+
+/** One filter state shape; the board (A) and the workbench (B) each hold their own
+ * independent instance. tag 'all' or one of the dynamic chips; query a trimmed keyword. */
+
+/** The pure browse predicate: tag membership plus a case-insensitive keyword over
+ * title and description (the served note body). Pure front-end computation: browsing
+ * never writes. */
+function matchesFilter(task, filter) {
+  if (filter.tag !== 'all' && !(task.tags || []).includes(filter.tag)) return false;
+  if (filter.query) {
+    const haystack = `${task.title || ''}${task.body || ''}`.toLowerCase();
+    if (!haystack.includes(filter.query.toLowerCase())) return false;
+  }
+  return true;
+}
+
+/** The chip vocabulary, derived from the data: distinct tags by occurrence count,
+ * descending, ties in first-appearance order (stable sort). */
+function tagCounts(list) {
+  const counts = new Map();
+  for (const task of list) {
+    for (const tag of task.tags || []) counts.set(tag, (counts.get(tag) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
 }
 
 /** The machine zone offset in the `±HH:MM` spelling the calendar fills in. */
@@ -303,6 +360,7 @@ function shortId(id) {
 const localDayOf = date => daySerial(date.getFullYear(), date.getMonth() + 1, date.getDate());
 const serialDate = serial => new Date(serial * 86400000);
 const mmdd = serial => { const d = serialDate(serial); return `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`; };
+const ymd = serial => { const d = serialDate(serial); return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`; };
 
 /** The machine-local calendar day of an ISO stamp; null when absent or unparseable. */
 function dayOfStamp(value) {
@@ -416,8 +474,6 @@ function badge(className, text, title) {
   return node;
 }
 
-const DONE_SHOWN = 5; // the collapsed done column keeps the latest five entries
-
 export function setup(ctx) {
   return ctx.registerView({
     id: 'board', label: '任务', icon: 'list-checks',
@@ -425,14 +481,24 @@ export function setup(ctx) {
       const style = el('style');
       style.textContent = VIEW_CSS;
       container.classList.add('ark-tasks-view');
+      /* two independent filter states (ticket oi-02): A scopes the board columns,
+       * B scopes the workbench panels; neither ever touches the other */
+      const boardFilter = { tag: 'all', query: '' };
+      const reviewFilter = { tag: 'all', query: '' };
+      const matchingBoard = () => tasks.filter(task => matchesFilter(task, boardFilter));
+      const matchingReview = () => tasks.filter(task => matchesFilter(task, reviewFilter));
       const toolbar = el('div', 'ark-tasks-toolbar');
       const heading = el('h2', 'ark-tasks-title', '任务');
+      const boardSearch = document.createElement('input');
+      boardSearch.className = 'ark-tasks-bsearch ark-tasks-search-input';
+      boardSearch.placeholder = '搜索看板任务…';
+      const boardChips = el('div', 'ark-tasks-chips ark-tasks-bchips');
       const chips = el('div', 'ark-tasks-chips');
       const spacer = el('span', 'ark-tasks-spacer');
       const refresh = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-refresh', '⟳');
       refresh.title = '刷新（操作后会自动刷新，此为兜底）';
       const newBtn = btn('ark-tasks-btn ark-tasks-btn-primary ark-tasks-new', '＋ 新建任务');
-      toolbar.append(heading, chips, spacer, refresh, newBtn);
+      toolbar.append(heading, boardSearch, boardChips, spacer, chips, refresh, newBtn);
 
       const problem = el('p', 'ark-task-error');
       const problemsBox = el('div', 'ark-tasks-problems');
@@ -457,6 +523,8 @@ export function setup(ctx) {
       const wbWeekPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-week');
       const wbMonthPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-month');
       const wbYearPanel = el('div', 'ark-tasks-wb-panel ark-tasks-wb-year');
+      // the generate bar sits directly under the workbench head, above the review
+      // filter row (the placement contract), and rides the same open/closed chrome
       const genbar = el('div', 'ark-tasks-genbar');
       genbar.append(el('span', 'ark-tasks-genbar-lbl', '生成记录（手动）：'));
       const wbMsg = el('p', 'ark-tasks-wb-msg');
@@ -466,9 +534,17 @@ export function setup(ctx) {
         gen.onclick = () => generateReview(period);
         genbar.append(gen);
       }
-      genbar.append(el('span', 'ark-tasks-wb-hint', '→ 落 reviews/ · 可撤销 · 可 [[链接]]'), wbMsg);
-      wbBody.append(wbStats, wbWeekPanel, wbMonthPanel, wbYearPanel, genbar);
-      workbench.append(wbHead, wbBody);
+      genbar.append(el('span', 'ark-tasks-wb-hint', '→ 落 reviews/ · 可撤销 · 可 [[链接]] · 记录遵循当前回顾筛选'), wbMsg);
+      // state B: the workbench's own review filter row (chips + keyword + status note)
+      const wbFilterRow = el('div', 'ark-tasks-wb-filter');
+      const wbChips = el('div', 'ark-tasks-chips ark-tasks-wchips');
+      const wbSearch = document.createElement('input');
+      wbSearch.className = 'ark-tasks-wsearch ark-tasks-search-input';
+      wbSearch.placeholder = '搜索历史任务…';
+      const wbFilterNote = el('span', 'ark-tasks-wb-filter-note');
+      wbFilterRow.append(el('span', 'ark-tasks-wb-filter-lbl', '回顾筛选：'), wbChips, wbSearch, wbFilterNote);
+      wbBody.append(wbStats, wbWeekPanel, wbMonthPanel, wbYearPanel);
+      workbench.append(wbHead, genbar, wbFilterRow, wbBody);
 
       // session-local bench state: open/closed, the active tab and the month cursor
       let wbOpen = false;
@@ -477,6 +553,8 @@ export function setup(ctx) {
       function applyWorkbenchChrome() {
         workbench.classList.toggle('ark-tasks-wb-closed', !wbOpen);
         wbBody.hidden = !wbOpen;
+        genbar.hidden = !wbOpen; // the v7 chrome hides bar and filter row with the body
+        wbFilterRow.hidden = !wbOpen;
         for (const [key, tab] of Object.entries(wbTabButtons)) tab.classList.toggle('on', key === wbTab);
         wbWeekPanel.hidden = wbTab !== 'week';
         wbMonthPanel.hidden = wbTab !== 'month';
@@ -526,7 +604,6 @@ export function setup(ctx) {
       let disposed = false;
       let tasks = [];
       let dragging = null;
-      let doneExpanded = false;
 
       /* -------- calendar picker: one floating instance, shared by every due input -- */
       const cal = (() => {
@@ -648,21 +725,75 @@ export function setup(ctx) {
         tasks = result.tasks || [];
         problemsBox.replaceChildren(...(result.problems || []).map(issue => el('p', null, `${issue.path}: ${issue.error}`)));
         const now = new Date();
+        renderBoardFilter();
         renderChips(now);
         renderFocus(now);
         renderBoard(now);
-        renderWorkbench();
+        renderWorkbench(now); // renderWorkbench also refreshes the review filter row
       }
 
       /* ------------------------------------------------------------- toolbar -- */
+      /** The chip row for one filter state: 全部 plus the derived vocabulary, the
+       * active chip marked. Both rows rebuild from the full task list so they stay
+       * stable no matter what either filter is showing. */
+      function renderFilterChips(host, filter, onPick) {
+        const options = [['all', '全部'], ...tagCounts(tasks).map(tag => [tag, tag])];
+        host.replaceChildren(...options.map(([tag, label]) => {
+          const chip = btn('ark-tasks-fchip' + (filter.tag === tag ? ' ark-tasks-fchip-on' : ''), label);
+          chip.dataset.tag = tag;
+          chip.onclick = () => onPick(tag);
+          return chip;
+        }));
+      }
+
+      /** The board region re-render on a filter change: chips, stat chips, focus and
+       * the three columns all follow state A; nothing else re-renders. */
+      function refreshBoard() {
+        const now = new Date();
+        renderBoardFilter();
+        renderChips(now);
+        renderFocus(now);
+        renderBoard(now);
+      }
+
+      function renderBoardFilter() {
+        renderFilterChips(boardChips, boardFilter, tag => {
+          boardFilter.tag = tag;
+          refreshBoard();
+        });
+      }
+
+      boardSearch.oninput = () => {
+        boardFilter.query = boardSearch.value.trim();
+        refreshBoard();
+      };
+
+      function renderWbFilter() {
+        renderFilterChips(wbChips, reviewFilter, tag => {
+          reviewFilter.tag = tag;
+          renderWorkbench();
+        });
+        const active = reviewFilter.tag !== 'all' || reviewFilter.query;
+        wbFilterNote.textContent = active
+          ? `当前回顾筛选：${reviewFilter.tag === 'all' ? '全部标签' : reviewFilter.tag}` +
+            (reviewFilter.query ? ` · “${reviewFilter.query}”` : '')
+          : '';
+      }
+
+      wbSearch.oninput = () => {
+        reviewFilter.query = wbSearch.value.trim();
+        renderWorkbench();
+      };
+
       function renderChips(now) {
-        const { overdue, today } = classify(tasks, now);
+        const boardTasks = matchingBoard();
+        const { overdue, today } = classify(boardTasks, now);
         const counts = {
           over: overdue.length,
           today: today.length,
-          todo: tasks.filter(task => task.status === 'todo').length,
-          doing: tasks.filter(task => task.status === 'doing').length,
-          all: tasks.length,
+          todo: boardTasks.filter(task => task.status === 'todo').length,
+          doing: boardTasks.filter(task => task.status === 'doing').length,
+          all: boardTasks.length,
         };
         const labels = [['over', '已逾期'], ['today', '今天'], ['todo', '待办'], ['doing', '进行中'], ['all', '全部']];
         chips.replaceChildren(...labels.map(([stat, label]) => {
@@ -675,7 +806,7 @@ export function setup(ctx) {
 
       /* ------------------------------------------------------------ focus bar -- */
       function renderFocus(now) {
-        const { overdue, today } = classify(tasks, now);
+        const { overdue, today } = classify(matchingBoard(), now);
         if (!overdue.length && !today.length) { focusSlot.replaceChildren(); return; }
         const focus = el('section', 'ark-tasks-focus' + (overdue.length ? ' critical' : ''));
         const head = el('div', 'ark-tasks-focus-head');
@@ -856,25 +987,43 @@ export function setup(ctx) {
         return card;
       }
 
+      /** The board under filter state A. The done column converges to the current
+       * ISO week's completions (Monday-first, machine-local like the workbench grid);
+       * everything older folds into the pointer to the workbench month/year views -
+       * the data never moves, the workbench still consumes the full history. */
       function renderBoard(now) {
         board.replaceChildren();
         const labels = { todo: '待办', doing: '进行中', done: '已完成' };
+        const visible = matchingBoard();
+        const [weekStart, weekEnd] = weekWindow(now);
+        const filtering = boardFilter.tag !== 'all' || boardFilter.query !== '';
         for (const state of ['todo', 'doing', 'done']) {
           const column = el('section', 'ark-tasks-col');
           column.dataset.state = state;
+          let columnTasks = visible.filter(task => task.status === state);
+          let earlier = 0;
+          if (state === 'done') {
+            const inWeek = [];
+            for (const task of columnTasks) {
+              const day = dayOfStamp(task.completed_at);
+              if (day !== null && day >= weekStart && day <= weekEnd) inWeek.push(task);
+              else earlier++;
+            }
+            columnTasks = inWeek;
+          }
           const head = el('div', 'ark-tasks-col-head');
           head.append(el('span', 'dot'), el('span', 'ark-tasks-col-name', labels[state]),
-            el('span', 'ark-tasks-col-count', String(tasks.filter(task => task.status === state).length)));
+            el('span', 'ark-tasks-col-count',
+              state === 'done' ? `本周 ${columnTasks.length}` : String(columnTasks.length)));
           column.append(head);
-          const columnTasks = tasks.filter(task => task.status === state);
-          const visible = state === 'done' && !doneExpanded ? columnTasks.slice(0, DONE_SHOWN) : columnTasks;
-          for (const task of visible) column.append(renderCard(task, now));
-          if (state === 'done' && columnTasks.length > DONE_SHOWN) {
-            const more = btn('ark-tasks-more-done', doneExpanded ? '收起' : `显示更早的 ${columnTasks.length - DONE_SHOWN} 条已完成…`);
-            more.onclick = () => { doneExpanded = !doneExpanded; renderBoard(new Date()); };
-            column.append(more);
+          for (const task of columnTasks) column.append(renderCard(task, now));
+          if (state === 'done' && earlier > 0) {
+            column.append(el('p', 'ark-tasks-more-done', `更早的 ${earlier} 条完成 → 见工作台 月 / 年视图`));
           }
-          if (!columnTasks.length) column.append(el('div', 'ark-tasks-empty', '拖动卡片到这里 · 也可以在对话里让 agent 帮你规划'));
+          if (!columnTasks.length) {
+            column.append(el('div', 'ark-tasks-empty',
+              filtering ? '没有匹配的任务' : '拖动卡片到这里 · 也可以在对话里让 agent 帮你规划'));
+          }
           column.ondragover = event => {
             event.preventDefault();
             column.classList.add('drag-over');
@@ -923,9 +1072,10 @@ export function setup(ctx) {
       }
 
       function renderWorkbenchStats(slot, now, winStart, winEnd, cutoffLabel) {
+        const list = matchingReview(); // state B: every workbench number follows the filter
         let cutoff = 0;
         let doneCount = 0;
-        for (const task of tasks) {
+        for (const task of list) {
           if (task.status === 'done') {
             const day = dayOfStamp(task.completed_at);
             if (day !== null && day >= winStart && day <= winEnd) doneCount++;
@@ -934,7 +1084,7 @@ export function setup(ctx) {
           const dueDay = dayOfStamp(task.due_at);
           if (dueDay !== null && dueDay >= winStart && dueDay <= winEnd) cutoff++;
         }
-        const backlog = classify(tasks, now).overdue.length;
+        const backlog = classify(list, now).overdue.length;
         const total = doneCount + cutoff;
         const rate = total ? `${Math.round(doneCount / total * 100)}%` : '—';
         const cells = [
@@ -970,7 +1120,7 @@ export function setup(ctx) {
           head.append(label);
           cols.append(col);
         }
-        const bars = barsForWindow(tasks, now, winStart, winEnd, 'week');
+        const bars = barsForWindow(matchingReview(), now, winStart, winEnd, 'week');
         const lanes = packLanes(bars);
         const body = el('div', 'ark-tasks-wk-body');
         const barsLayer = el('div', 'ark-tasks-wk-bars');
@@ -1018,7 +1168,7 @@ export function setup(ctx) {
         grid.append(headRow);
         const todayDay = localDayOf(now);
         const doneByDay = new Map();
-        for (const task of tasks) {
+        for (const task of matchingReview()) {
           if (task.status !== 'done') continue;
           const day = dayOfStamp(task.completed_at);
           if (day !== null) doneByDay.set(day, (doneByDay.get(day) || 0) + 1);
@@ -1038,7 +1188,7 @@ export function setup(ctx) {
             cell.append(cellHead);
             cells.append(cell);
           }
-          const bars = barsForWindow(tasks, now, rowStart, rowStart + 6, 'month');
+          const bars = barsForWindow(matchingReview(), now, rowStart, rowStart + 6, 'month');
           const lanes = packLanes(bars);
           const layer = el('div', 'ark-tasks-mbars');
           const height = renderOverlayBars(layer, bars, 7, lanes, { topOffset: 18, rowHeight: 26 });
@@ -1049,24 +1199,66 @@ export function setup(ctx) {
         prev.onclick = () => { wbMonth = new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1); renderMonthPanel(now); renderWorkbenchStatsFor(now); };
         next.onclick = () => { wbMonth = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1); renderMonthPanel(now); renderWorkbenchStatsFor(now); };
         nowBtn.onclick = () => { wbMonth = null; renderMonthPanel(now); renderWorkbenchStatsFor(now); };
-        wbMonthPanel.replaceChildren(top, grid);
+        const monthFirst = localDayOf(new Date(cursor.getFullYear(), cursor.getMonth(), 1));
+        const monthLast = monthFirst + new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate() - 1;
+        wbMonthPanel.replaceChildren(top, grid, ...doneListSection(
+          doneEntries(day => day >= monthFirst && day <= monthLast),
+          '本月完成清单', '当前回顾筛选下本月没有完成记录'));
+      }
+
+      /** The review-filtered completions with a parseable machine-local completion
+       * day that `match` accepts, newest completion first (the same local-day
+       * bucketing the grids above use). */
+      function doneEntries(match) {
+        const entries = [];
+        for (const task of matchingReview()) {
+          if (task.status !== 'done') continue;
+          const day = dayOfStamp(task.completed_at);
+          if (day === null || !match(day)) continue;
+          entries.push({ task, day, instant: parseDue(task.completed_at).instant });
+        }
+        return entries.sort((a, b) => b.instant - a.instant
+          || String(a.task.id).localeCompare(String(b.task.id)));
+      }
+
+      /** One done-list section (v7 contract): heading with a count pill, then rows
+       * of title + tag chips + completion date + open-note entry; an empty scope
+       * shows the filtered-empty wording instead. */
+      function doneListSection(entries, heading, emptyText) {
+        const head = el('div', 'ark-tasks-h2');
+        head.append(heading, el('span', 'ark-tasks-h2-pill', `${entries.length} 件`));
+        const list = el('div', 'ark-tasks-dlist');
+        for (const entry of entries) {
+          const item = el('div', 'ark-tasks-ditem');
+          const main = el('div', 'ark-tasks-ditem-main');
+          main.append(el('b', null, entry.task.title || '(无标题)'));
+          const tags = el('div', 'ark-tasks-ditem-tags');
+          for (const tag of entry.task.tags || []) tags.append(el('span', 'ark-tasks-tag', tag));
+          main.append(tags);
+          const open = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-dopen', '打开笔记 ↗');
+          open.title = String(entry.task.path);
+          open.onclick = () => ctx.openNote(entry.task.path);
+          item.append(main, el('span', 'ark-tasks-ditem-when', `✓ ${ymd(entry.day)}`), open);
+          list.append(item);
+        }
+        if (!entries.length) list.append(el('div', 'ark-tasks-empty', emptyText));
+        return [head, list];
       }
 
       /** 12 completion heat cards (lv0–lv3 by completed_at month) plus a red dot
-       * on months holding currently-overdue deadlines; a click dives into the month. */
+       * on months holding currently-overdue deadlines; a click dives into the month.
+       * Below the grid: the tag-distribution flow (v7 contract) and the year's done
+       * list - both recomputed from the review-filtered completions. */
       function renderYearPanel(now) {
         const year = now.getFullYear();
+        const yearDone = doneEntries(day => serialDate(day).getUTCFullYear() === year);
         const doneByMonth = new Map();
-        for (const task of tasks) {
-          if (task.status !== 'done') continue;
-          const day = dayOfStamp(task.completed_at);
-          if (day === null) continue;
-          const d = serialDate(day);
-          if (d.getUTCFullYear() !== year) continue;
-          doneByMonth.set(d.getUTCMonth(), (doneByMonth.get(d.getUTCMonth()) || 0) + 1);
+        for (const { day } of yearDone) {
+          const m = serialDate(day).getUTCMonth();
+          doneByMonth.set(m, (doneByMonth.get(m) || 0) + 1);
         }
         const overdueMonths = new Set();
-        for (const task of tasks) {
+        for (const task of matchingReview()) {
           if (task.status === 'done') continue;
           const day = dayOfStamp(task.due_at);
           if (day === null) continue;
@@ -1094,8 +1286,59 @@ export function setup(ctx) {
           };
           grid.append(cell);
         }
+
+        /* 精力流向 · 标签分布: unfiltered = the year's completions by tag; with a tag
+         * active = the co-occurrence make-up of those completions (the tag itself
+         * excluded), the wording states which scope the numbers describe. */
+        const flowHead = el('div', 'ark-tasks-h2');
+        const flowNote = el('span', 'ark-tasks-flow-note');
+        flowHead.append('精力流向 · 标签分布', flowNote);
+        let rows;
+        if (reviewFilter.tag === 'all') {
+          const counts = new Map();
+          for (const { task } of yearDone) {
+            for (const tag of task.tags || []) counts.set(tag, (counts.get(tag) || 0) + 1);
+          }
+          rows = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+          flowNote.textContent = '当年完成数按标签 · 随搜索重算 · 点击标签名可再筛选';
+        } else {
+          const co = new Map();
+          for (const { task } of yearDone) {
+            for (const tag of task.tags || []) {
+              if (tag !== reviewFilter.tag) co.set(tag, (co.get(tag) || 0) + 1);
+            }
+          }
+          rows = [...co.entries()].sort((a, b) => b[1] - a[1]);
+          flowNote.textContent = `含「${reviewFilter.tag}」的 ${yearDone.length} 件完成的标签构成 · 点击标签名切换筛选`;
+        }
+        const flow = el('div', 'ark-tasks-flow');
+        const total = yearDone.length || 1;
+        for (const [tag, n] of rows) {
+          const row = el('div', 'ark-tasks-frow');
+          const name = btn('ark-tasks-flow-name', tag);
+          name.onclick = () => {
+            reviewFilter.tag = tag;
+            renderWorkbench(now);
+            showToast(`回顾筛选切到「${tag}」`);
+          };
+          const track = el('span', 'ark-tasks-flow-track');
+          const fill = el('span', 'ark-tasks-flow-fill', String(n));
+          fill.style.width = `${Math.round(n / total * 100)}%`;
+          track.append(fill);
+          row.append(name, track, el('span', 'ark-tasks-flow-n', `${Math.round(n / total * 100)}%`));
+          flow.append(row);
+        }
+        if (!rows.length) {
+          flow.append(el('div', 'ark-tasks-flow-empty',
+            reviewFilter.tag === 'all' ? '当年完成记录没有标签' : '没有共现标签'));
+        }
+        const flowBox = el('div', 'ark-tasks-weekwrap'); // same raised frame the overlays use
+        flowBox.style.padding = 'var(--ark-space-3)';
+        flowBox.append(flow);
+
         wbYearPanel.replaceChildren(el('div', 'ark-tasks-ytitle', `${year} 年`), grid,
-          el('p', 'ark-tasks-legend', '浅→深 = 当月完成件数 · ● = 该月有逾期未完成 · 点击格子进入月视图'));
+          el('p', 'ark-tasks-legend', '浅→深 = 当月完成件数 · ● = 该月有逾期未完成 · 点击格子进入月视图'),
+          flowHead, flowBox, ...doneListSection(yearDone, '完成清单', '当前回顾筛选下本年没有完成记录'));
       }
 
       /* ------------------------------------------------- manual review notes -- */
@@ -1117,11 +1360,16 @@ export function setup(ctx) {
         try {
           // ticket 04's contract: POST /reviews {period} → the generated file's
           // vault-relative path, shown as returned - the data_dir name is configurable,
-          // so the view never reassembles a workspace prefix
+          // so the view never reassembles a workspace prefix. Ticket oi-02: the active
+          // review filter rides along so the exported note matches the screen; with
+          // no filter active the payload stays exactly {period}.
+          const payload = { period };
+          if (reviewFilter.tag !== 'all') payload.tags = [reviewFilter.tag];
+          if (reviewFilter.query) payload.query = reviewFilter.query;
           const result = await ctx.request('/reviews', {
             method: 'POST',
             headers: JSON_HEADERS,
-            body: JSON.stringify({ period }),
+            body: JSON.stringify(payload),
           });
           const rel = result && typeof result.path === 'string' ? result.path : '';
           const names = { week: '周报', month: '月报', year: '年报' };
@@ -1135,6 +1383,7 @@ export function setup(ctx) {
 
       function renderWorkbench(now = new Date()) {
         applyWorkbenchChrome(); // the chrome re-applies the session-local state after each reload
+        renderWbFilter(); // chips and the status note follow state B
         renderWorkbenchStatsFor(now);
         renderWeekPanel(now);
         renderMonthPanel(now);
