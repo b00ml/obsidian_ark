@@ -13,10 +13,16 @@ python -m uv run --all-packages --group dev python -m pytest packages -q --no-he
 - 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件。
 - Bash 工具每次调用都会重置工作目录，用绝对路径，或在同一条命令里先 `cd`。
 
+### 执行注意
+
+- **前台 600 秒阈值**：Bash 前台命令超 600 秒自动转后台。serve 级场景单文件常到 5-15 分钟（分钟级 cron、重启、补跑等待）——长命令主动加输出文件后台跑，或接受自动转后台并轮询输出文件。
+- **单次长进程会被终止**：本机环境终止过 36/50/75 分钟进度的单次全测（分离进程同样被杀）。需要全量结果时**按文件切成 ≤16 分钟的块顺序执行**，逐块核验合计；不要并发，不要重跑凑数。
+- **判断"卡死"**：serve 场景的分钟级 cron/重启/补跑等待属正常而非卡死。判据：无新模型请求且无工具完成，且时长远超该文件的既往基线——再介入。
+
 ## 静态检查
 
 ```bash
-python -m uv run --all-packages --group dev ruff check packages evals
+python -m uv run --all-packages --group dev ruff check packages plugins evals
 ```
 
 规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑同一条命令。提交前先跑它，比等全量测试快得多。
@@ -54,6 +60,24 @@ ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-te
 - ark-bili 用 bilibili-api-python 17.4.2 的 WBI 签名工具（私有函数 `_enc_wbi` 和表 `OE`，已固定版本），因为该库写死了 `api.bilibili.com`，所有请求改由 httpx 发往可覆盖的根地址。升级该库时先跑 `packages/ark-bili`。
 - ark-bili 的本地转写（`bili_transcribe_start/status`）自动测试从不下载模型、不跑 yt-dlp：`start_bili(transcriber=True)` 用环境变量 `ARK_BILI_TRANSCRIBER=fake_transcriber:transcribe`（仅用于测试）把真实流水线换成 `tests/fake_transcriber.py`，它等 `gate` 夹具的 `gate.open()` 才返回，所以测试能在任务运行中查进度。可选依赖（`transcribe` 组）不在 `--all-packages` 里，缺依赖时的“不可用”测试用 `skipif` 在装了依赖的环境里跳过。真实转写只做一次手工验证。
 
+## 前端（ark-obsidian）
+
+在 `packages/ark-obsidian` 下运行：`npm install`（新工作树先装）→ `npm test`（Vitest/jsdom）→ `npx tsc --noEmit` → `npm run build`（产出 `dist/`，esbuild 从包根 `styles.css` 拷贝样式）。部署与真机验收清单见 `docs/agents/deploy-checklist.md`。
+
+### jsdom 盲区清单
+
+jsdom/Node 与真实 Chromium（Obsidian）行为有差距，以下模式**测试全绿也可能真机炸**，写前端时直接用右列的安全形态，评审时按左列排查：
+
+| 盲区 | 症状（真机） | 安全形态 |
+|---|---|---|
+| `fetch` 作为值传递（`const f = fetch` / 默认参数捕获） | `Failed to execute 'fetch' on 'Window': Illegal invocation` | `fetch.bind(globalThis)` 或方法内直接调用；vitest setup 已全局注入 receiver 契约替身（detached 调用必抛） |
+| `position:fixed` 元素挂在视图容器内 | 被有 transform 的祖先劫持定位基准，浮层出现在错误位置或被裁切 | 浮层挂 `document.body`，按 `getBoundingClientRect` 视口坐标定位；卸载时回收 |
+| 浮层/遮罩挂载点在容器内且容器 overflow:hidden | 内容被裁切、无法滚动 | 视图根或内容容器声明 `overflow-y:auto`（见 `.ark-content-scroll`） |
+| `computed style` 断言 | jsdom 不展开 `overflow` 等简写 | 断言用长手属性（`overflow-y`）或类名存在性 |
+| 动态创建的输入框在挂载时一次性绑定事件 | 后创建的元素永远收不到事件 | 事件委托（容器级 click + `closest`），或在创建时逐个绑定 |
+
+另：前端消费的每个响应字段都必须出现在该测试文件的响应夹具中——夹具缺字段会掩盖跨层合同错配（真实踩过：`body`/`description` 错配）。
+
 ## Skill 行为评测（evals）
 
 `evals/` 在仓库根目录，不属于 pytest 收集范围（全量 pytest 不含它），用 `evals/gate.py` 单独跑。两套用例：
@@ -68,6 +92,12 @@ python evals/gate.py --strict            # 缺模型配置算失败，CI 用这�
 python evals/run.py --list               # 手写用例清单
 python evals/loop.py list                # 升格用例清单
 python evals/loop.py promote <turn_id> --vault <vault>   # 轨迹 → 用例
+```
+
+**gate.py 必须经 uv 跑**（裸 `python` 缺 `ark_core`；`uv run --with httpx` 也缺——要用完整环境）：
+
+```bash
+python -m uv run --all-packages --group dev python evals/gate.py
 ```
 
 需要的环境变量：`ARK_CHAT_MODEL`、对应服务商的 key，可选 `ARK_EXTRACT_MODEL`、`ARK_CHAT_API_BASE`、`ARK_EXTRACT_API_BASE`。也可以写在仓库根的 `.env.eval`（被 `.gitignore` 覆盖，不提交）。缺少模型或 key 时门禁打印 `SKIP` 并以 0 退出，所以没有 key 的环境里跑它安全；CI 会检查报告里的 `"skipped": true` 并发一条 warning，避免「绿但没证明任何事」。带真实 key 的运行结果记入 ticket 14 的验收。

@@ -17,3 +17,7 @@
 ### Domain docs
 
 采用 single-context；探索领域或调整设计前读取 `docs/agents/domain.md`。
+
+### Deploy & review
+
+部署到已部署服务或交付审查前：读 `docs/agents/deploy-checklist.md`（后端改动 ⇒ 必须重启服务并核对启动行代码哈希；前端 ⇒ dist 替换 + 重载）与 `docs/agents/review-checklist.md`（两轴审查之外的常见漏项：跨层合同完整性、jsdom 盲区、插件路径语言、文档回写）。
