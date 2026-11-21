@@ -69,7 +69,8 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
     overdue_due = (datetime.now(timezone.utc) - timedelta(hours=6)).replace(microsecond=0)
     overdue_stamp = overdue_due.astimezone(zone).isoformat()
     files = {
-        "Ark 工作区/tasks/overdue.md": note_text("overdue", "上周就该读完", "todo", overdue_stamp),
+        "Ark 工作区/tasks/overdue.md": note_text("overdue", "上周就该读完", "todo", overdue_stamp).replace(
+            "parent: null\n", "parent: null\ntags: [work, 42]\n"),
         "Ark 工作区/tasks/future.md": note_text("future", "下周才开工", "todo", tomorrow.isoformat()),
         "Ark 工作区/tasks/finished.md": note_text("finished", "已完成不占位", "done", late_tonight.isoformat()),
         "Ark 工作区/tasks/plain.md": note_text("plain", "没有截止", "todo", None),
@@ -92,7 +93,7 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         listed = json.loads(today.content[0].text)
         assert listed == {"today": [], "overdue": [
             {"id": "overdue", "title": "上周就该读完", "status": "todo", "due_at": overdue_stamp,
-             "parent": None, "start_at": None, "created_at": None, "completed_at": None,
+             "parent": None, "start_at": None, "created_at": None, "completed_at": None, "tags": None,
              "path": "Ark 工作区/tasks/overdue.md", "body": "上周就该读完 的说明。\n"}]}
         query_commits = commits(server)
         http.get("/v1/plugins/tasks/tasks")

@@ -497,21 +497,28 @@ A malformed start window.
 def test_tags_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_manifest):
     """tags follows the stored-field rules exactly: an explicit list writes it deduplicated
     in order, null clears it, an absent key leaves the hand list alone byte-wise, a
-    malformed hand value is reported as a problem without guessing, and undo restores."""
+    malformed hand value is reported without hiding the task, and undo restores."""
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
                          files={"Ark 工作区/tasks/hand-tagged.md": HAND_TAGGED,
                                 "Ark 工作区/tasks/hand-tags-blank.md": HAND_TAGS_BLANK,
                                 "Ark 工作区/tasks/hand-tags-scalar.md": HAND_TAGS_SCALAR})
     hand_path = server.vault / "Ark 工作区/tasks/hand-tagged.md"
     hand_before = hand_path.read_text(encoding="utf-8")
+    blank_path = server.vault / "Ark 工作区/tasks/hand-tags-blank.md"
+    scalar_path = server.vault / "Ark 工作区/tasks/hand-tags-scalar.md"
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         listed = http.get("/v1/plugins/tasks/tasks").json()
-        assert sorted(t["id"] for t in listed["tasks"]) == ["hand-tagged"]
+        assert sorted(t["id"] for t in listed["tasks"]) == [
+            "hand-tagged", "hand-tags-blank", "hand-tags-scalar"]
         assert [p["path"] for p in listed["problems"]] == [
             "Ark 工作区/tasks/hand-tags-blank.md", "Ark 工作区/tasks/hand-tags-scalar.md"]
         assert all("must be a list of nonempty strings" in p["error"] for p in listed["problems"])
         assert task_by_id(listed, "hand-tagged")["tags"] == ["工作", "报告"]  # deduped, order kept
+        assert task_by_id(listed, "hand-tags-blank")["tags"] is None
+        assert task_by_id(listed, "hand-tags-scalar")["tags"] is None
         assert hand_path.read_text(encoding="utf-8") == hand_before  # nothing rewritten
+        assert blank_path.read_bytes() == HAND_TAGS_BLANK.encode("utf-8")
+        assert scalar_path.read_bytes() == HAND_TAGS_SCALAR.encode("utf-8")
         untouched_before_updates = hand_path.read_text(encoding="utf-8") == hand_before
 
         created = http.post("/v1/plugins/tasks/tasks", json={"title": "Board"}).json()
@@ -523,9 +530,17 @@ def test_tags_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_man
         assert moved_record["tags"] == ["出差", "报告"]
         assert "tags:\n- 出差\n- 报告" in moved_text
 
-        refused = patch(http, created["id"], tags=["ok", ""])
+        before_refusal = commits(server, "plugin:tasks")
+        refused = patch(http, "hand-tags-scalar", title="Not written", tags=["ok", ""])
         assert refused.status_code == 400 and "must be a list of nonempty strings" in refused.json()["error"]
-        assert (server.vault / moved_record["path"]).read_text(encoding="utf-8") == moved_text
+        assert scalar_path.read_bytes() == HAND_TAGS_SCALAR.encode("utf-8")
+        assert commits(server, "plugin:tasks") == before_refusal
+
+        retitled_bad_tags = patch(http, "hand-tags-scalar", title="Renamed scalar tags")
+        assert retitled_bad_tags.status_code == 200, retitled_bad_tags.text
+        assert retitled_bad_tags.json()["tags"] is None
+        assert scalar_path.read_bytes() == HAND_TAGS_SCALAR.replace(
+            "title: Scalar tags", "title: Renamed scalar tags").encode("utf-8")
 
         cleared = patch(http, created["id"], tags=None)
         assert cleared.status_code == 200
@@ -565,6 +580,7 @@ def test_tags_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_man
         "explicit_update_sets": [moved_record["tags"], "tags:\n- 出差\n- 报告" in moved_text],
         "invalid_update_refused": [refused.status_code,
                                    "must be a list of nonempty strings" in refused.json()["error"]],
+        "absent_key_keeps_malformed_value": retitled_bad_tags.json()["tags"] is None,
         "null_clears_keeps_key": [cleared_record["tags"], "tags: null" in cleared_text],
         "absent_key_keeps_hand_list_byte_wise": [
             retitled_record["tags"],
@@ -572,7 +588,7 @@ def test_tags_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_man
         "mcp_update_sets": mcp_record["tags"],
         "undo_restores": [cleared_text == after_undo],
     }) == {
-        "hand_tasks": ["hand-tagged"],
+        "hand_tasks": ["hand-tagged", "hand-tags-blank", "hand-tags-scalar"],
         "problem_paths": ["Ark 工作区/tasks/hand-tags-blank.md",
                           "Ark 工作区/tasks/hand-tags-scalar.md"],
         "problem_reasons": [True, True],
@@ -580,6 +596,7 @@ def test_tags_matrix_update_clear_keep_and_hand_boundaries(start_serve, save_man
         "hand_file_untouched_before_updates": True,
         "explicit_update_sets": [["出差", "报告"], True],
         "invalid_update_refused": [400, True],
+        "absent_key_keeps_malformed_value": True,
         "null_clears_keeps_key": [None, True],
         "absent_key_keeps_hand_list_byte_wise": [["工作", "报告"], True],
         "mcp_update_sets": ["阅读"],
