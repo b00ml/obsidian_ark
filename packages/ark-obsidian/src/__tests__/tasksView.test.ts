@@ -145,7 +145,7 @@ it('submits the create form with Enter and closes it with Escape keeping the val
 
 const dragged = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, parent: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
 
-it('sends tags from the create form: comma input becomes the trimmed array, empty input null', async () => {
+it('creates with ordinary or quoted comma-separated tags and sends null for empty input', async () => {
   let created: { body: string; method: string } | null = null;
   const h = harness(async (url, init) => {
     if (url.endsWith('/tasks') && init?.method === 'POST') {
@@ -159,12 +159,12 @@ it('sends tags from the create form: comma input becomes the trimmed array, empt
   (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click();
   const input = (selector: string) => container.querySelector(selector) as HTMLInputElement;
   input('input.ark-task-title').value = 'Tagged task';
-  input('input.ark-task-tags').value = '工作, 报告 ,工作';
+  input('input.ark-task-tags').value = String.raw`工作, 报告 ,工作, "North, East", " \"quoted\" ", "line\nbreak"`;
   (container.querySelector('button.ark-task-create') as HTMLButtonElement).click();
   await vi.waitFor(() => expect(created).not.toBeNull());
-  // tags rides along like due_at: always present, the comma list split into trimmed parts
-  // (dedupe is the backend's parse rule, the form sends what was typed)
-  expect(JSON.parse(created!.body)).toEqual({ title: 'Tagged task', start_at: null, due_at: null, description: null, tags: ['工作', '报告', '工作'] });
+  // Unquoted tags are trimmed, quoted values are exact, and dedupe stays on the backend.
+  expect(JSON.parse(created!.body)).toEqual({ title: 'Tagged task', start_at: null, due_at: null, description: null,
+    tags: ['工作', '报告', '工作', 'North, East', ' "quoted" ', 'line\nbreak'] });
 
   // empty input = null: still present in the payload, mirroring due_at/start_at
   created = null;
@@ -850,11 +850,12 @@ it('sends start_at in the editor patch only when it changed: new value, null on 
 });
 
 it('sends tags in the editor patch only when changed: new list, null on clear, key omitted when untouched', async () => {
-  let tags: string[] | null = ['工作', '报告'];
+  const original = ['North, East', '  "quoted"  ', 'first\r\nsecond', '\uFEFF', '报告'];
+  let tags: string[] | null = original;
   let patched: string | null = null;
   const task = () => ({ id: 'g', title: 'Tagged task', status: 'doing',
-    due_at: '2026-11-25T18:00:00+08:00', tags, parent: null, body: 'Tagged body.',
-    path: 'Ark 工作区/tasks/g.md' });
+    due_at: null, tags, parent: null, body: 'Tagged body.', start_at: null, created_at: null,
+    completed_at: null, path: 'Ark 工作区/tasks/g.md' });
   const h = harness(async (url, init) => {
     if (url.endsWith('/tasks') && init?.method === 'PATCH') {
       const body = JSON.parse(String(init.body)) as { tags?: string[] | null };
@@ -879,27 +880,38 @@ it('sends tags in the editor patch only when changed: new list, null on clear, k
     patched = null;
     return payload;
   };
-  const base = { id: 'g', title: 'Tagged task', due_at: '2026-11-25T18:00:00+08:00', parent: null, description: 'Tagged body.' };
+  const base = { id: 'g', title: 'Tagged task', due_at: null, parent: null, description: 'Tagged body.' };
+  expect(await saveWith(() => {})).toEqual(base);
 
-  // the editor refills the comma list from the served tags
+  // Append without retyping the tags already in the field. The next GET returns the PATCHed tags.
+  const appended = await saveWith(input => { input.value += ', Work'; });
+  expect(appended).toEqual({ ...base, tags: [...original, 'Work'] });
+  const reloaded = cardOf(container, 'Tagged task');
+  const chips = [...reloaded.querySelectorAll('.ark-tasks-card-meta .ark-tasks-tag:not(.ark-tasks-tag-id):not(.ark-tasks-tag-nodue):not(.ark-tasks-tag-over):not(.ark-tasks-tag-today)')];
+  expect(chips.map(chip => chip.textContent)).toEqual([...original, 'Work']);
+
+  // Save the reloaded form untouched, then remove just one tag from it.
+  expect(await saveWith(() => {})).toEqual(base);
+  const removed = await saveWith(input => { input.value = input.value.replace('报告, ', ''); });
+  expect(removed).toEqual({ ...base, tags: [...original.slice(0, -1), 'Work'] });
+
+  // An unfinished quoted tag is a local error, not an update or a lost draft.
   const card = cardOf(container, 'Tagged task');
   card.click();
-  const refill = card.querySelector('.ark-task-editor') as HTMLElement;
-  expect((refill.querySelector('input.ark-task-tags') as HTMLInputElement).value).toBe('工作, 报告');
-  (refill.querySelector('button.ark-task-cancel') as HTMLButtonElement).click();
-
-  // changed: the patch carries the new array
-  const changed = await saveWith(input => { input.value = '出差, 报告'; });
-  expect(changed).toEqual({ ...base, tags: ['出差', '报告'] });
+  const editor = card.querySelector('.ark-task-editor') as HTMLElement;
+  const input = editor.querySelector('input.ark-task-tags') as HTMLInputElement;
+  input.value = '"North, East';
+  (editor.querySelector('button.ark-task-save') as HTMLButtonElement).click();
+  expect(container.textContent).toContain('标签格式无效');
+  expect(patched).toBeNull();
+  expect(editor.hidden).toBe(false);
+  expect(input.value).toBe('"North, East');
+  (editor.querySelector('button.ark-task-cancel') as HTMLButtonElement).click();
 
   // cleared (emptied): the patch carries null to clear
   const cleared = await saveWith(input => { input.value = ''; });
   expect(cleared).toEqual({ ...base, tags: null });
 
-  // untouched: the key is omitted entirely — the backend's "key absent = no change"
-  const untouched = await saveWith(() => {});
-  expect('tags' in untouched).toBe(false);
-  expect(untouched).toEqual(base);
   h.views.dispose();
   expect(saveResult('tasks-view-edit-tags', { changedList: true, nullClears: true, omittedUntouched: true }))
     .toEqual({ changedList: true, nullClears: true, omittedUntouched: true });
