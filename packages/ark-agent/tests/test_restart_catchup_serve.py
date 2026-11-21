@@ -110,7 +110,9 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
         files={"Ark 工作区/tasks/refresh.md": note_text("refresh", "重启前就逾期", "todo", overdue)})
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         states = {p["name"]: p["state"] for p in http.get("/v1/plugins").json()["plugins"]}
-        assert states == {"tasks": "enabled", "catcher": "enabled", "skipper": "enabled"}
+        # the collect plugin ships with the repo, so it is discovered (and disabled) here too
+        assert states == {"tasks": "enabled", "catcher": "enabled", "skipper": "enabled",
+                          "collect": "disabled"}
 
         time.sleep(15)  # well before the first fire at base+60s (clock)
         first_enable_replayed_nothing = (marker_names(server, "catcher", "tick"),
