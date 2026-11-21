@@ -36,6 +36,14 @@ SETTING_TYPES = ("string", "number", "boolean")
 PROGRESS_INTERVAL = timedelta(minutes=60)
 
 
+def _tool_error_message(name, text):
+    """The tool's own failure text: the SDK reports an anticipated failure as
+    `Error executing tool <name>: <text>`; that wrapper is stable, and a plugin caller
+    wants what the tool itself said, so the exact prefix comes off."""
+    prefix = f"Error executing tool {name}: "
+    return text[len(prefix):] if text.startswith(prefix) else text
+
+
 @functools.cache
 def _tasks_keyword_preamble():
     """Runtime Unicode data for the built-in Tasks asset, cached per process."""
@@ -526,6 +534,35 @@ class PluginContext:
             raise ValueError(f"HTTP route conflict: {path}")
         self.host.routes[key] = self._scoped(callback, f"{method.upper()} {path}")
         return self._retain(lambda: self.host.routes.pop(key, None))
+
+    async def call_tool(self, name, arguments):
+        """Call one tool of the serving registry - a Core tool or a loaded extension's tool -
+        inside the calling operation, and return the tool's text result.
+
+        This is the public seam for capabilities beyond this plugin's own data directory:
+        the collect plugin fetches an article through the `ark-article` extension and writes
+        its summary note outside `<data_dir>/collect/` through the Core `write` tool, both
+        via this one method. Writes through a Core write tool join the calling operation
+        like `ctx.vault` writes do (the operation id rides the in-process call's metadata);
+        extension tools take no context. A failed call - unknown tool, tool error - raises
+        a ValueError carrying the tool's own message instead of inventing a result: the
+        SDK's stable `Error executing tool <name>: ` wrapper around an anticipated failure
+        is stripped, so the caller sees what the tool itself said.
+        """
+        if not isinstance(name, str) or not name:
+            raise ValueError("call_tool needs a nonempty tool name")
+        if not isinstance(arguments, dict):
+            raise ValueError("call_tool arguments must be a JSON object")
+        op_id = history.get_operation_id()
+        if not op_id:
+            raise ValueError("plugin tool calls run inside a plugin operation, not bare")
+        if name not in {tool.name for tool in await self.host.server.list_tools()}:
+            raise ValueError(f"unknown tool: {name}")
+        async with connect_inprocess(self.host.server) as client:
+            result = await client.call_tool(name, arguments, meta={"ark/operation": op_id})
+        if result.is_error:
+            raise ValueError(_tool_error_message(name, result.content[0].text))
+        return result.content[0].text
 
     def schedule(self, id, expression, callback, *, timezone="UTC", catch_up=False):
         """Register one cron job for this plugin; the returned disposer stops it.

@@ -40,15 +40,34 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing arti
   return container;
 }
 
-// Every field the view consumes: id/url/title/source/status/created_at/path per entry,
-// path/error per problem, and `entry` + `created` on the POST answer.
+// Every field the view consumes: id/url/title/source/status/created_at/path plus the
+// issue-02 keys summary/note_path/error per entry, path/error per problem, and
+// `entry` + `created` on the POST answer.
 const initial = {
   entries: [{
     id: 'c-111111111111', url: 'https://example.com/posts/existing', title: 'Existing article',
     source: 'article', status: 'pending', created_at: '2026-11-21T09:00:00+08:00',
     path: 'Ark 工作区/collect/c-111111111111.md',
+    summary: null, note_path: null, error: null,
   }],
   problems: [],
+};
+
+const succeeded = {
+  id: 'c-333333333333', url: 'https://example.com/posts/done', title: 'Done article',
+  source: 'article', status: 'success', created_at: '2026-11-22T11:00:00+08:00',
+  path: 'Ark 工作区/collect/c-333333333333.md',
+  summary: '这篇文章讲清了采集条目与摘要笔记的分工。',
+  note_path: '收件箱/采集/Done article-333333333333.md',
+  error: null,
+};
+
+const failed = {
+  id: 'c-444444444444', url: 'https://example.com/posts/broken', title: 'Broken article',
+  source: 'article', status: 'failed', created_at: '2026-11-22T12:00:00+08:00',
+  path: 'Ark 工作区/collect/c-444444444444.md',
+  summary: null, note_path: null,
+  error: '页面需要登录才能查看，已拒绝返回内容',
 };
 
 function type(container: HTMLElement, url: string, title = ''): HTMLButtonElement {
@@ -71,11 +90,55 @@ it('lists saved entries with their pending status and reports note problems', as
   expect(container.textContent).toContain('Existing article');
   expect(container.textContent).toContain('https://example.com/posts/existing');
   expect(container.textContent).toContain('待处理'); // the explicit initial state, no summary claims
-  expect(container.textContent).not.toContain('摘要');
+  const card = container.querySelector('.ark-collect-card') as HTMLElement;
+  expect(card.textContent).not.toContain('摘要'); // a pending card claims no summary
+  expect(card.querySelector('.ark-collect-card-summary')).toBeNull();
+  expect(card.querySelector('.ark-collect-note-btn')).toBeNull();
   expect(container.textContent).toContain('broken.md'); // the service's note problem, kept visible
   h.views.dispose();
   expect(saveResult('collect-view-list', { cardCount: 1, problemShown: true, noSummaryClaims: true }))
     .toEqual({ cardCount: 1, problemShown: true, noSummaryClaims: true });
+});
+
+it('shows a success entry with its summary, a working note button and the source link', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  const card = container.querySelector('.ark-collect-card') as HTMLElement;
+  expect(card.textContent).toContain('成功');
+  expect(card.querySelector('.ark-collect-card-summary')!.textContent).toBe(succeeded.summary);
+  const noteBtn = card.querySelector('.ark-collect-note-btn') as HTMLButtonElement;
+  expect(noteBtn.textContent).toBe('打开笔记');
+  noteBtn.click();
+  expect(h.openNote).toHaveBeenCalledWith(succeeded.note_path); // opens in Obsidian via ctx.openNote
+  const link = card.querySelector('.ark-collect-card-link') as HTMLAnchorElement;
+  expect(link.textContent).toBe('打开原文');
+  expect(link.href).toBe('https://example.com/posts/done'); // the source link is reachable
+  expect(card.querySelector('.ark-collect-card-error')).toBeNull();
+  h.views.dispose();
+  expect(saveResult('collect-view-success', {
+    summaryShown: true, noteOpened: h.openNote.mock.calls.length === 1,
+    sourceLinkHref: (card.querySelector('.ark-collect-card-link') as HTMLAnchorElement).href,
+  })).toEqual({ summaryShown: true, noteOpened: true, sourceLinkHref: 'https://example.com/posts/done' });
+});
+
+it('shows a failed entry with the concrete reason and no fake summary or note button', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [failed], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Broken article');
+  const card = container.querySelector('.ark-collect-card') as HTMLElement;
+  expect(card.textContent).toContain('失败');
+  expect(card.querySelector('.ark-collect-card-error')!.textContent).toContain('页面需要登录才能查看');
+  expect(card.querySelector('.ark-collect-card-summary')).toBeNull();
+  expect(card.querySelector('.ark-collect-note-btn')).toBeNull();
+  expect(card.querySelector('.ark-collect-card-link')).toBeNull();
+  h.views.dispose();
+  expect(saveResult('collect-view-failed', { reasonShown: true, noSummary: true, noNoteButton: true }))
+    .toEqual({ reasonShown: true, noSummary: true, noNoteButton: true });
 });
 
 it('shows the empty state when there are no entries', async () => {
@@ -113,6 +176,7 @@ it('submits a link, clears the form and shows the created entry', async () => {
     id: 'c-222222222222', url: 'https://example.com/posts/new', title: 'new',
     source: 'article', status: 'pending', created_at: '2026-11-22T10:00:00+08:00',
     path: 'Ark 工作区/collect/c-222222222222.md',
+    summary: null, note_path: null, error: null,
   };
   const h = harness(async (url, init) => {
     if (url.endsWith('/entries') && init?.method === 'POST') {
@@ -128,7 +192,9 @@ it('submits a link, clears the form and shows the created entry', async () => {
   const container = await mounted(h);
   const submit = type(container, 'https://example.com/posts/new');
   expect(container.querySelector('.ark-collect-notice')!.textContent).toBe(''); // no stale notice
+  expect(submit.disabled).toBe(false);
   submit.click();
+  expect((submit as HTMLButtonElement).disabled).toBe(true); // one POST runs the whole pipeline
   await vi.waitFor(() => expect(container.querySelectorAll('.ark-collect-card').length).toBe(2));
   expect(created).not.toBeNull();
   expect(created!.method).toBe('POST');
@@ -140,6 +206,23 @@ it('submits a link, clears the form and shows the created entry', async () => {
   h.views.dispose();
   expect(saveResult('collect-view-create', { postedMethod: created!.method, formCleared: true }))
     .toEqual({ postedMethod: 'POST', formCleared: true });
+});
+
+it('presents the POST answer terminal state right away when the entry succeeds', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ entry: succeeded, created: true }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '采集列表');
+  type(container, 'https://example.com/posts/done').click();
+  await vi.waitFor(() => expect(container.querySelectorAll('.ark-collect-card').length).toBe(1));
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-summary')!.textContent).toBe(succeeded.summary));
+  expect(container.querySelector('.ark-collect-note-btn')).not.toBeNull();
+  h.views.dispose();
+  expect(saveResult('collect-view-create-success', { terminalShown: true })).toEqual({ terminalShown: true });
 });
 
 it('keeps the entered link and shows the service reason when the submit fails', async () => {
@@ -159,6 +242,9 @@ it('keeps the entered link and shows the service reason when the submit fails', 
   expect((container.querySelector('input.ark-collect-url') as HTMLInputElement).value)
     .toBe('https://www.bilibili.com/video/BV1xx411c7mD'); // the entered values stay
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(initial.entries.length); // no fake card
+  const button = container.querySelector('button.ark-collect-submit') as HTMLButtonElement;
+  expect(button.disabled).toBe(false); // and the form is usable again
+  expect(button.textContent).toBe('提交链接');
   h.views.dispose();
   expect(saveResult('collect-view-create-error', { errorShown: true, inputKept: true, noFakeCard: true }))
     .toEqual({ errorShown: true, inputKept: true, noFakeCard: true });
@@ -185,6 +271,24 @@ it('locates the original record on a duplicate submission without claiming a sum
   h.views.dispose();
   expect(saveResult('collect-view-duplicate', { locatedOriginal: true, noSummaryClaim: true, oneCard: true }))
     .toEqual({ locatedOriginal: true, noSummaryClaim: true, oneCard: true });
+});
+
+it('locates an already-successful duplicate without pretending to generate anything', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ entry: succeeded, created: false }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  type(container, 'https://example.com/posts/done?utm_source=rss').click();
+  await vi.waitFor(() => expect(container.textContent).toContain('已定位到原记录（成功）'));
+  expect(container.textContent).not.toContain('尚未生成摘要'); // the record does have its note
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(1);
+  h.views.dispose();
+  expect(saveResult('collect-view-duplicate-success', { locatedSuccess: true, noFakeGeneration: true }))
+    .toEqual({ locatedSuccess: true, noFakeGeneration: true });
 });
 
 it('shows the read failure without inventing entries', async () => {

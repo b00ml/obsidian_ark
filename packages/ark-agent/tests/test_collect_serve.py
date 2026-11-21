@@ -34,7 +34,10 @@ def commit_count(server):
     return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
 
 
-def test_submit_persists_a_pending_entry_that_survives_reload(start_serve, save_manifest):
+def test_submit_persists_an_entry_that_survives_reload(start_serve, save_manifest):
+    """Issue 01 record shape, under issue 02's synchronous processing: this vault has no
+    article extension, so the POST lands the entry as failed with that concrete reason -
+    still persisted, reload-stable and side-effect-free (no note, no fake summary)."""
     server = start_collect(start_serve)
     with httpx.Client(base_url=server.base, headers=server.headers) as http:
         plugin = next(p for p in http.get("/v1/plugins").json()["plugins"] if p["name"] == "collect")
@@ -51,7 +54,9 @@ def test_submit_persists_a_pending_entry_that_survives_reload(start_serve, save_
         assert entry["url"] == url  # the submitted link is kept verbatim
         assert entry["title"] == "Hello article"
         assert entry["source"] == "article"
-        assert entry["status"] == "pending"  # the explicit 待处理 initial state
+        assert entry["status"] == "failed"  # processed synchronously; no extension to fetch with
+        assert "文章采集扩展未启用" in entry["error"]
+        assert entry["note_path"] is None and entry["summary"] is None  # no fake summary
         assert entry["path"] == f"{COLLECT_DIR}/{entry['id']}.md"  # vault-relative, data_dir owned by the service
         assert datetime.fromisoformat(entry["created_at"]).utcoffset() is not None
 
@@ -59,7 +64,8 @@ def test_submit_persists_a_pending_entry_that_survives_reload(start_serve, save_
         note = (server.vault / COLLECT_DIR / f"{entry['id']}.md").read_text(encoding="utf-8")
         props = frontmatter(note)
         assert props["id"] == entry["id"] and props["url"] == url and props["title"] == "Hello article"
-        assert props["source"] == "article" and props["status"] == "pending"
+        assert props["source"] == "article" and props["status"] == "failed"
+        assert props["error"] == entry["error"] and props["note_path"] is None
         assert props["created_at"] == entry["created_at"]
         assert note.split("---", 2)[2].strip() == ""
 
@@ -71,13 +77,15 @@ def test_submit_persists_a_pending_entry_that_survives_reload(start_serve, save_
     with httpx.Client(base_url=server.base, headers=server.headers) as http:
         again = http.get(ENTRIES).json()
         assert [item["id"] for item in again["entries"]] == [entry["id"]]
-        assert again["entries"][0]["status"] == "pending"
+        assert again["entries"][0]["status"] == "failed"
+        assert again["entries"][0]["error"] == entry["error"]
         assert again["entries"][0]["url"] == url
         assert again["entries"][0]["path"] == entry["path"]
     assert entry_stems(server) == [entry["id"]]
     observations = {
         "catalog_view": plugin["view"], "created": result["created"], "status": entry["status"],
         "source": entry["source"], "url_kept_verbatim": entry["url"] == url,
+        "no_fake_summary": entry["note_path"] is None and entry["summary"] is None,
         "file_matches_response": props["id"] == entry["id"],
         "list_is_the_one_entry": [item["id"] for item in listed["entries"]] == [entry["id"]],
         "problems": listed["problems"],
@@ -88,10 +96,10 @@ def test_submit_persists_a_pending_entry_that_survives_reload(start_serve, save_
     }
     assert save_manifest({key: value for key, value in observations.items()
                           if key not in ("list_is_the_one_entry", "problems")}) == {
-        "catalog_view": "/v1/plugins/collect/assets/view.js", "created": True, "status": "pending",
-        "source": "article", "url_kept_verbatim": True, "file_matches_response": True,
-        "commit_delta_one_create": 1, "reloaded_ids": True, "reloaded_status": "pending",
-        "files_after_reload": None,  # replaced below: the id is generated
+        "catalog_view": "/v1/plugins/collect/assets/view.js", "created": True, "status": "failed",
+        "source": "article", "url_kept_verbatim": True, "no_fake_summary": True,
+        "file_matches_response": True, "commit_delta_one_create": 1, "reloaded_ids": True,
+        "reloaded_status": "failed", "files_after_reload": None,  # replaced below: the id is generated
     } | {"files_after_reload": [entry["id"]]}
     assert observations["list_is_the_one_entry"] is True and observations["problems"] == []
 

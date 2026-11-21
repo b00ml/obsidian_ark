@@ -52,15 +52,19 @@ parent: null
 
 ## collect 插件
 
-采集条目存为 `<data_dir>/collect/` 下的笔记，每条一个 Markdown 文件，frontmatter 记 `id`、`url`（用户提交的链接，原样保留）、`title`（非空）、`source`、`status`、`created_at`（带 UTC 偏移），正文暂空；所有笔记都按条目解析，解析失败的进 `problems` 报告、不改写。`id` 与文件名为 `c-<身份串 sha256 前 12 位>`；当前没有保留名文件（后续票新增时在此更新）。
+采集条目存为 `<data_dir>/collect/` 下的笔记，每条一个 Markdown 文件，frontmatter 记 `id`、`url`、`title`（非空）、`source`、`status`、`created_at`（带 UTC 偏移），以及 `summary`（一句话摘要）、`note_path`（关联摘要笔记的 vault 相对路径）、`error`（失败原因）——三者未定时为 null——正文为空；所有笔记都按条目解析，解析失败的进 `problems` 报告、不改写。`id` 与文件名为 `c-<身份串 sha256 前 12 位>`；当前没有保留名文件（后续票新增时在此更新）。
 
 - 来源身份：网页文章按规范化链接识别——scheme 与 host 大小写归一、空路径归一为 `/`、去掉页内片段与跟踪参数（`utm_*` 前缀及 `fbclid`、`gclid`、`msclkid`、`igshid`、`mc_cid`、`mc_eid`、`_ga`），其余查询参数保留且与顺序无关；跟踪参数集合只按公认的广告追踪名扩充，不猜测。身份串每次从存量的 `url` 现算，规范化规则的演进自动生效。
-- 去重与并发：重复提交（含仅跟踪参数或页内片段不同的链接）返回既有记录，响应带 `created: false`，不创建第二份笔记、不触发采集、不伪报摘要；并发提交的原子性由「身份串即文件名 + Core `write mode="create"` 在写入锁内的存在性检查」保证，写入被拒的一方回读并返回胜者的记录。
+- 处理管线（提交即处理）：`POST /entries` 在请求内同步完成整条管线——经 `ctx.call_tool("article_fetch")` 从 ark-article 扩展取回正文与元数据，`ctx.llm.complete` 一次预算内模型调用产出三节摘要与标签（整份输出校验后才使用，不合格式按失败处理），经 `ctx.call_tool("write")` 把摘要笔记写进 `收件箱/采集/<标题>-<身份串哈希前 12 位>.md`（frontmatter 沿用 summarize 惯例的 `source`/`type`/`author`/`published`/`collected`/`tags`，`mode="create"` 不覆盖已有文件；文件名带来源身份哈希，标题撞名不会撞文件），条目落定 `success` 并记 `summary` 与 `note_path`。整条管线是请求所属的一次插件操作，恰好一个快照；`processing` 只是同一请求内条目建档与落定之间的瞬态。
+- 规范链接复核：article_fetch 返回 `canonical_url`（页面未声明时回退提交链接）。取回成功后的条目一律按规范链接建档，`url` 记规范链接、标题用文章真实标题（提交时的 `title` 只作提取失败时的展示兜底，缺省从链接路径推导）；提取失败（未取回内容）按用户提交链接原样建档。短链接与规范链接重复提交都会在取回后复核到同一条记录，`created: false`，不产生第二篇笔记、不再调模型。
+- 去重与并发：重复提交返回既有记录，响应带 `created: false`，不创建第二份笔记、不触发采集、不伪报摘要；并发提交的原子性由「身份串即文件名 + Core `write mode="create"` 在写入锁内的存在性检查」保证，写入被拒的一方回读并返回胜者的记录。
+- 失败路径：扩展未启用（`article_fetch` 工具不存在）、正文不可提取（登录墙、反爬、非文章页、HTTP 错误）、模型未配置或预算耗尽、模型输出不合格式、摘要笔记写入失败（如目标文件已存在）——条目都保留并记具体失败原因（`error`），不写摘要笔记、不伪造成功摘要；重复提交定位到原失败条目，不重复处理。
 - 拒绝路径：非 http(s) 链接、缺失或空白 `url`、空白 `title` 一律 400 `{"error": ...}` 且不写入；B 站链接（`bilibili.com`、`b23.tv` 及其子域）明确拒绝，说明 Collect 目前只接受网页文章链接。拒绝请求不留快照。
-- 状态枚举 `pending`/`processing`/`success`/`failed` 与来源枚举 `article`/`bili` 已进 schema；首版只写 `pending` 与 `article`，提取与摘要落地后其余值才开始驱动行为。
-- 插件 HTTP：`GET /v1/plugins/collect/entries` 列出条目（`entries` 最新在前、同刻按 id，附 `problems`），`POST /v1/plugins/collect/entries` 创建或定位（body `{"url", "title"}`，`title` 可空且键总在；缺省时从链接路径末段解码推导展示标题，推导不出回落到 host）。两条路由一律返回 vault 相对路径，前端不反拼数据目录前缀。
+- 状态枚举 `pending`/`processing`/`success`/`failed` 与来源枚举 `article`/`bili` 已进 schema；同步处理只落 `success` 与 `failed`，`pending`/`processing` 留给后续异步流（如视频转写）。
+- 依赖：文章采集需要 vault 的 `ark.toml` 里 `[core] extensions` 配置 `ark-article` 并重启 serve；摘要需要聊天模型与 `[budget.agent]` 预算。未配置时提交不报 500，而是落为带原因的失败条目。Collect 后端经 `ctx.call_tool` 直调扩展与 Core 写边界，不经 agent 确认卡片（确认流程只作用于 `/v1` agent 会话的工具调用）。
+- 插件 HTTP：`GET /v1/plugins/collect/entries` 列出条目（`entries` 最新在前、同刻按 id，附 `problems`；条目含 `summary`/`note_path`/`error`），`POST /v1/plugins/collect/entries` 创建并处理或定位（body `{"url", "title"}`，`title` 可空且键总在）。两条路由一律返回 vault 相对路径，前端不反拼数据目录前缀。
 - 暂无 MCP 工具：当前唯一消费者是 Obsidian 采集视图；agent 或其他宿主接入时再按需注册，届时复用同一来源身份与去重规则。
-- Obsidian 采集视图：提交表单（链接必填、标题可选，Enter 提交）+ 条目列表（标题、来源与状态徽标、采集时间、链接）；提交失败保留输入并显示服务返回的原因；重复提交显示「已存在相同来源的采集条目，已定位到原记录（待处理），尚未生成摘要」；读取失败保留已显示的条目并给出可读原因，空列表有明确空态。
+- Obsidian 采集视图：提交表单（链接必填、标题可选，Enter 提交，提交期间按钮显示「采集中…」）+ 条目列表（标题、来源与状态徽标、采集时间、链接）；成功条目显示一句话摘要、「打开笔记」（`ctx.openNote(note_path)`，笔记缺失时如实说明）与「打开原文」来源链接；失败条目显示具体失败原因，无摘要、无笔记按钮；重复提交显示「已存在相同来源的采集条目，已定位到原记录（<状态>）」；提交失败保留输入并显示服务返回的原因；读取失败保留已显示的条目并给出可读原因，空列表有明确空态。
 
 ## 插件设置
 
@@ -74,6 +78,7 @@ parent: null
 
 - `ctx.vault.paths()/relative/read/write/set_props`：只能读写本插件数据目录内的 Markdown。`paths()` 列出目录内笔记的 vault 相对路径（用于打开与展示）；`read`、`write`、`set_props` 的 `path` 是本插件目录内的相对路径；`write` 与 `set_props` 返回写入笔记的 vault 相对路径（前端展示直接用它，不要反拼数据目录前缀）；`relative()` 把 vault 相对路径转成插件相对路径。写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
 - `ctx.tools(name, callback, description=..., readonly=False)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。
+- `ctx.call_tool(name, arguments)`：调用服务注册表中的一个工具——Core 工具或已加载采集扩展的工具（如 `article_fetch`）——在调用方的操作作用域内执行并返回其文本结果；经 Core 写工具的写入并入当前操作快照，与 `ctx.vault` 写入同一规则。工具不存在或工具报错时抛错并携带工具自身的错误文本，不伪造结果。
 - `ctx.http(path, callback, method="GET")`：注册 `/v1/plugins/<name>/...` 下的路由，路由冲突报错。
 - `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`，且只在运行实际产生了写入、距上次记录 ≥ 60 分钟、或优雅退出收束时写盘——安静分钟零提交；优雅退出不收束有过失败运行的注册（失败窗口的游标不动），丢失的窗口在重启后合并补跑一次（幂等）。
 - `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。

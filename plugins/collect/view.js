@@ -41,6 +41,11 @@ const VIEW_CSS = `
 .ark-collect-badge-success{color:var(--ark-ok);border-color:color-mix(in srgb,var(--ark-ok) 45%,transparent)}
 .ark-collect-badge-failed{color:var(--ark-danger);border-color:color-mix(in srgb,var(--ark-danger) 45%,transparent)}
 .ark-collect-card-url{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);word-break:break-all;margin:0}
+.ark-collect-card-summary{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm)}
+.ark-collect-card-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
+.ark-collect-card-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-card-link{color:var(--ark-accent);font-size:var(--ark-text-sm)}
+.ark-collect-card-missing{color:var(--ark-text-faint);font-size:var(--ark-text-sm)}
 .ark-collect-problems{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-collect-problems p{margin:0;color:var(--ark-warn);font-size:var(--ark-text-xs)}
 `;
@@ -49,6 +54,12 @@ function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function btn(className, text) {
+  const node = el('button', className, text);
+  node.type = 'button';
   return node;
 }
 
@@ -91,7 +102,7 @@ export function setup(ctx) {
       const submitBtn = el('button', 'ark-collect-btn ark-collect-btn-primary ark-collect-submit', '提交链接');
       submitBtn.type = 'button';
       actions.append(submitBtn);
-      form.append(formRow, actions, el('p', 'ark-collect-hint', '本页目前接受网页文章链接；B 站视频采集即将支持。'));
+      form.append(formRow, actions, el('p', 'ark-collect-hint', '提交后立即采集：取回正文并生成一篇摘要笔记；B 站视频采集即将支持。'));
 
       const problem = el('p', 'ark-collect-problem');
       const notice = el('p', 'ark-collect-notice');
@@ -117,6 +128,29 @@ export function setup(ctx) {
             badge(null, SOURCE_LABELS[entry.source] || entry.source),
             el('span', 'ark-collect-card-time', formatTime(entry.created_at)));
           card.append(head, el('p', 'ark-collect-card-url', entry.url));
+          if (entry.status === 'failed' && entry.error) {
+            // the service's concrete reason, never a fabricated summary
+            card.append(el('p', 'ark-collect-card-error', `失败原因：${entry.error}`));
+          } else if (entry.status === 'success') {
+            if (entry.summary) card.append(el('p', 'ark-collect-card-summary', entry.summary));
+            const actions = el('div', 'ark-collect-card-actions');
+            if (entry.note_path) {
+              const open = btn('ark-collect-btn ark-collect-note-btn', '打开笔记');
+              open.onclick = () => ctx.openNote(entry.note_path);
+              actions.append(open);
+            } else {
+              // a success record whose note is gone keeps the entry and says so
+              actions.append(el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开'));
+            }
+            const link = document.createElement('a');
+            link.className = 'ark-collect-card-link';
+            link.href = entry.url; // the source's canonical link, served by the record
+            link.target = '_blank';
+            link.rel = 'noreferrer';
+            link.textContent = '打开原文';
+            actions.append(link);
+            card.append(actions);
+          }
           return card;
         }));
       }
@@ -138,9 +172,13 @@ export function setup(ctx) {
       }
 
       async function submit() {
-        if (disposed) return;
+        if (disposed || submitBtn.disabled) return;
         problem.textContent = '';
         notice.textContent = '';
+        // one POST runs the whole pipeline (fetch, summarize, note write), so the button
+        // says so instead of looking idle
+        submitBtn.disabled = true;
+        submitBtn.textContent = '采集中…';
         try {
           // every key always rides: null means "no title", like the tasks form
           const result = await ctx.request('/entries', {
@@ -161,6 +199,11 @@ export function setup(ctx) {
           await load();
         } catch (error) {
           if (!disposed) problem.textContent = `提交失败：${error.message}`; // the entered values stay
+        } finally {
+          if (!disposed) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '提交链接';
+          }
         }
       }
 

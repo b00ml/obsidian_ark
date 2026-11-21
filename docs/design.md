@@ -529,6 +529,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 | `ctx.notify` | 首版仅投递到 Obsidian（不接 QQ、邮件、系统推送）。一次投递轮把生产者回调当前断言的记录合并进 `notifications.md` 的 pending/confirmed 状态：pending 只在生产者仍断言时存活（完成、删除、改期、撤销都按当前文件使其失效），confirmed 一经确认永久退役，按记录 id 去重。首次调用自动注册接收协议：`GET /v1/plugins/<name>/notifications` 投递前重问生产者（当前文件决定可投递什么），`POST` 按 id 确认并把回执写回同一笔记；没有确认不得记为送达，展示与确认之间崩溃允许同标识重投。撤销包含通知回执的快照可能使对应提醒重新待发（undo 说明已注明） |
 | `ctx.tools` | 注册工具进入共享服务注册表，和 Core 工具一起导出到 `/mcp`，工具名为 `<插件>_<工具>`（宿主里显示为 `mcp__<服务名>__<插件>_<工具>`）；同名冲突报错，不覆盖已有实现。回调经操作作用域包裹 |
 | `ctx.http` | 注册 `/v1/plugins/<name>/...` 下的路由（GET/POST/PUT/PATCH/DELETE），与 `/mcp` 共用端口、Bearer token 和 Host/Origin 规则；路由冲突报错。设置与通知的路由即由此机制提供 |
+| `ctx.call_tool` | 调用服务注册表中的一个工具——Core 工具或已加载采集扩展的工具（如 `article_fetch`），返回其文本结果。调用发生在调用方的操作作用域内，经 Core 写工具的写入并入当前操作快照（与 `ctx.vault` 写入同一规则），扩展工具不带上下文；工具不存在或工具报错时抛错并携带工具自身的错误文本，不伪造结果。这是插件使用自身数据目录之外能力的公开入口（collect 用它取回文章正文，并把摘要笔记写进 `收件箱/采集/`） |
 | `ctx.settings` | setup 时一次声明设置项（恰为 type/default/description，类型限 string/number/boolean），宿主自动提供 `GET/PUT /v1/plugins/<name>/settings`。值存本插件数据目录 `settings.md` 的 frontmatter，读取缺失或类型不符回退默认值；保存只更新提交键，其余 frontmatter 与正文保留；可手改、可在 ark-obsidian 自动生成的设置页里改，改动经 Core 写入、可撤销。程序不改写 `ark.toml` |
 
 另有 `ctx.clock`（宿主当前时刻，调度与"今日"判定统一取它）。每次注册都返回一个撤销函数，插件停用时按注册的相反顺序全部撤回。这一点借鉴自 Cordis 的副作用管理，Ark 不引入 Cordis 本身（TS 实现、API 未稳定，依赖注入和热重载用不上）。
