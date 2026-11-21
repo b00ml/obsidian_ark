@@ -1331,6 +1331,68 @@ function pickChip(chips: HTMLElement[], label: string): void {
   (chips.find(c => c.textContent === label) as HTMLElement).click();
 }
 
+it('filters by the literal all tag without clearing either tag filter', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const tasks = [
+    { id: 'literal', title: 'Literal tag', tags: ['all', 'Work'], day: '19' },
+    { id: 'other', title: 'Other tag', tags: ['Work'], day: '18' },
+    { id: 'untagged', title: 'Untagged', tags: null, day: '17' },
+  ].map(({ id, title, tags, day }) => ({ id, title, tags, status: 'done', body: '',
+    due_at: null, start_at: null, parent: null, created_at: null,
+    completed_at: `2026-11-${day}T10:00:00${offset}`, path: `Ark 工作区/tasks/${id}.md` }));
+  const posts: unknown[] = [];
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify({ tasks, problems: [] }));
+    if (url.endsWith('/reviews') && init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ path: 'Ark 工作区/tasks/reviews/2026.md' }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Literal tag');
+  openWeek(container);
+  container.querySelector<HTMLElement>('.ark-tasks-wtab[data-tab="year"]')!.click();
+  const boardChips = () => [...container.querySelectorAll<HTMLElement>('.ark-tasks-bchips .ark-tasks-fchip')];
+  const active = (chips: HTMLElement[]) => chips.filter(c => c.classList.contains('ark-tasks-fchip-on')).map(c => c.textContent);
+  const yearTitles = () => [...container.querySelectorAll('.ark-tasks-wb-year .ark-tasks-dlist .ark-tasks-ditem-main b')].map(t => t.textContent);
+  const flowNames = () => [...container.querySelectorAll<HTMLElement>('.ark-tasks-wb-year .ark-tasks-flow-name')];
+  const generate = () => container.querySelector<HTMLElement>('.ark-tasks-gen[data-period="year"]')!.click();
+  const allTitles = ['Literal tag', 'Other tag', 'Untagged'];
+
+  pickChip(boardChips(), 'all');
+  const boardMatches = boardCards(container);
+  expect(boardMatches).toEqual(['Literal tag']);
+  expect(active(boardChips())).toEqual(['all']);
+  expect(active(wchipsOf(container))).toEqual(['全部']);
+  expect(yearTitles()).toEqual(allTitles);
+
+  pickChip(wchipsOf(container), 'all');
+  expect(yearTitles()).toEqual(['Literal tag']);
+  expect(active(wchipsOf(container))).toEqual(['all']);
+  expect(flowNames().map(n => n.textContent)).toEqual(['Work']);
+  pickChip(boardChips(), '全部');
+  expect(boardCards(container)).toHaveLength(3);
+  expect(active(wchipsOf(container))).toEqual(['all']);
+
+  pickChip(wchipsOf(container), '全部');
+  expect(yearTitles()).toEqual(allTitles);
+  pickChip(flowNames(), 'all');
+  const reviewMatches = yearTitles();
+  expect(reviewMatches).toEqual(['Literal tag']);
+  expect(active(wchipsOf(container))).toEqual(['all']);
+  expect(active(boardChips())).toEqual(['全部']);
+  generate();
+  await vi.waitFor(() => expect(posts).toEqual([{ period: 'year', tags: ['all'] }]));
+
+  pickChip(wchipsOf(container), '全部');
+  expect(yearTitles()).toEqual(allTitles);
+  generate();
+  await vi.waitFor(() => expect(posts).toEqual([{ period: 'year', tags: ['all'] }, { period: 'year' }]));
+  saveResult('tasks-view-literal-all-filter', { boardMatches, reviewMatches, posts });
+  h.views.dispose();
+});
+
 it('gives the workbench its own review filter row that recomputes every panel', async () => {
   vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
   const offset = localOffset();

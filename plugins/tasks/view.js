@@ -252,7 +252,8 @@ function parseTagsInput(value) {
 }
 
 /** One filter state shape; the board (A) and the workbench (B) each hold their own
- * independent instance. tag 'all' or one of the dynamic chips; query a trimmed keyword. */
+ * independent instance. A null tag means unfiltered; otherwise it is a literal tag.
+ * Query is a trimmed keyword. */
 
 /** The pure browse predicate: tag membership plus a case-insensitive keyword over
  * title and description (the served note body). Pure front-end computation: browsing
@@ -261,7 +262,7 @@ function parseTagsInput(value) {
  * with `toLowerCase` — identical for common text, differing only in exotic Unicode
  * casings, and never a second source of truth. */
 function matchesFilter(task, filter) {
-  if (filter.tag !== 'all' && !(task.tags || []).includes(filter.tag)) return false;
+  if (filter.tag !== null && !(task.tags || []).includes(filter.tag)) return false;
   if (filter.query) {
     const haystack = `${task.title || ''}${task.body || ''}`.toLowerCase();
     if (!haystack.includes(filter.query.toLowerCase())) return false;
@@ -493,8 +494,8 @@ export function setup(ctx) {
       container.classList.add('ark-tasks-view');
       /* two independent filter states (ticket oi-02): A scopes the board columns,
        * B scopes the workbench panels; neither ever touches the other */
-      const boardFilter = { tag: 'all', query: '' };
-      const reviewFilter = { tag: 'all', query: '' };
+      const boardFilter = { tag: null, query: '' };
+      const reviewFilter = { tag: null, query: '' };
       const matchingBoard = () => tasks.filter(task => matchesFilter(task, boardFilter));
       const matchingReview = () => tasks.filter(task => matchesFilter(task, reviewFilter));
       const toolbar = el('div', 'ark-tasks-toolbar');
@@ -747,10 +748,10 @@ export function setup(ctx) {
        * active chip marked. Both rows rebuild from the full task list so they stay
        * stable no matter what either filter is showing. */
       function renderFilterChips(host, filter, onPick) {
-        const options = [['all', '全部'], ...tagCounts(tasks).map(tag => [tag, tag])];
+        const options = [[null, '全部'], ...tagCounts(tasks).map(tag => [tag, tag])];
         host.replaceChildren(...options.map(([tag, label]) => {
           const chip = btn('ark-tasks-fchip' + (filter.tag === tag ? ' ark-tasks-fchip-on' : ''), label);
-          chip.dataset.tag = tag;
+          if (tag !== null) chip.dataset.tag = tag;
           chip.onclick = () => onPick(tag);
           return chip;
         }));
@@ -783,9 +784,9 @@ export function setup(ctx) {
           reviewFilter.tag = tag;
           renderWorkbench();
         });
-        const active = reviewFilter.tag !== 'all' || reviewFilter.query;
+        const active = reviewFilter.tag !== null || reviewFilter.query;
         wbFilterNote.textContent = active
-          ? `当前回顾筛选：${reviewFilter.tag === 'all' ? '全部标签' : reviewFilter.tag}` +
+          ? `当前回顾筛选：${reviewFilter.tag === null ? '全部标签' : reviewFilter.tag}` +
             (reviewFilter.query ? ` · “${reviewFilter.query}”` : '')
           : '';
       }
@@ -1006,7 +1007,7 @@ export function setup(ctx) {
         const labels = { todo: '待办', doing: '进行中', done: '已完成' };
         const visible = matchingBoard();
         const [weekStart, weekEnd] = weekWindow(now);
-        const filtering = boardFilter.tag !== 'all' || boardFilter.query !== '';
+        const filtering = boardFilter.tag !== null || boardFilter.query !== '';
         for (const state of ['todo', 'doing', 'done']) {
           const column = el('section', 'ark-tasks-col');
           column.dataset.state = state;
@@ -1305,7 +1306,7 @@ export function setup(ctx) {
         const flowNote = el('span', 'ark-tasks-flow-note');
         flowHead.append('精力流向 · 标签分布', flowNote);
         let rows;
-        if (reviewFilter.tag === 'all') {
+        if (reviewFilter.tag === null) {
           rows = countTags(yearDone.flatMap(({ task }) => task.tags || []));
           flowNote.textContent = '当年完成数按标签 · 随搜索重算 · 点击标签名可再筛选';
         } else {
@@ -1331,7 +1332,7 @@ export function setup(ctx) {
         }
         if (!rows.length) {
           flow.append(el('div', 'ark-tasks-flow-empty',
-            reviewFilter.tag === 'all' ? '当年完成记录没有标签' : '没有共现标签'));
+            reviewFilter.tag === null ? '当年完成记录没有标签' : '没有共现标签'));
         }
         const flowBox = el('div', 'ark-tasks-weekwrap'); // same raised frame the overlays use
         flowBox.style.padding = 'var(--ark-space-3)';
@@ -1365,7 +1366,7 @@ export function setup(ctx) {
           // review filter rides along so the exported note matches the screen; with
           // no filter active the payload stays exactly {period}.
           const payload = { period };
-          if (reviewFilter.tag !== 'all') payload.tags = [reviewFilter.tag];
+          if (reviewFilter.tag !== null) payload.tags = [reviewFilter.tag];
           if (reviewFilter.query) payload.query = reviewFilter.query;
           const result = await ctx.request('/reviews', {
             method: 'POST',
