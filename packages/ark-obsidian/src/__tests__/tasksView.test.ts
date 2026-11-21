@@ -582,7 +582,7 @@ it('keeps only this ISO week\'s completions in the done column and points earlie
   expect(doneColumn().querySelector('.ark-tasks-col-count')!.textContent).toBe('本周 2');
   // the earlier completions collapse into one pointer to the workbench month/year views
   expect(doneColumn().querySelector('.ark-tasks-more-done')!.textContent)
-    .toBe('更早的 3 条完成 → 见工作台 月 / 年视图');
+    .toBe('更早（有完成时间）的 3 条完成 → 见工作台 月 / 年视图');
   // the workbench still consumes the full history: October stays in the year heat
   openWeek(container);
   ([...container.querySelectorAll('.ark-tasks-wtab')]
@@ -593,6 +593,33 @@ it('keeps only this ISO week\'s completions in the done column and points earlie
   expect(cell10.textContent).toContain('1');
   // the stat chips keep counting everything; only the columns converge
   expect(chipCount(container, 'all')).toBe('8');
+  h.views.dispose();
+});
+
+it('keeps completions without completed_at out of the earlier pointer count: no invented date', async () => {
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
+  const offset = localOffset();
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify({ tasks: [
+      { id: 'o1', title: 'Open item', status: 'todo', due_at: null, tags: null, completed_at: null, path: 'Ark 工作区/tasks/o1.md' },
+      // one dated completion outside the machine-local ISO week
+      { id: 'd1', title: 'Fetch fix', status: 'done', due_at: null, tags: null,
+        completed_at: `2026-11-10T09:00:00${offset}`, path: 'Ark 工作区/tasks/d1.md' },
+      // done without a stamp (hand-stamped or legacy): the backend's completion list
+      // 口径 skips it, so the pointer must not silently count it either
+      { id: 'd2', title: 'Hand-stamped done', status: 'done', due_at: null, tags: null,
+        completed_at: null, path: 'Ark 工作区/tasks/d2.md' },
+    ], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Open item');
+  const doneColumn = () => column(container, 'done');
+  // the undated completion stays converged out of the column: no day, no invented date
+  expect([...doneColumn().querySelectorAll('.ark-tasks-card-title')].map(t => t.textContent)).toEqual([]);
+  // and it is absent from the pointer count, which only honest completions with a
+  // completed_at may enter (the backend's completion-list 口径 is the authority)
+  expect(doneColumn().querySelector('.ark-tasks-more-done')!.textContent)
+    .toBe('更早（有完成时间）的 1 条完成 → 见工作台 月 / 年视图');
   h.views.dispose();
 });
 
@@ -611,7 +638,7 @@ it('filters the board with its own tag chips and keyword search, independent of 
   expect(chips().map(c => c.textContent)).toEqual(['全部', '工作', '报告', '阅读', '生活']);
   (chips().find(c => c.textContent === '工作') as HTMLElement).click();
   // column-major DOM order; Older fix (completed last week) stays converged into
-  // the pointer even under the filter: 4 cards + 更早的 1 条 = the 5 matches
+  // the pointer even under the filter: 4 cards + 更早（有完成时间）的 1 条 = the 5 matches
   expect(boardCards(container)).toEqual(['Reply reviewers', 'Paper experiments', 'Fetch fix', 'Deploy note']);
   expect(chips().find(c => c.textContent === '工作')!.classList.contains('ark-tasks-fchip-on')).toBe(true);
   // the stat chips follow the board scope while it is active
@@ -619,7 +646,7 @@ it('filters the board with its own tag chips and keyword search, independent of 
   expect(chipCount(container, 'doing')).toBe('1');
   expect(chipCount(container, 'all')).toBe('5');
   expect(column(container, 'done').querySelector('.ark-tasks-more-done')!.textContent)
-    .toBe('更早的 1 条完成 → 见工作台 月 / 年视图');
+    .toBe('更早（有完成时间）的 1 条完成 → 见工作台 月 / 年视图');
 
   // keyword search over title and body, case-insensitive
   const search = container.querySelector('.ark-tasks-bsearch') as HTMLInputElement;
@@ -888,9 +915,13 @@ it('renders the served tags as neutral chips on the card in served order, none w
     throw Error(url);
   });
   const container = await mounted(h, 'Tagged card');
-  const chips = [...cardOf(container, 'Tagged card').querySelectorAll('.ark-task-tag')];
+  // the neutral chip carries the plain ark-tasks-tag base only (no variant class),
+  // so :not() over the badge variants counts exactly the tag chips
+  const neutralChips = (card: HTMLElement) =>
+    [...card.querySelectorAll('.ark-tasks-card-meta .ark-tasks-tag:not(.ark-tasks-tag-id):not(.ark-tasks-tag-nodue):not(.ark-tasks-tag-over):not(.ark-tasks-tag-today)')];
+  const chips = neutralChips(cardOf(container, 'Tagged card'));
   expect(chips.map(chip => chip.textContent)).toEqual(['工作', '报告']); // the served order, one chip per tag
-  expect(cardOf(container, 'Untagged card').querySelectorAll('.ark-task-tag').length).toBe(0);
+  expect(neutralChips(cardOf(container, 'Untagged card')).length).toBe(0);
   h.views.dispose();
   expect(saveResult('tasks-view-card-tags', { chipsInOrder: true, noneWithoutTags: true }))
     .toEqual({ chipsInOrder: true, noneWithoutTags: true });

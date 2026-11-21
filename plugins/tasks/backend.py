@@ -376,6 +376,10 @@ def filter_records(records, tags, query):
     query is a case-insensitive substring over title and note body. Absent, null or
     blank arguments constrain nothing, so a request without them aggregates exactly
     as before. Invalid types are refused rather than guessed away.
+
+    This backend path (casefold) is the authority for the records written into
+    generated reviews; the Obsidian board's `matchesFilter` mirrors it with
+    `toLowerCase` as a display-side approximation, never a second source of truth.
     """
     tags = parse_tags(tags, "tags") or []
     needle = _query_text(query)
