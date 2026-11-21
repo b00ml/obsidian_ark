@@ -1632,3 +1632,13 @@ it('uses only --ark-* tokens: no hardcoded colors, font sizes or radii', () => {
   expect(asset).not.toMatch(/font-size:\s*\d/); // every font size is a --ark-text-* token
   expect(asset).not.toMatch(/border-radius:\s*\d+px/); // radii are --ark-radius-* tokens; 50% is dot geometry
 });
+
+it.each([
+  ['ark-tasks-fchip', 'padding'],
+  ['ark-tasks-flow-fill', 'padding-right'],
+  ['ark-tasks-ditem-tags', 'margin-top'],
+])('uses Ark spacing tokens for .%s %s', (selector, property) => {
+  const rule = asset.match(new RegExp(`\\.${selector}\\s*\\{([^}]*)\\}`));
+  const value = rule?.[1]?.match(new RegExp(`(?:^|;)\\s*${property}:([^;]+)`))?.[1]?.trim();
+  expect(value).toMatch(/^var\(--ark-space-\d+\)(?:\s+var\(--ark-space-\d+\))*$/);
+});
