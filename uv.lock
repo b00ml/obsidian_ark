@@ -233,6 +233,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "litellm" },
+    { name = "pydantic" },
     { name = "pyyaml" },
 ]
 
@@ -249,6 +250,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.100.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "litellm", specifier = ">=1.0.0" },
+    { name = "pydantic", specifier = ">=2.14" },
     { name = "pyyaml", specifier = ">=6.0.0" },
 ]
 

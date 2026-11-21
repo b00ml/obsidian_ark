@@ -16,6 +16,19 @@ afterEach(() => {
 });
 
 const asset = readFileSync(new URL('../../../../plugins/tasks/view.js', import.meta.url), 'utf8');
+const testKeywordUnicode = {
+  fold: {
+    ...Object.fromEntries(Array.from({ length: 26 }, (_, index) => {
+      const upper = String.fromCharCode(65 + index);
+      return [upper, upper.toLowerCase()];
+    })),
+    'ß': 'ss', 'ẞ': 'ss', 'Σ': 'σ', 'ς': 'σ', 'ﬃ': 'ffi', '𐐀': '𐐨',
+  },
+  whitespace: '\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f \u0085\u00a0\u1680'
+    + '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+    + '\u2028\u2029\u202f\u205f\u3000',
+};
+const servedAsset = `const KEYWORD_UNICODE = ${JSON.stringify(testKeywordUnicode)};\n${asset}`;
 const pad = (n: number) => String(n).padStart(2, '0');
 /** The same offset spelling the calendar uses: derived from the machine zone. */
 function localOffset(): string {
@@ -31,7 +44,7 @@ function harness(handler: (url: string, init?: RequestInit) => Promise<Response>
     if (url.endsWith('/v1/plugins')) return new Response(JSON.stringify({ plugins: [
       { name: 'tasks', state: 'enabled', version: '0.1.0', error: null, trusted: true, view: '/v1/plugins/tasks/assets/view.js' },
     ] }));
-    if (url.endsWith('/assets/view.js')) return new Response(asset);
+    if (url.endsWith('/assets/view.js')) return new Response(servedAsset);
     return await handler(url, init);
   });
   const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), openNote,
@@ -566,6 +579,50 @@ function boardCards(container: HTMLElement): string[] {
   return [...container.querySelectorAll('.ark-tasks-board .ark-task-card .ark-tasks-card-title')]
     .map(title => title.textContent!);
 }
+
+it('matches the shared year-export keyword cases on the board and in the workbench', async () => {
+  const fixture: {
+    completed_at: string;
+    tasks: { id: string; title: string; body: string }[];
+    queries: { name: string; query: string; ids: string[] }[];
+  } = JSON.parse(readFileSync(new URL(
+    '../../../ark-agent/tests/fixtures/review_query_parity.json', import.meta.url), 'utf8'));
+  vi.useFakeTimers({ now: new Date(fixture.completed_at), shouldAdvanceTime: true });
+  const pathFor = (id: string) => `Ark 工作区/tasks/${id}.md`;
+  const tasks = fixture.tasks.map(task => ({
+    ...task, status: 'done', due_at: null, completed_at: fixture.completed_at, path: pathFor(task.id),
+  }));
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ tasks, problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, tasks[0].title);
+  openWeek(container);
+  container.querySelector<HTMLButtonElement>('.ark-tasks-wtab[data-tab="year"]')!.click();
+
+  const renderedPaths = (selector: string) => {
+    h.openNote.mockClear();
+    for (const button of container.querySelectorAll<HTMLButtonElement>(selector)) button.click();
+    return h.openNote.mock.calls.map(([path]) => path).sort();
+  };
+  const requests = h.fetcher.mock.calls.length;
+  for (const testCase of [{ name: 'omitted', query: '', ids: tasks.map(task => task.id) }, ...fixture.queries]) {
+    for (const [searchSelector, openSelector] of [
+      ['.ark-tasks-bsearch', '.ark-tasks-board .ark-tasks-card-title'],
+      ['.ark-tasks-wsearch', '.ark-tasks-wb-year .ark-tasks-dopen'],
+    ]) {
+      const search = container.querySelector<HTMLInputElement>(searchSelector)!;
+      search.value = testCase.query;
+      search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      expect.soft(renderedPaths(openSelector), `${testCase.name} in ${searchSelector}`)
+        .toEqual(testCase.ids.map(pathFor).sort());
+    }
+  }
+  expect(h.fetcher).toHaveBeenCalledTimes(requests);
+  h.views.dispose();
+});
 
 it('keeps only this ISO week\'s completions in the done column and points earlier ones to the workbench', async () => {
   vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });

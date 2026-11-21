@@ -1,0 +1,30 @@
+{
+  "completed_at": "2026-11-30T10:00:00+08:00",
+  "tasks": [
+    {"id": "title-strasse", "title": "Straße Lieferung", "body": "Titelprobe."},
+    {"id": "body-strasse", "title": "Notiz", "body": "Bitte STRASSE prüfen."},
+    {"id": "greek-sigma", "title": "ΟΣ-Analyse", "body": "Griechische Probe."},
+    {"id": "ligature-ffi", "title": "ﬃnal prüfen", "body": "Ligaturprobe."},
+    {"id": "ordinary-case", "title": "CamelCase", "body": "Description match."},
+    {"id": "deseret", "title": "𐐀 Task", "body": "Supplementary-plane example."},
+    {"id": "newer-casing", "title": "\u1c89 Task", "body": "Runtime casing probe."},
+    {"id": "unicode-16-vedic", "title": "\u1cfa Task", "body": "Unicode 16.0.0 literal match."},
+    {"id": "unrelated", "title": "Wochenendeinkauf", "body": "Milch und Brot."}
+  ],
+  "queries": [
+    {"name": "sharp-s-expansion", "query": "strasse", "ids": ["title-strasse", "body-strasse"]},
+    {"name": "body-only-match", "query": "DESCRIPTION MATCH", "ids": ["ordinary-case"]},
+    {"name": "ordinary-case-and-padding", "query": " \tCAMELcase\u0085", "ids": ["ordinary-case"]},
+    {"name": "final-sigma", "query": "σ", "ids": ["greek-sigma"]},
+    {"name": "ligature-expansion", "query": "ffi", "ids": ["ligature-ffi"]},
+    {"name": "supplementary-plane-case", "query": "𐐨", "ids": ["deseret"]},
+    {"name": "runtime-cyrillic-tje-casing", "query": "\u1c8a", "ids": [], "ids_when_cyrillic_tje_folds": ["newer-casing"]},
+    {"name": "cyrillic-capital-tje", "query": "\u1c89", "ids": ["newer-casing"]},
+    {"name": "unicode-16-vedic-literal", "query": "\u1cfa", "ids": ["unicode-16-vedic"]},
+    {"name": "whitespace-only", "query": " \t\u001c\u0085\u3000", "ids": [
+      "title-strasse", "body-strasse", "greek-sigma", "ligature-ffi", "ordinary-case", "deseret", "newer-casing", "unicode-16-vedic", "unrelated"
+    ]},
+    {"name": "bom-is-not-whitespace", "query": "\ufeffstrasse", "ids": []},
+    {"name": "nonmatching", "query": "no-such-task", "ids": []}
+  ]
+}

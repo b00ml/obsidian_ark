@@ -4,6 +4,7 @@ import asyncio
 import functools
 import importlib.util
 import inspect
+import json
 import os
 import re
 import sys
@@ -17,7 +18,7 @@ from typing import Callable
 import yaml
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 
 from ark_core import history
 from ark_core.identity import code_identity
@@ -33,6 +34,20 @@ NOTIFICATIONS_NOTE = "notifications.md"
 SCHEDULE_NOTE = "scheduler.md"
 SETTING_TYPES = ("string", "number", "boolean")
 PROGRESS_INTERVAL = timedelta(minutes=60)
+
+
+@functools.cache
+def _tasks_keyword_preamble():
+    """Runtime Unicode data for the built-in Tasks asset, cached per process."""
+    folds, whitespace = {}, []
+    for char in map(chr, range(sys.maxunicode + 1)):
+        folded = char.casefold()
+        if folded != char:
+            folds[char] = folded
+        if char.isspace():
+            whitespace.append(char)
+    data = json.dumps({"fold": folds, "whitespace": "".join(whitespace)}, separators=(",", ":"))
+    return f"const KEYWORD_UNICODE = {data};\n".encode("utf-8")
 
 
 def should_settle(now, last_saved, produced_writes):
@@ -810,9 +825,14 @@ class PluginHost:
             if plugin is None or asset not in plugin.assets:
                 return JSONResponse({"error": "asset not found"}, status_code=404)
             try:
-                return FileResponse(_declared_file(plugin.directory, asset))
+                path = _declared_file(plugin.directory, asset)
             except ValueError:
                 return JSONResponse({"error": "asset not found"}, status_code=404)
+            if plugin.name == "tasks" and asset == plugin.frontend:
+                preamble = await asyncio.to_thread(_tasks_keyword_preamble)
+                source = await asyncio.to_thread(path.read_bytes)
+                return Response(preamble + source, media_type="text/javascript")
+            return FileResponse(path)
 
         @router.api_route("/{name}/{path:path}", methods=["GET", "POST", "DELETE", "PATCH", "PUT"])
         async def dispatch(name: str, path: str, request: Request):
