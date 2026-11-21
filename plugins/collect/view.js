@@ -5,6 +5,9 @@
 
 const VIEW_CSS = `
 .ark-collect-view{display:flex;flex-direction:column;gap:var(--ark-space-4);color:var(--ark-text);font-size:var(--ark-text-base)}
+/* issue 08: the view is its own query container - an Obsidian panel is not the window,
+   so the narrow breakpoint keys off the panel's real width, not a media query */
+.ark-collect-view{container-type:inline-size}
 .ark-collect-view :focus-visible{outline:2px solid var(--ark-accent)}
 
 .ark-collect-toolbar{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
@@ -36,6 +39,20 @@ const VIEW_CSS = `
 .ark-collect-search{flex:1;min-width:180px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
 .ark-collect-search:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
 .ark-collect-select{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm);cursor:pointer}
+
+/* issue 08: the list/cards switch - a two-button segmented group beside the sort select */
+.ark-collect-view-toggle{display:inline-flex;border:1px solid var(--ark-border);border-radius:var(--ark-radius);overflow:hidden}
+.ark-collect-view-toggle .ark-collect-btn{border:0;border-radius:0;background:var(--ark-bg);padding:var(--ark-space-1) var(--ark-space-2)}
+.ark-collect-view-toggle .ark-collect-btn + .ark-collect-btn{border-left:1px solid var(--ark-border)}
+.ark-collect-btn-mode-active{background:var(--ark-bg-sunken);color:var(--ark-accent);font-weight:600}
+
+/* issue 08 list mode: one dense row per entry - title, status, source, time and the
+   organizing badges. The selection highlight is the same .ark-collect-card-selected
+   class the cards use, so the selection reads identically in both modes. */
+.ark-collect-row{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3);background:var(--ark-bg);cursor:pointer;min-width:0}
+.ark-collect-row:focus-visible{outline:2px solid var(--ark-accent)}
+.ark-collect-row-title{font-weight:600;font-size:var(--ark-text-sm);margin:0;min-width:0;flex:1 1 auto;overflow-wrap:anywhere}
+.ark-collect-row-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
 
 /* issue 06 category management: an inline panel under the filter row (no overlay -
    position:fixed inside the view container is a jsdom blind spot), one row per category */
@@ -71,6 +88,10 @@ const VIEW_CSS = `
 .ark-collect-main{display:flex;flex-direction:column;gap:var(--ark-space-3);min-width:0}
 .ark-collect-detail{position:sticky;top:0;border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-4);display:flex;flex-direction:column;gap:var(--ark-space-2);min-width:0}
 .ark-collect-detail-empty{margin:0;color:var(--ark-text-faint)}
+/* the narrow detail layer's close affordance: display:none in the two-column layout,
+   where the detail is a permanent column with nothing to close (flipped by the
+   container query below) */
+.ark-collect-detail-close{display:none}
 .ark-collect-detail-meta{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-collect-detail-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
 .ark-collect-detail-title{font-size:var(--ark-text-md);font-weight:600;margin:0;overflow-wrap:anywhere}
@@ -87,7 +108,7 @@ const VIEW_CSS = `
 .ark-collect-card-head{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-collect-card-title{font-weight:600;font-size:var(--ark-text-base);margin:0}
 .ark-collect-card-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
-.ark-collect-badge{font-size:var(--ark-text-xs);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);border:1px solid var(--ark-border);color:var(--ark-text-muted);display:inline-flex;align-items:center}
+.ark-collect-badge{font-size:var(--ark-text-xs);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);border:1px solid var(--ark-border);color:var(--ark-text-muted);display:inline-flex;align-items:center;overflow-wrap:anywhere}
 .ark-collect-badge-pending{color:var(--ark-warn);border-color:color-mix(in srgb,var(--ark-warn) 45%,transparent);background:color-mix(in srgb,var(--ark-warn) 12%,transparent)}
 .ark-collect-badge-processing{color:var(--ark-accent);border-color:color-mix(in srgb,var(--ark-accent) 45%,transparent)}
 .ark-collect-badge-success{color:var(--ark-ok);border-color:color-mix(in srgb,var(--ark-ok) 45%,transparent)}
@@ -103,6 +124,24 @@ const VIEW_CSS = `
 .ark-collect-detail-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;border-top:1px solid var(--ark-border);padding-top:var(--ark-space-2)}
 .ark-collect-problems{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-collect-problems p{margin:0;color:var(--ark-warn);font-size:var(--ark-text-xs)}
+
+/* ------- narrow container (issue 08) ------- */
+/* The two-column body collapses to one column when the view container itself is
+   narrow - an Obsidian panel can be narrow inside a wide window, so the breakpoint
+   keys off the container's real width, not a media query. The detail column becomes
+   a closeable layer over the list region: the flag class on the view root (set by
+   user selection, cleared by the close button or Escape) swaps the list region and
+   the detail in place. The layer stays in flow on purpose - no position:fixed, so
+   no transform-ancestor or overflow-clip blind spot. jsdom computes neither
+   container queries nor layout: tests assert classes and structure, the visual
+   breakpoints are verified on a real host (spec Testing Decisions). */
+@container (max-width:719px){
+  .ark-collect-body{grid-template-columns:minmax(0,1fr)}
+  .ark-collect-detail{display:none}
+  .ark-collect-detail-open .ark-collect-detail{display:flex}
+  .ark-collect-detail-open .ark-collect-main{display:none}
+  .ark-collect-detail-close{display:inline-flex}
+}
 `;
 
 function el(tag, className, text) {
@@ -219,9 +258,20 @@ export function setup(ctx) {
       sortSelect.className = 'ark-collect-select ark-collect-sort';
       sortSelect.setAttribute('aria-label', '排序方式');
       sortSelect.append(option('最新采集在前', 'newest'), option('按标题', 'title'));
+      /* issue 08: the list/cards presentation switch. Both renderers read the same
+         filters and selection - this control only picks the renderer, so it never
+         touches the filter state (the buttons' pressed state syncs in render) */
+      const modeGroup = el('div', 'ark-collect-view-toggle');
+      modeGroup.setAttribute('role', 'group');
+      modeGroup.setAttribute('aria-label', '浏览布局');
+      const listModeBtn = btn('ark-collect-btn ark-collect-mode-list', '列表');
+      listModeBtn.setAttribute('aria-pressed', 'false');
+      const cardsModeBtn = btn('ark-collect-btn ark-collect-mode-cards', '卡片');
+      cardsModeBtn.setAttribute('aria-pressed', 'true');
+      modeGroup.append(listModeBtn, cardsModeBtn);
       const manageBtn = btn('ark-collect-btn ark-collect-manage-btn', '管理分类');
       filterRow.append(lifecycleSelect, searchInput, sourceSelect, statusSelect, categorySelect,
-        tagInput, sortSelect, manageBtn);
+        tagInput, sortSelect, modeGroup, manageBtn);
 
       // the inline management panel for the category vocabulary itself
       const managePanel = el('div', 'ark-collect-category-manage');
@@ -233,6 +283,10 @@ export function setup(ctx) {
       main.append(filterRow, managePanel, list);
       const detail = el('aside', 'ark-collect-detail');
       detail.setAttribute('aria-label', '条目详情');
+      // tabindex=-1: the detail region is a script-focus target (user selections hand
+      // focus to it), not a Tab-stop; in the narrow layout, closing the layer sets
+      // display:none on this aside, which makes the same focus call a safe no-op
+      detail.tabIndex = -1;
       const body = el('div', 'ark-collect-body');
       body.append(main, detail);
 
@@ -243,6 +297,15 @@ export function setup(ctx) {
       // the single source of truth for what the user sees: presentation modes (issue 08's
       // list/cards switch) read the same filters and selection instead of owning copies
       const filters = { query: '', source: 'all', status: 'all', category: '', tag: '', sort: 'newest' };
+      // issue 08: which renderer the list uses - a presentation fact, not a filter, so
+      // switching never touches filters or selectedId (cards keep the pre-08 behavior)
+      let viewMode = 'cards';
+      // issue 08: whether the narrow layout shows the detail as a closeable layer. The
+      // flag rides a class on the view root; the wide layout's CSS ignores it, so user
+      // selections can always set it and stay harmless in the two-column layout.
+      // Deliberately not position:fixed: the layer is the in-flow detail region, which
+      // keeps it clear of the fixed-overlay/transform-ancestor blind spot.
+      let detailOpen = false;
       // the lifecycle view is a sibling of the filters, not one of them: it decides which
       // part of the library is on the table, while search/source/status keep applying
       // inside every view; a stale service answer without the key still reads as active
@@ -333,75 +396,143 @@ export function setup(ctx) {
           list.replaceChildren(el('p', 'ark-collect-nomatch', `${reason}，调整搜索或筛选条件再试。`));
           return;
         }
-        list.replaceChildren(...visible.map(entry => {
-          const card = el('article', 'ark-collect-card');
-          if (entry.id === selectedId) card.classList.add('ark-collect-card-selected');
-          // selecting a card is bound at creation time (the jsdom-safe form), and the
-          // card's own buttons and links keep working without changing the selection
-          card.tabIndex = 0;
-          card.setAttribute('aria-label', entry.title);
-          const select = () => {
-            selectedId = entry.id;
-            render();
-          };
-          card.onclick = event => {
-            if (event.target && event.target.closest && event.target.closest('button, a')) return;
+        // issue 08: the two renderers are siblings over the same visible set and the
+        // same selection - only the DOM shape differs
+        list.replaceChildren(...visible.map(viewMode === 'list' ? renderRow : renderCard));
+      }
+
+      /* issue 08 list mode: one dense row per entry (title, status, source, time and the
+         organizing badges). Same data source and selection semantics as the cards: the
+         row is selectable by click or keyboard, its buttons keep working without
+         changing the selection, and the selected row carries the shared highlight. */
+      function renderRow(entry) {
+        const row = el('article', 'ark-collect-row');
+        if (entry.id === selectedId) row.classList.add('ark-collect-card-selected');
+        row.tabIndex = 0;
+        row.setAttribute('aria-label', entry.title);
+        // the entry id rides the DOM so focus and scroll can find the selected node
+        // after a re-render (mode switch, layer close)
+        row.dataset.entryId = entry.id;
+        const select = () => selectEntry(entry.id);
+        row.onclick = event => {
+          if (event.target && event.target.closest && event.target.closest('button, a')) return;
+          select();
+        };
+        row.onkeydown = event => {
+          if ((event.key === 'Enter' || event.key === ' ') && event.target === row) {
+            event.preventDefault();
             select();
-          };
-          card.onkeydown = event => {
-            if ((event.key === 'Enter' || event.key === ' ') && event.target === card) {
-              event.preventDefault();
-              select();
-            }
-          };
-          const head = el('div', 'ark-collect-card-head');
-          // the organizing metadata rides the card too (spec story 7): the category by
-          // its name, each tag prefixed so a tag is never mistaken for a category
-          const metaBadges = [];
-          if (entry.category) metaBadges.push(badge('category', entry.category));
-          for (const tag of entry.tags || []) metaBadges.push(badge('tag', `#${tag}`));
-          head.append(el('h3', 'ark-collect-card-title', entry.title),
-            badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
-            badge(null, SOURCE_LABELS[entry.source] || entry.source),
-            ...metaBadges,
-            el('span', 'ark-collect-card-time', formatTime(entry.created_at)));
-          card.append(head, el('p', 'ark-collect-card-url', entry.url));
-          if (entry.status === 'failed' && entry.error) {
-            // the service's concrete reason, never a fabricated summary
-            card.append(el('p', 'ark-collect-card-error', `失败原因：${entry.error}`));
-          } else if (entry.status === 'pending' && entry.error) {
-            // an async wait (a started local transcription): the service's own message
-            // says what is going on; the card claims neither a summary nor a note
-            card.append(el('p', 'ark-collect-card-pending', entry.error));
           }
-          if (entry.status === 'failed' || entry.status === 'pending') {
-            // issue 04: the explicit retry, on the card for both failed and waiting records
-            const actions = el('div', 'ark-collect-card-actions');
-            actions.append(retryButton(entry));
-            card.append(actions);
+        };
+        row.append(el('span', 'ark-collect-row-title', entry.title),
+          badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
+          badge(null, SOURCE_LABELS[entry.source] || entry.source));
+        if (entry.category) row.append(badge('category', entry.category));
+        for (const tag of entry.tags || []) row.append(badge('tag', `#${tag}`));
+        row.append(el('span', 'ark-collect-row-time', formatTime(entry.created_at)));
+        if (entry.status === 'failed' || entry.status === 'pending') {
+          // issue 04's explicit retry rides the dense row too, same button as the cards
+          row.append(retryButton(entry));
+        }
+        return row;
+      }
+
+      function renderCard(entry) {
+        const card = el('article', 'ark-collect-card');
+        if (entry.id === selectedId) card.classList.add('ark-collect-card-selected');
+        // selecting a card is bound at creation time (the jsdom-safe form), and the
+        // card's own buttons and links keep working without changing the selection
+        card.tabIndex = 0;
+        card.setAttribute('aria-label', entry.title);
+        // same handle as the list rows: focus and scroll find the selected node by id
+        card.dataset.entryId = entry.id;
+        const select = () => selectEntry(entry.id);
+        card.onclick = event => {
+          if (event.target && event.target.closest && event.target.closest('button, a')) return;
+          select();
+        };
+        card.onkeydown = event => {
+          if ((event.key === 'Enter' || event.key === ' ') && event.target === card) {
+            event.preventDefault();
+            select();
           }
-          if (entry.status === 'success') {
-            if (entry.summary) card.append(el('p', 'ark-collect-card-summary', entry.summary));
-            const actions = el('div', 'ark-collect-card-actions');
-            if (entry.note_path) {
-              const open = btn('ark-collect-btn ark-collect-note-btn', '打开笔记');
-              open.onclick = () => ctx.openNote(entry.note_path);
-              actions.append(open);
-            } else {
-              // a success record whose note is gone keeps the entry and says so
-              actions.append(el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开'));
-            }
-            const link = document.createElement('a');
-            link.className = 'ark-collect-card-link';
-            link.href = entry.url; // the source's canonical link, served by the record
-            link.target = '_blank';
-            link.rel = 'noreferrer';
-            link.textContent = '打开原文';
-            actions.append(link);
-            card.append(actions);
+        };
+        const head = el('div', 'ark-collect-card-head');
+        // the organizing metadata rides the card too (spec story 7): the category by
+        // its name, each tag prefixed so a tag is never mistaken for a category
+        const metaBadges = [];
+        if (entry.category) metaBadges.push(badge('category', entry.category));
+        for (const tag of entry.tags || []) metaBadges.push(badge('tag', `#${tag}`));
+        head.append(el('h3', 'ark-collect-card-title', entry.title),
+          badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
+          badge(null, SOURCE_LABELS[entry.source] || entry.source),
+          ...metaBadges,
+          el('span', 'ark-collect-card-time', formatTime(entry.created_at)));
+        card.append(head, el('p', 'ark-collect-card-url', entry.url));
+        if (entry.status === 'failed' && entry.error) {
+          // the service's concrete reason, never a fabricated summary
+          card.append(el('p', 'ark-collect-card-error', `失败原因：${entry.error}`));
+        } else if (entry.status === 'pending' && entry.error) {
+          // an async wait (a started local transcription): the service's own message
+          // says what is going on; the card claims neither a summary nor a note
+          card.append(el('p', 'ark-collect-card-pending', entry.error));
+        }
+        if (entry.status === 'failed' || entry.status === 'pending') {
+          // issue 04: the explicit retry, on the card for both failed and waiting records
+          const actions = el('div', 'ark-collect-card-actions');
+          actions.append(retryButton(entry));
+          card.append(actions);
+        }
+        if (entry.status === 'success') {
+          if (entry.summary) card.append(el('p', 'ark-collect-card-summary', entry.summary));
+          const actions = el('div', 'ark-collect-card-actions');
+          if (entry.note_path) {
+            const open = btn('ark-collect-btn ark-collect-note-btn', '打开笔记');
+            open.onclick = () => ctx.openNote(entry.note_path);
+            actions.append(open);
+          } else {
+            // a success record whose note is gone keeps the entry and says so
+            actions.append(el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开'));
           }
-          return card;
-        }));
+          const link = document.createElement('a');
+          link.className = 'ark-collect-card-link';
+          link.href = entry.url; // the source's canonical link, served by the record
+          link.target = '_blank';
+          link.rel = 'noreferrer';
+          link.textContent = '打开原文';
+          actions.append(link);
+          card.append(actions);
+        }
+        return card;
+      }
+
+      /* user-initiated selection: moves the selection and, in the narrow layout, opens
+         the detail layer (the wide layout renders the class harmless). Focus moves to
+         the detail region itself (tabindex=-1), so the keyboard path starts at the top
+         of the detail and Tab reaches its controls; in the narrow layout's closed
+         state the aside is display:none and the same call is a safe no-op.
+         Programmatic selections (initial load, locate, filter fallback) never open it. */
+      function selectEntry(id) {
+        selectedId = id;
+        detailOpen = true;
+        render();
+        detail.focus();
+      }
+
+      /* closing the narrow detail layer returns to the list: the flag clears, focus
+         goes back to the selected entry's own row (the element that opened the layer)
+         and the row is brought back into view, so the reader lands where they left
+         off. jsdom has neither focus scrolling nor layout - the scroll half is
+         verified on the real host; the focus half is asserted by the tests. */
+      function closeDetail() {
+        if (!detailOpen) return;
+        detailOpen = false;
+        render();
+        if (!selectedId) return;
+        const node = list.querySelector(`[data-entry-id="${selectedId}"]`);
+        if (!node) return;
+        node.focus();
+        if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
       }
 
       /* detail panel: always the entry the user can see selected; with no visible entry
@@ -413,9 +544,16 @@ export function setup(ctx) {
           return;
         }
         const meta = el('div', 'ark-collect-detail-meta');
+        // issue 08: the close affordance for the narrow layout's detail layer (Escape
+        // works too). display:none in the two-column layout, where the detail is a
+        // permanent column and has nothing to close.
+        const closeBtn = btn('ark-collect-btn ark-collect-detail-close', '关闭详情');
+        closeBtn.setAttribute('aria-label', '关闭详情');
+        closeBtn.onclick = () => closeDetail();
         meta.append(badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
           badge(null, SOURCE_LABELS[entry.source] || entry.source),
-          el('span', 'ark-collect-detail-time', `采集于 ${formatTime(entry.created_at)}`));
+          el('span', 'ark-collect-detail-time', `采集于 ${formatTime(entry.created_at)}`),
+          closeBtn);
         if (lifecycleOf(entry) !== 'active') {
           // the lifecycle badge names the state the record sits in, next to the status
           meta.append(badge(null, LIFECYCLE_LABELS[lifecycleOf(entry)] || lifecycleOf(entry)));
@@ -787,20 +925,38 @@ export function setup(ctx) {
           el('p', 'ark-collect-hint', '分类与标签只作用于采集条目；删除分类后，其下条目变为未分类。'));
       }
 
+      /* issue 08: the pressed state of the two mode buttons mirrors the current
+         renderer; the group is static DOM, only the attributes sync */
+      function renderModeToggle() {
+        listModeBtn.setAttribute('aria-pressed', String(viewMode === 'list'));
+        cardsModeBtn.setAttribute('aria-pressed', String(viewMode === 'cards'));
+        listModeBtn.classList.toggle('ark-collect-btn-mode-active', viewMode === 'list');
+        cardsModeBtn.classList.toggle('ark-collect-btn-mode-active', viewMode === 'cards');
+      }
+
+      /* the layer flag lives as a class on the view root; the narrow layout's container
+         query turns it into the visible detail layer, the wide layout ignores it */
+      function syncDetailLayer() {
+        container.classList.toggle('ark-collect-detail-open', detailOpen);
+      }
+
       function render() {
         // the vocabulary-driven controls rebuild on every render so the options and the
         // panel always reflect the loaded categories (and a refused request's drafts)
         renderCategoryFilterOptions();
         renderManage();
+        renderModeToggle();
         const visible = visibleEntries();
-        if (!loaded) return; // still loading (or a failed read): keep the placeholder
+        if (!loaded) return syncDetailLayer(); // still loading (or a failed read): keep the placeholder
         // selection semantics: keep the selected entry while it stays visible, otherwise
         // move to the first visible one, or none when the visible set is empty
         if (!visible.some(entry => entry.id === selectedId)) {
           selectedId = visible.length ? visible[0].id : null;
+          if (!selectedId) detailOpen = false; // nothing left to show: the layer closes with it
         }
         renderList(visible);
         renderDetail(visible);
+        syncDetailLayer();
       }
 
       async function load() {
@@ -892,6 +1048,12 @@ export function setup(ctx) {
       }
 
       submitBtn.onclick = submit;
+      // issue 08: Escape closes the detail layer with the same focus return as the
+      // close button; document-level like the tasks view's own keys, removed on dispose
+      const onKeydown = event => {
+        if (event.key === 'Escape' && detailOpen) closeDetail();
+      };
+      document.addEventListener('keydown', onKeydown);
       form.onkeydown = event => {
         if (event.key === 'Enter' && event.target && event.target.tagName === 'INPUT') {
           event.preventDefault();
@@ -926,6 +1088,20 @@ export function setup(ctx) {
         filters.sort = sortSelect.value;
         render();
       };
+      /* issue 08: a mode switch re-renders with the same state, then brings the
+         selected entry back into view so a density change does not lose the reader's
+         place (jsdom has no scrollIntoView and no layout - the scroll half is
+         verified on the real host, the state half by the tests) */
+      const setViewMode = mode => {
+        if (viewMode === mode) return;
+        viewMode = mode;
+        render();
+        if (!selectedId) return;
+        const node = list.querySelector(`[data-entry-id="${selectedId}"]`);
+        if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
+      };
+      listModeBtn.onclick = () => setViewMode('list');
+      cardsModeBtn.onclick = () => setViewMode('cards');
       manageBtn.onclick = () => {
         manageOpen = !manageOpen;
         render();
@@ -939,6 +1115,8 @@ export function setup(ctx) {
       })();
       return () => {
         disposed = true;
+        // the layer flag is a class on the shell-owned container: the disposer reclaims it
+        container.classList.remove('ark-collect-detail-open');
         submitBtn.onclick = null;
         form.onkeydown = null;
         lifecycleSelect.onchange = null;
@@ -948,7 +1126,10 @@ export function setup(ctx) {
         categorySelect.onchange = null;
         tagInput.oninput = null;
         sortSelect.onchange = null;
+        listModeBtn.onclick = null;
+        cardsModeBtn.onclick = null;
         manageBtn.onclick = null;
+        document.removeEventListener('keydown', onKeydown);
       };
     },
   });

@@ -75,6 +75,7 @@ jsdom/Node 与真实 Chromium（Obsidian）行为有差距，以下模式**测�
 | 浮层/遮罩挂载点在容器内且容器 overflow:hidden | 内容被裁切、无法滚动 | 视图根或内容容器声明 `overflow-y:auto`（见 `.ark-content-scroll`） |
 | `computed style` 断言 | jsdom 不展开 `overflow` 等简写 | 断言用长手属性（`overflow-y`）或类名存在性 |
 | 动态创建的输入框在挂载时一次性绑定事件 | 后创建的元素永远收不到事件 | 事件委托（容器级 click + `closest`），或在创建时逐个绑定 |
+| jsdom ≥30 的 `focus()` 会读 computed style：祖先链上任一 `display:none` 即不可聚焦，而 `@container` 覆盖不被 jsdom 计算（真实踩过：宽屏隐藏的关闭按钮在 jsdom 里恒为 `display:none`，对它断言焦点必失败） | 焦点断言落空、真机两套行为 | 焦点落点选在两种布局下都渲染的容器（如详情区挂 `tabindex="-1"`），或把焦点断言放在无 display 覆盖的元素上；容器查询内的可见性只留给真机验收 |
 
 另：前端消费的每个响应字段都必须出现在该测试文件的响应夹具中——夹具缺字段会掩盖跨层合同错配（真实踩过：`body`/`description` 错配）。
 

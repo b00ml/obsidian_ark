@@ -1230,6 +1230,191 @@ it('manages categories from the filter row: create, rename with entries and filt
     filterFollowedRename: true, deleteUncategorizes: true });
 });
 
+// ---- issue 08: list/cards view modes, narrow detail layer, keyboard paths ----
+
+function rows(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll('.ark-collect-row')] as HTMLElement[];
+}
+
+function rowTitles(container: HTMLElement): string[] {
+  return rows(container).map(node => node.querySelector('.ark-collect-row-title')!.textContent);
+}
+
+function pickMode(container: HTMLElement, selector: string): void {
+  (container.querySelector(selector) as HTMLButtonElement).click();
+}
+
+it('switches list and card renderers while keeping the same data, sort, filters and selection', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(library()));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(4); // cards are the default mode
+  const modeList = container.querySelector('button.ark-collect-mode-list') as HTMLButtonElement;
+  const modeCards = container.querySelector('button.ark-collect-mode-cards') as HTMLButtonElement;
+  expect(modeList.getAttribute('aria-pressed')).toBe('false');
+  expect(modeCards.getAttribute('aria-pressed')).toBe('true');
+  // move the selection off the first entry so a mode switch has something to preserve
+  const biliCard = [...container.querySelectorAll('.ark-collect-card')]
+    .find(card => card.textContent!.includes('B 站视频条目')) as HTMLElement;
+  biliCard.click();
+  pickMode(container, 'button.ark-collect-mode-list');
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(0); // cards are replaced, not stacked
+  expect(rowTitles(container)).toEqual(['Broken article', 'Done article', 'Existing article', 'B 站视频条目']); // same sort
+  expect(container.querySelector('.ark-collect-card-selected')).toBe(rows(container)[3]); // shared highlight class
+  // filters keep working while the list renderer is up: narrowing stays live
+  pickFilter(container, 'select.ark-collect-filter-status', 'pending');
+  expect(rowTitles(container)).toEqual(['Existing article', 'B 站视频条目']);
+  expect(container.querySelector('.ark-collect-card-selected')).toBe(rows(container)[1]); // bili stays selected
+  pickMode(container, 'button.ark-collect-mode-cards');
+  expect([...container.querySelectorAll('.ark-collect-card')]
+    .map(node => node.querySelector('.ark-collect-card-title')!.textContent))
+    .toEqual(['Existing article', 'B 站视频条目']); // the filter carried back into cards
+  expect(selectedTitle(container)).toBe('B 站视频条目'); // and so did the selection
+  expect(modeList.getAttribute('aria-pressed')).toBe('false');
+  expect(modeCards.getAttribute('aria-pressed')).toBe('true');
+  h.views.dispose();
+});
+
+it('renders one dense row per entry with title, status, source, time, badges and the retry affordance', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [categorized, failed], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Tagged article');
+  pickMode(container, 'button.ark-collect-mode-list');
+  expect(rowTitles(container)).toEqual(['Tagged article', 'Broken article']); // newest first
+  const [okRow, failedRow] = rows(container);
+  expect(okRow.querySelector('.ark-collect-badge-success')).not.toBeNull(); // status badge
+  expect(okRow.textContent).toContain('网页'); // source badge label
+  expect(okRow.querySelector('.ark-collect-badge-category')!.textContent).toBe('学习');
+  expect([...okRow.querySelectorAll('.ark-collect-badge-tag')].map(node => node.textContent))
+    .toEqual(['#python', '#环境配置']);
+  expect((okRow.querySelector('.ark-collect-row-time') as HTMLElement).textContent).toBeTruthy();
+  expect(okRow.querySelector('.ark-collect-retry-btn')).toBeNull(); // success needs no retry
+  expect(failedRow.querySelector('.ark-collect-badge-failed')).not.toBeNull();
+  expect(failedRow.querySelector('.ark-collect-retry-btn')).not.toBeNull(); // failed keeps its affordance
+  h.views.dispose();
+});
+
+it('opens the closeable detail layer on user selection and moves focus into the detail region', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(library()));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  expect(container.classList.contains('ark-collect-detail-open')).toBe(false); // closed until the user picks
+  const biliCard = [...container.querySelectorAll('.ark-collect-card')]
+    .find(card => card.textContent!.includes('B 站视频条目')) as HTMLElement;
+  biliCard.click();
+  expect(container.classList.contains('ark-collect-detail-open')).toBe(true); // the layer flag rides the view root
+  // the layer is the regular detail node: it shows the selected entry and its close affordance
+  expect((container.querySelector('.ark-collect-detail-title') as HTMLElement).textContent)
+    .toBe('B 站视频条目');
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  expect(detail.getAttribute('tabindex')).toBe('-1'); // a focus target, not a Tab-stop
+  expect(dom.window.document.activeElement).toBe(detail); // the keyboard path starts inside the layer
+  // and the first control a Tab reaches from there is the layer's close affordance
+  expect(container.querySelector('.ark-collect-detail-close')).not.toBeNull();
+  h.views.dispose();
+});
+
+it('closes the detail layer from its button and returns focus to the selected row in the list', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(library()));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  pickMode(container, 'button.ark-collect-mode-list'); // the row path opens the same layer
+  const biliRow = rows(container).find(node => node.textContent!.includes('B 站视频条目')) as HTMLElement;
+  biliRow.click();
+  expect(container.classList.contains('ark-collect-detail-open')).toBe(true);
+  (container.querySelector('.ark-collect-detail-close') as HTMLButtonElement).click();
+  expect(container.classList.contains('ark-collect-detail-open')).toBe(false); // back to the list
+  expect(rows(container).length).toBe(4); // the list is showing again, same mode
+  const back = dom.window.document.activeElement as HTMLElement;
+  expect(back.getAttribute('data-entry-id')).toBe(biliEntry.id); // focus on the original entry's row
+  // reopening selects the same entry: nothing about the selection moved
+  rows(container).find(node => node.textContent!.includes('B 站视频条目'))!.click();
+  expect((container.querySelector('.ark-collect-detail-title') as HTMLElement).textContent)
+    .toBe('B 站视频条目');
+  h.views.dispose();
+});
+
+it('closes the open detail layer with Escape and returns focus, and is a no-op when already closed', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(library()));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  const biliCard = [...container.querySelectorAll('.ark-collect-card')]
+    .find(card => card.textContent!.includes('B 站视频条目')) as HTMLElement;
+  biliCard.click(); // user selection opens the layer
+  expect(container.classList.contains('ark-collect-detail-open')).toBe(true);
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+  expect(container.classList.contains('ark-collect-detail-open')).toBe(false);
+  expect((dom.window.document.activeElement as HTMLElement).getAttribute('data-entry-id'))
+    .toBe(biliEntry.id); // the same focus return as the close button
+  // Escape with the layer closed does not move focus anywhere
+  const before = dom.window.document.activeElement;
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+  expect(dom.window.document.activeElement).toBe(before);
+  // and the Escape handler does not survive disposal: with the layer open, disposing
+  // then pressing Escape leaves focus where it was (a live handler would move it back
+  // to the selected row)
+  biliCard.click();
+  const focusBefore = dom.window.document.activeElement;
+  disposeMount?.();
+  disposeMount = null;
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+  expect(dom.window.document.activeElement).toBe(focusBefore); // disposed: no handler ran
+  h.views.dispose();
+});
+
+it('selects a list row with Enter and shows its detail, and buttons inside the row keep working', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [categorized, failed], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Tagged article');
+  pickMode(container, 'button.ark-collect-mode-list');
+  const failedRow = rows(container).find(node => node.textContent!.includes('Broken article')) as HTMLElement;
+  failedRow.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  // the render rebuilds rows, so identity is asserted through the entry id handle
+  expect(container.querySelector('.ark-collect-card-selected')!.getAttribute('data-entry-id'))
+    .toBe(failed.id); // the shared highlight class on the selected row
+  expect((container.querySelector('.ark-collect-detail-title') as HTMLElement).textContent)
+    .toBe('Broken article'); // the detail layer follows the keyboard selection
+  // Space selects too
+  rows(container)[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  expect(container.querySelector('.ark-collect-card-selected')!.getAttribute('data-entry-id'))
+    .toBe(categorized.id);
+  // the row's own retry button keeps working without moving the selection: the
+  // highlighted entry is still the one Space selected, not the row the button is on
+  rows(container).find(node => node.textContent!.includes('Broken article'))!
+    .querySelector('.ark-collect-retry-btn')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  expect(container.querySelector('.ark-collect-card-selected')!.getAttribute('data-entry-id'))
+    .toBe(categorized.id);
+  h.views.dispose();
+});
+
+it('locating a duplicate selects the record without opening the narrow detail layer', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ entry: succeeded, created: false }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  type(container, 'https://example.com/posts/done?utm_source=rss').click();
+  await vi.waitFor(() => expect(container.textContent).toContain('已定位到原记录'));
+  expect(selectedTitle(container)).toBe('Done article'); // still selected
+  expect(container.classList.contains('ark-collect-detail-open')).toBe(false); // programmatic, not user
+  h.views.dispose();
+});
+
 it('keeps the typed draft and the current filter when a category change fails', async () => {
   const studyOne = { ...failed, category: '学习', tags: [] };
   const h = harness(async (url, init) => {
