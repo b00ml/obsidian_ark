@@ -388,6 +388,9 @@ def test_started_transcription_leaves_the_entry_pending_with_its_job(start_serve
     assert "本地转写已启动（任务 " in entry["error"] and "完成后重试生成摘要" in entry["error"]
     job = entry["error"].split("任务 ", 1)[1].split("）", 1)[0]
     assert job and all(c in "0123456789abcdef" for c in job)  # the extension's hex job id is recorded
+    assert entry["transcribe_job"] == job  # the job also rides its own frontmatter key (issue 04)
+    props = split_note((server.vault / COLLECT_DIR / f"{entry_id}.md").read_text(encoding="utf-8"))[0]
+    assert props["transcribe_job"] == job  # on disk, where a retry reads it
     assert entry["note_path"] is None and entry["summary"] is None  # nothing fabricated while it waits
     assert entry["url"] == f"https://www.bilibili.com/video/{fake_bilibili.BV_NONE}"
     assert delta == 1  # the claim and the pending settle are one snapshot
@@ -395,10 +398,12 @@ def test_started_transcription_leaves_the_entry_pending_with_its_job(start_serve
     assert notes(server) == [] and len(fake_model.requests) == 0
     assert save_manifest({
         "status": entry["status"], "error": entry["error"], "job_recorded": bool(job),
+        "job_key_recorded": entry["transcribe_job"] == job,
         "summary": entry["summary"], "note_path": entry["note_path"], "commit_delta": delta,
         "note_files": notes(server), "model_calls": len(fake_model.requests),
     }) == {
         "status": "pending", "error": entry["error"], "job_recorded": True,
+        "job_key_recorded": True,
         "summary": None, "note_path": None, "commit_delta": 1,
         "note_files": [], "model_calls": 0,
     }

@@ -19,6 +19,8 @@ const VIEW_CSS = `
 .ark-collect-actions{display:flex;justify-content:flex-end;gap:var(--ark-space-2)}
 .ark-collect-btn{border:1px solid var(--ark-border);background:var(--ark-bg-sunken);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
 .ark-collect-btn:hover{border-color:var(--ark-text-faint)}
+.ark-collect-btn:disabled{opacity:.6;cursor:default}
+.ark-collect-btn:disabled:hover{border-color:var(--ark-border)}
 .ark-collect-btn-primary{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600}
 .ark-collect-btn-primary:hover{background:color-mix(in srgb,var(--ark-accent) 85%,var(--ark-text))}
 .ark-collect-hint{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
@@ -208,6 +210,10 @@ export function setup(ctx) {
       const lifecycleOf = entry => entry.lifecycle || 'active';
       let loaded = false;
       let selectedId = null;
+      // issue 04: the one retry currently in flight, if any - the flight state is this
+      // view's own (the PATCH answer is already terminal), and a second click while it
+      // holds an id is a no-op instead of a second request
+      let retryingId = null;
 
       function visibleEntries() {
         const query = filters.query.trim().toLowerCase();
@@ -299,7 +305,14 @@ export function setup(ctx) {
             // an async wait (a started local transcription): the service's own message
             // says what is going on; the card claims neither a summary nor a note
             card.append(el('p', 'ark-collect-card-pending', entry.error));
-          } else if (entry.status === 'success') {
+          }
+          if (entry.status === 'failed' || entry.status === 'pending') {
+            // issue 04: the explicit retry, on the card for both failed and waiting records
+            const actions = el('div', 'ark-collect-card-actions');
+            actions.append(retryButton(entry));
+            card.append(actions);
+          }
+          if (entry.status === 'success') {
             if (entry.summary) card.append(el('p', 'ark-collect-card-summary', entry.summary));
             const actions = el('div', 'ark-collect-card-actions');
             if (entry.note_path) {
@@ -371,22 +384,69 @@ export function setup(ctx) {
         detail.append(lifecycleActions(entry));
       }
 
+      /* the retry button for a failed or waiting record: one PATCH re-runs the source's
+         own pipeline on the original entry, the answer is terminal, and while this id's
+         retry is in flight the button disables itself into 重试中… instead of faking a
+         local state change; a success entry needs no retry and gets none */
+      function retryButton(entry) {
+        const flying = entry.id === retryingId;
+        const node = btn('ark-collect-btn ark-collect-retry-btn', flying ? '重试中…' : '重试');
+        node.disabled = flying || Boolean(retryingId);
+        node.onclick = () => retryEntry(entry.id);
+        return node;
+      }
+
       /* lifecycle actions close the panel: an active entry can be archived or discarded,
          an archived or discarded one can only be restored - restoring is the explicit
          undo, and neither state ever offers a delete (that is out of scope by design) */
       function lifecycleActions(entry) {
         const row = el('div', 'ark-collect-detail-actions');
+        const busy = entry.id === retryingId;
         const act = (action, label, className) => {
           const node = btn(`ark-collect-btn ark-collect-action-${className}`, label);
           node.onclick = () => changeLifecycle(entry.id, action);
+          node.disabled = busy; // one request at a time touches the same record
           return node;
         };
+        if (entry.status === 'failed' || entry.status === 'pending') {
+          row.append(retryButton(entry));
+        }
         if (lifecycleOf(entry) === 'active') {
           row.append(act('archive', '归档', 'archive'), act('discard', '丢弃', 'discard'));
         } else {
           row.append(act('restore', '恢复', 'restore'));
         }
         return row;
+      }
+
+      async function retryEntry(id) {
+        if (disposed || retryingId) return;
+        problem.textContent = '';
+        notice.textContent = '';
+        retryingId = id;
+        render(); // the flight state, before anything is claimed of the user's data
+        try {
+          const result = await ctx.request('/entries', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, action: 'retry' }),
+          });
+          if (disposed) return;
+          retryingId = null;
+          if (result && result.transcribing) {
+            // the recorded transcription job is still running: nothing changed, the
+            // answer says so, and the pending record stays exactly as the service keeps it
+            notice.textContent = '本地转写仍在进行，完成后再来重试生成摘要。';
+          }
+          await load(); // the service's terminal answer is what the view shows
+        } catch (error) {
+          // a refused or failed request keeps the record as it was and shows the reason
+          if (!disposed) problem.textContent = `重试失败：${error.message}`;
+        } finally {
+          if (disposed) return;
+          retryingId = null;
+          render();
+        }
       }
 
       async function changeLifecycle(id, action) {

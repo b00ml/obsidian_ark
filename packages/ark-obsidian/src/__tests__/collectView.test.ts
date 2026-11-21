@@ -42,13 +42,14 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing arti
 
 // Every field the view consumes: id/url/title/source/status/created_at/path plus the
 // issue-02 keys summary/note_path/error per entry, the issue-07 lifecycle per entry,
-// path/error per problem, and `entry` + `created` on the POST answer.
+// the issue-04 transcribe_job per entry, path/error per problem, and `entry` + `created`
+// on the POST answer.
 const initial = {
   entries: [{
     id: 'c-111111111111', url: 'https://example.com/posts/existing', title: 'Existing article',
     source: 'article', status: 'pending', created_at: '2026-11-21T09:00:00+08:00',
     path: 'Ark 工作区/collect/c-111111111111.md',
-    summary: null, note_path: null, error: null, lifecycle: 'active',
+    summary: null, note_path: null, error: null, transcribe_job: null, lifecycle: 'active',
   }],
   problems: [],
 };
@@ -59,7 +60,7 @@ const succeeded = {
   path: 'Ark 工作区/collect/c-333333333333.md',
   summary: '这篇文章讲清了采集条目与摘要笔记的分工。',
   note_path: '收件箱/采集/Done article-333333333333.md',
-  error: null, lifecycle: 'active',
+  error: null, transcribe_job: null, lifecycle: 'active',
 };
 
 const failed = {
@@ -68,7 +69,7 @@ const failed = {
   path: 'Ark 工作区/collect/c-444444444444.md',
   summary: null, note_path: null,
   error: '页面需要登录才能查看，已拒绝返回内容',
-  lifecycle: 'active',
+  transcribe_job: null, lifecycle: 'active',
 };
 
 // A bili record exercises the second half of the source contract (backend SOURCES);
@@ -77,7 +78,7 @@ const biliEntry = {
   id: 'c-555555555555', url: 'https://www.bilibili.com/video/BV1xx411c7mD', title: 'B 站视频条目',
   source: 'bili', status: 'pending', created_at: '2026-11-20T08:00:00+08:00',
   path: 'Ark 工作区/collect/c-555555555555.md',
-  summary: null, note_path: null, error: null, lifecycle: 'active',
+  summary: null, note_path: null, error: null, transcribe_job: null, lifecycle: 'active',
 };
 
 /** The whole library used by the filter/sort tests, served newest-last to prove front-end ordering. */
@@ -507,7 +508,7 @@ const transcribing = {
   path: 'Ark 工作区/collect/c-777777777777.md',
   summary: null, note_path: null,
   error: '本地转写已启动（任务 0a1b2c3d），完成后重试生成摘要',
-  lifecycle: 'active',
+  transcribe_job: '0a1b2c3d', lifecycle: 'active',
 };
 
 it('a pending bili entry shows the transcription wait, never a summary or a note', async () => {
@@ -873,5 +874,125 @@ it('treats an entry without a lifecycle key as active and offers the archive act
   const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
   expect(detail.querySelector('.ark-collect-action-archive')).not.toBeNull();
   expect(detail.textContent).not.toContain('已归档'); // no lifecycle badge for the implicit active
+  h.views.dispose();
+});
+
+// --- issue 04: retry a failed or pending entry on the original record ---
+
+it('offers retry for a failed entry and lands the terminal answer on the same record', async () => {
+  let patched: { body: string; method: string } | null = null;
+  let retried = false;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patched = { body: String(init.body), method: init.method };
+      retried = true;
+      return new Response(JSON.stringify({ entry: succeeded }));
+    }
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({ entries: [retried ? succeeded : failed], problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Broken article');
+  const card = container.querySelector('.ark-collect-card') as HTMLElement;
+  expect((card.querySelector('.ark-collect-retry-btn') as HTMLButtonElement).textContent).toBe('重试');
+  const detailRetry = container.querySelector('.ark-collect-detail .ark-collect-retry-btn') as HTMLButtonElement;
+  expect(detailRetry).not.toBeNull(); // the detail offers the same retry
+  detailRetry.click();
+  // the flight state at once: the button disables itself into 重试中…, nothing faked
+  const flying = container.querySelector('.ark-collect-retry-btn') as HTMLButtonElement;
+  expect(flying.disabled).toBe(true);
+  expect(flying.textContent).toBe('重试中…');
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-summary')!.textContent)
+    .toBe(succeeded.summary));
+  expect(patched!.method).toBe('PATCH');
+  expect(JSON.parse(patched!.body)).toEqual({ id: failed.id, action: 'retry' }); // the original record's id
+  expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0); // success needs no retry
+  expect(container.querySelector('.ark-collect-note-btn')).not.toBeNull(); // the note link arrived
+  expect(container.textContent).not.toContain('重试失败');
+  h.views.dispose();
+  expect(saveResult('collect-view-retry-success', {
+    payload: JSON.parse(patched!.body), flightShown: true, terminalShown: true,
+  })).toEqual({ payload: { id: failed.id, action: 'retry' }, flightShown: true, terminalShown: true });
+});
+
+it('keeps the failed record and shows the reason when the retry request fails', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      return new Response(JSON.stringify({ error: '条目正在处理中，请等待本次处理完成再试' }), { status: 400 });
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [failed], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Broken article');
+  (container.querySelector('.ark-collect-retry-btn') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('重试失败'));
+  expect(container.textContent).toContain('条目正在处理中'); // the service's reason, not a fake state
+  expect(container.querySelector('.ark-collect-card-error')!.textContent)
+    .toContain('页面需要登录才能查看'); // the original record and its reason stay
+  expect(container.querySelector('.ark-collect-card-summary')).toBeNull(); // never a fabricated summary
+  const button = container.querySelector('.ark-collect-retry-btn') as HTMLButtonElement;
+  expect(button.disabled).toBe(false); // usable again
+  expect(button.textContent).toBe('重试');
+  h.views.dispose();
+  expect(saveResult('collect-view-retry-error', { reasonShown: true, stateKept: true, noFakeSuccess: true }))
+    .toEqual({ reasonShown: true, stateKept: true, noFakeSuccess: true });
+});
+
+it('a pending entry retries the transcription wait and reports it without faking progress', async () => {
+  let patched: string | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patched = String(init.body);
+      return new Response(JSON.stringify({ entry: transcribing, transcribing: true }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [transcribing], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  const button = container.querySelector('.ark-collect-retry-btn') as HTMLButtonElement;
+  expect(button.textContent).toBe('重试'); // one label for both failed and pending
+  button.click();
+  await vi.waitFor(() => expect(container.textContent).toContain('本地转写仍在进行'));
+  expect(patched).not.toBeNull();
+  expect(JSON.parse(patched!)).toEqual({ id: transcribing.id, action: 'retry' });
+  expect(container.querySelector('.ark-collect-card-pending')!.textContent).toBe(transcribing.error);
+  expect(container.querySelector('.ark-collect-card-summary')).toBeNull(); // still no summary claim
+  expect((container.querySelector('.ark-collect-retry-btn') as HTMLButtonElement).disabled).toBe(false);
+  h.views.dispose();
+  expect(saveResult('collect-view-retry-transcribing', { waitReported: true, stillPending: true }))
+    .toEqual({ waitReported: true, stillPending: true });
+});
+
+it('a second click while a retry is in flight sends no second request', async () => {
+  let patches = 0;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patches += 1;
+      return new Response(JSON.stringify({ entry: succeeded }));
+    }
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({ entries: [patches ? succeeded : failed], problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Broken article');
+  const button = container.querySelector('.ark-collect-retry-btn') as HTMLButtonElement;
+  button.click();
+  button.click(); // the flight state is already set: this click is a no-op
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-summary')).not.toBeNull());
+  expect(patches).toBe(1); // exactly one PATCH for the double click
+  h.views.dispose();
+  expect(saveResult('collect-view-retry-double-click', { singleRequest: patches === 1 }))
+    .toEqual({ singleRequest: true });
+});
+
+it('a success entry offers no retry anywhere', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0); // card and detail alike
   h.views.dispose();
 });

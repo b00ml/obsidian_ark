@@ -311,8 +311,8 @@ def test_lifecycle_refusals_leave_the_stored_state_alone(start_serve, fake_model
         unknown_id_code = refusal("c-doesnotexist0", "archive")[0]
         delta = commit_count(server) - commits_before
         listed = http.get(ENTRIES).json()["entries"]
-    assert refusals["unknown_action"] == [400, "action must be one of archive, discard, restore"]
-    assert refusals["null_action"] == "action must be one of archive, discard, restore"
+    assert refusals["unknown_action"] == [400, "action must be one of archive, discard, restore, retry"]
+    assert refusals["null_action"] == "action must be one of archive, discard, restore, retry"
     assert refusals["missing_id"] == "id must be a collect entry ID"
     assert refusals["unknown_id"] == "no collect entry with id c-doesnotexist0"
     assert refusals["blank_id"] == "id must be a collect entry ID"

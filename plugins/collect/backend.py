@@ -33,6 +33,16 @@ so the entry waits in `pending` with the job id recorded for a later retry to po
 (`bili_transcribe_status`) - this request never polls - and an unusable transcription
 path fails the entry with the concrete reason. Nothing here ever writes a note without
 real text behind it.
+
+Issue 04 turns the wait and every failure into an explicit retry: `PATCH /entries` with
+`{"id", "action": "retry"}` claims `processing` first - that one-key write is the
+concurrency gate, so a concurrent or double-clicked retry is refused with 400 before any
+work - and then re-runs the source's own pipeline on the same record. The record never
+moves: its file and id stay, while a pipeline answer that learns the canonical identity
+adopts the canonical url and title into it, exactly as a fresh submission would have
+filed them. A pending entry's recorded job is asked before anything else: done text
+flows into the shared summarize-and-write tail, a running job keeps the entry pending
+with zero writes, and a failed or lost job restarts the transcription.
 """
 
 import hashlib
@@ -47,11 +57,13 @@ STATUSES = ("pending", "processing", "success", "failed")
 SOURCES = ("article", "bili")
 LIFECYCLES = ("active", "archived", "discarded")
 ENTRY_KEYS = ("id", "url", "title", "source", "status", "created_at",
-              "summary", "note_path", "error", "lifecycle")
+              "summary", "note_path", "error", "transcribe_job", "lifecycle")
 
 # One request action per lifecycle target; `restore` is the only way back and just
-# rewrites the key - it never re-collects or rewrites the summary note.
+# rewrites the key - it never re-collects or rewrites the summary note. `retry` is a
+# PATCH action too, dispatched to the pipeline before this map is consulted.
 LIFECYCLE_ACTIONS = {"archive": "archived", "discard": "discarded", "restore": "active"}
+RETRY_LIFECYCLE_NAMES = {"archived": "归档", "discarded": "丢弃"}
 
 # Parameters ad networks append for their own bookkeeping: dropping them cannot change
 # which article a link identifies, while anything else (a paginator page, a language
@@ -258,6 +270,11 @@ def parse_entry(text, path):
         value = props.get(field)
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise ValueError(f"{field} must be nonempty text or null")
+    # the transcription job a pending entry waits on (issue 04); entries written before
+    # the key existed - and every non-pending entry - carry no key or null and parse fine
+    job = props.get("transcribe_job")
+    if job is not None and (not isinstance(job, str) or not job.strip()):
+        raise ValueError("transcribe_job must be nonempty text or null")
     if props["source"] == "bili":
         identity = bili_identity(props["url"])
     else:
@@ -266,7 +283,8 @@ def parse_entry(text, path):
             "source": props["source"], "status": props["status"],
             "created_at": created.isoformat(),
             "summary": props.get("summary"), "note_path": props.get("note_path"),
-            "error": props.get("error"), "lifecycle": lifecycle, "path": path,
+            "error": props.get("error"), "transcribe_job": job,
+            "lifecycle": lifecycle, "path": path,
             "_identity": identity, "_created": created}
 
 
@@ -313,7 +331,8 @@ def _record(identity, url, title, status, *, error=None, source="article"):
     return {"id": "c-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12],
             "url": url, "title": title, "source": source, "status": status,
             "created_at": datetime.now().astimezone().isoformat(),
-            "summary": None, "note_path": None, "error": error, "lifecycle": "active"}
+            "summary": None, "note_path": None, "error": error, "transcribe_job": None,
+            "lifecycle": "active"}
 
 
 async def _file_new_entry(vault, record, identity):
@@ -431,6 +450,26 @@ async def _bili_transcribe_start(ctx, url, page):
     return job, None
 
 
+async def _bili_transcribe_status(ctx, job):
+    """One bili_transcribe_status through the extension, as (report, reason).
+
+    A job unknown to the extension - it restarted and lost its in-memory jobs - is the
+    tool's error, not a crash: the caller reads the reason and restarts the job."""
+    try:
+        raw = await ctx.call_tool("bili_transcribe_status", {"job": job})
+    except ValueError as e:
+        if str(e).startswith("unknown tool"):
+            return None, "视频采集扩展未启用：ark-bili 扩展没有提供 bili_transcribe_status 工具"
+        return None, str(e)
+    try:
+        report = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, "转写进度查询失败：bili_transcribe_status 返回的不是 JSON"
+    if not isinstance(report, dict) or not isinstance(report.get("state"), str):
+        return None, "转写进度查询失败：bili_transcribe_status 没有返回任务状态"
+    return report, None
+
+
 def _parse_summary(text):
     """The model's JSON answer, validated as a whole; anything malformed is refused."""
     try:
@@ -508,11 +547,183 @@ async def _write_summary_note(ctx, data, identity, canonical, *, kind, title, au
     return path, None
 
 
-async def _settle(ctx, entry, status, *, error=None, summary=None, note_path=None):
-    """Move a claimed entry to its terminal state inside the same request's operation."""
-    await ctx.vault.set_props(f"{entry['id']}.md",
-                              {"status": status, "error": error, "summary": summary, "note_path": note_path})
-    return {**entry, "status": status, "error": error, "summary": summary, "note_path": note_path}, True
+async def _settle(ctx, entry, status, *, error=None, summary=None, note_path=None,
+                  transcribe_job=None, adopt=None):
+    """Move a claimed entry to its terminal state inside the same request's operation.
+
+    `transcribe_job` is written only when given: a started or restarted job rides a
+    pending settle, and a spent job stays on the record as provenance rather than being
+    wiped by the success that consumed it. `adopt` is the (identity, url, title) a
+    retry's fetch or meta answered with: the record adopts the canonical url and title
+    without moving its file, so the id the user has seen stays while the identity dedup
+    follows the canonical from then on."""
+    props = {"status": status, "error": error, "summary": summary, "note_path": note_path}
+    record = {**entry, "status": status, "error": error, "summary": summary, "note_path": note_path}
+    if transcribe_job is not None:
+        props["transcribe_job"] = transcribe_job
+        record["transcribe_job"] = transcribe_job
+    if adopt is not None:
+        identity, url, title = adopt
+        props.update({"url": url, "title": title})
+        record.update({"url": url, "title": title, "_identity": identity})
+    await ctx.vault.set_props(f"{entry['id']}.md", props)
+    return record  # the settled record; the submit pipeline pairs it with created=True
+
+
+async def retry_entry(ctx, entry_id):
+    """Retry one failed or pending entry: claim `processing`, re-run the source's own
+    pipeline, settle the same record; the answer is terminal, like the POST's.
+
+    Refusals raise before any write: an unknown id, a record already successful (its
+    note exists - a retry could only build a second one), a record already claimed
+    `processing`, and an archived or discarded record (restoring is the explicit way
+    back, per the lifecycle's own rule). The `processing` claim is the concurrency gate:
+    the status check refuses a retry that read a claimed record, and the `set_props`
+    itself runs under the service's write lock, so a retry that raced past a stale
+    status loses the claim and its refusal surfaces instead of a second pipeline."""
+    if not isinstance(entry_id, str) or not entry_id.strip():
+        raise ValueError("id must be a collect entry ID")
+    entry_id = entry_id.strip()
+    entry = next((item for item in (await list_entries(ctx.vault))["entries"]
+                  if item["id"] == entry_id), None)
+    if entry is None:
+        raise ValueError(f"no collect entry with id {entry_id}")
+    if entry["lifecycle"] in RETRY_LIFECYCLE_NAMES:
+        raise ValueError(f"条目已{RETRY_LIFECYCLE_NAMES[entry['lifecycle']]}，恢复后才能重试")
+    if entry["status"] == "success":
+        raise ValueError("条目已成功采集，无需重试")
+    if entry["status"] == "processing":
+        raise ValueError("条目正在处理中，请等待本次处理完成再试")
+    if entry["source"] == "bili" and entry["status"] == "pending" and entry.get("transcribe_job"):
+        # the wait itself is the work: ask the job before claiming, so a still-running
+        # transcription costs zero writes instead of a claim it would have to undo
+        report, _ = await _bili_transcribe_status(ctx, entry["transcribe_job"])
+        if report is not None and report.get("state") == "running":
+            return {**entry, "_transcribing": True}
+    try:
+        await ctx.vault.set_props(f"{entry_id}.md", {"status": "processing"})
+    except ValueError as e:
+        # a concurrent retry claimed the record first; its pipeline owns the outcome
+        raise ValueError(f"条目正在处理中，重试未启动：{e}") from e
+    if entry["source"] == "bili":
+        return await _retry_bili(ctx, entry)
+    return await _retry_article(ctx, entry)
+
+
+async def _retry_article(ctx, entry):
+    """Re-run the article pipeline for one failed entry, on its own record.
+
+    The re-fetch answers first: a fetch failure keeps the record as-is with the fresh
+    reason, while a fetched canonical is adopted into the record unless another entry
+    already owns that source - then the retry fails with the concrete reason instead of
+    building a second note. The summarize-and-write tail is the fresh pipeline's own."""
+    fetched, reason = await _fetch_article(ctx, entry["url"])
+    if fetched is None:
+        # Nothing was learned beyond the reason: the record and its link stay as they are.
+        return await _settle(ctx, entry, "failed", error=reason)
+    canonical = fetched.get("canonical_url") or entry["url"]
+    try:
+        canonical_identity, _, _ = normalize_url(canonical)
+    except ValueError:
+        canonical_identity, canonical = entry["_identity"], entry["url"]  # a broken canonical cannot beat the record
+    other = await _find(ctx.vault, canonical_identity)
+    if other is not None and other["id"] != entry["id"]:
+        return await _settle(ctx, entry, "failed",
+                             error=f"该来源已由另一条采集条目（{other['id']}）采集，不再重复生成摘要")
+    adopt = (canonical_identity, canonical, fetched.get("title") or entry["title"])
+    data, reason = await _summarize(ctx, SUMMARY_SYSTEM, _article_prompt(fetched))
+    if data is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    note_path, reason = await _write_summary_note(
+        ctx, data, canonical_identity, canonical, kind="article", title=fetched.get("title") or "",
+        author=fetched.get("author") or "", published=fetched.get("published") or "", fallback="article")
+    if note_path is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
+
+
+async def _retry_bili(ctx, entry):
+    """Re-run the bili pipeline for one failed or pending entry, on its own record.
+
+    `bili_meta` re-answers first: the part check and the identity re-check mirror the
+    fresh submission, and the resolved canonical is adopted into the record. A pending
+    entry's recorded job is asked (`bili_transcribe_status`; the normal still-running
+    wait was answered before the claim with zero writes, so a running answer here means
+    the pre-claim ask could not speak and the wait is written back honestly): done text
+    flows into the shared summarize-and-write tail, and a failed, lost or unusable job
+    restarts the transcription - a started job stays pending with its new id, a refused
+    start fails with both reasons."""
+    meta, reason = await _bili_meta(ctx, entry["url"])
+    if meta is None:
+        return await _settle(ctx, entry, "failed", error=reason)
+    bvid = _meta_text(meta, "bvid")
+    parts = urlsplit(entry["url"])
+    page = _url_page(parts, (parts.hostname or "").strip().lower()) or 1
+    pages = meta["pages"]
+    if not 1 <= page <= len(pages):
+        # the record keeps its requested part identity, like the fresh pipeline's filing
+        identity = f"bili:{bvid}:p{page}"
+        return await _settle(ctx, entry, "failed",
+                             error=f"分 P 不存在：链接请求第 {page} 个分 P，该视频共有 {len(pages)} 个分 P",
+                             adopt=(identity, f"https://www.bilibili.com/video/{bvid}?p={page}",
+                                    _meta_text(meta, "title") or entry["title"]))
+    identity = f"bili:{bvid}:p{page}"  # meta's BV and the record's own part are the authority
+    other = await _find(ctx.vault, identity)
+    if other is not None and other["id"] != entry["id"]:
+        return await _settle(ctx, entry, "failed",
+                             error=f"该来源已由另一条采集条目（{other['id']}）采集，不再重复生成摘要")
+    video_url = f"https://www.bilibili.com/video/{bvid}"  # the part rides the explicit `page`
+    canonical = video_url + (f"?p={page}" if page > 1 else "")
+    adopt = (identity, canonical, _meta_text(meta, "title") or entry["title"])
+
+    job = entry.get("transcribe_job")
+    if job:
+        report, status_reason = await _bili_transcribe_status(ctx, job)
+        if report is not None and report.get("state") == "running":
+            # only reachable when the pre-claim ask could not answer (the normal running
+            # wait is answered before the claim, with zero writes): the claim stands, so
+            # write the wait back instead of leaving the processing state behind
+            return await _settle(ctx, entry, "pending",
+                                 error=f"本地转写仍在进行（任务 {job}），完成后重试生成摘要")
+        text = report.get("transcript") if isinstance(report, dict) else None
+        if isinstance(text, str) and text.strip():
+            return await _finish_video(ctx, entry, meta, text, identity, canonical, adopt)
+        failure = "任务没有返回可用文本"
+        if report is None:
+            failure = status_reason  # the job is gone (the extension restarted) or the tool broke
+        elif report.get("state") == "failed" and isinstance(report.get("failure"), str) \
+                and report["failure"].strip():
+            failure = report["failure"]
+        job, start_reason = await _bili_transcribe_start(ctx, video_url, page)
+        if job is None:
+            return await _settle(ctx, entry, "failed",
+                                 error=f"本地转写失败：{failure}；重新启动转写失败：{start_reason}", adopt=adopt)
+        return await _settle(ctx, entry, "pending", transcribe_job=job, adopt=adopt,
+                             error=f"上次转写未完成（{failure}）；已重新启动（任务 {job}），完成后重试生成摘要")
+
+    text, reason = await _bili_transcript(ctx, video_url, page)
+    if text is None:
+        job, start_reason = await _bili_transcribe_start(ctx, video_url, page)
+        if job is None:
+            return await _settle(ctx, entry, "failed",
+                                 error=f"没有可用字幕：{reason}；{start_reason}", adopt=adopt)
+        return await _settle(ctx, entry, "pending", transcribe_job=job, adopt=adopt,
+                             error=f"本地转写已启动（任务 {job}），完成后重试生成摘要")
+    return await _finish_video(ctx, entry, meta, text, identity, canonical, adopt)
+
+
+async def _finish_video(ctx, entry, meta, text, identity, canonical, adopt):
+    """The shared summarize-and-write tail of the bili pipeline: one model call into the
+    fixed three-section answer, one summary note, the success settle."""
+    data, reason = await _summarize(ctx, VIDEO_SUMMARY_SYSTEM, _video_prompt(meta, text))
+    if data is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    note_path, reason = await _write_summary_note(
+        ctx, data, identity, canonical, kind="video", title=_meta_text(meta, "title"),
+        author=_meta_text(meta, "author"), published=_meta_text(meta, "published")[:10], fallback="video")
+    if note_path is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
 
 
 async def set_lifecycle(vault, entry_id, action):
@@ -522,12 +733,14 @@ async def set_lifecycle(vault, entry_id, action):
     outcome and the linked summary note are never touched, so a restore is not a
     re-collect. Refusals (unknown id, unknown action) raise before any write and a
     no-op request (the entry already sits in the target state) writes nothing, so a
-    failed or redundant call always leaves the stored state and the git history alone."""
+    failed or redundant call always leaves the stored state and the git history alone.
+    The `retry` action never reaches here: the PATCH route dispatches it to
+    `retry_entry`, whose pipeline runs inside its request's own operation."""
     if not isinstance(entry_id, str) or not entry_id.strip():
         raise ValueError("id must be a collect entry ID")
     target = LIFECYCLE_ACTIONS.get(action) if isinstance(action, str) else None
     if target is None:
-        raise ValueError(f"action must be one of {', '.join(LIFECYCLE_ACTIONS)}")
+        raise ValueError(f"action must be one of {', '.join(LIFECYCLE_ACTIONS)}, retry")
     entry_id = entry_id.strip()
     entry = next((item for item in (await list_entries(vault))["entries"]
                   if item["id"] == entry_id), None)
@@ -592,13 +805,13 @@ async def submit_entry(ctx, url, title=None):
 
     data, reason = await _summarize(ctx, SUMMARY_SYSTEM, _article_prompt(fetched))
     if data is None:
-        return await _settle(ctx, entry, "failed", error=reason)
+        return await _settle(ctx, entry, "failed", error=reason), True
     note_path, reason = await _write_summary_note(
         ctx, data, canonical_identity, canonical, kind="article", title=fetched.get("title") or "",
         author=fetched.get("author") or "", published=fetched.get("published") or "", fallback="article")
     if note_path is None:
-        return await _settle(ctx, entry, "failed", error=reason)
-    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path)
+        return await _settle(ctx, entry, "failed", error=reason), True
+    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path), True
 
 
 async def _submit_bili(ctx, url, parts, host, display):
@@ -657,19 +870,19 @@ async def _submit_bili(ctx, url, parts, host, display):
         job, start_reason = await _bili_transcribe_start(ctx, video_url, page)
         if job is None:
             return await _settle(ctx, entry, "failed",
-                                 error=f"没有可用字幕：{reason}；{start_reason}")
-        return await _settle(ctx, entry, "pending",
-                             error=f"本地转写已启动（任务 {job}），完成后重试生成摘要")
+                                 error=f"没有可用字幕：{reason}；{start_reason}"), True
+        return await _settle(ctx, entry, "pending", transcribe_job=job,
+                             error=f"本地转写已启动（任务 {job}），完成后重试生成摘要"), True
 
     data, reason = await _summarize(ctx, VIDEO_SUMMARY_SYSTEM, _video_prompt(meta, text))
     if data is None:
-        return await _settle(ctx, entry, "failed", error=reason)
+        return await _settle(ctx, entry, "failed", error=reason), True
     note_path, reason = await _write_summary_note(
         ctx, data, identity, canonical, kind="video", title=_meta_text(meta, "title"),
         author=_meta_text(meta, "author"), published=_meta_text(meta, "published")[:10], fallback="video")
     if note_path is None:
-        return await _settle(ctx, entry, "failed", error=reason)
-    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path)
+        return await _settle(ctx, entry, "failed", error=reason), True
+    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path), True
 
 
 async def setup(ctx):
@@ -692,17 +905,27 @@ async def setup(ctx):
 
     ctx.http("/entries", http_create, method="POST")
 
-    async def http_lifecycle(request):
+    async def http_patch(request):
         try:
             data = await request.json()
         except ValueError:
             raise ValueError("request body must be JSON") from None
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
+        if data.get("action") == "retry":
+            record = await retry_entry(ctx, data.get("id"))
+            answer = {"entry": _public(record)}
+            if record.get("_transcribing"):
+                # the recorded job is still running: nothing was written, and the answer
+                # says so next to the unchanged pending record
+                answer["transcribing"] = True
+            return answer
         record = await set_lifecycle(ctx.vault, data.get("id"), data.get("action"))
         return {"entry": _public(record)}
 
     # PATCH matches the tasks convention for a partial modification of one record (id in
     # the body, a whitelisted change key): the plugin route layer matches literal paths,
-    # so there is no /entries/{id} template to hang a POST action on either.
-    ctx.http("/entries", http_lifecycle, method="PATCH")
+    # so there is no /entries/{id} template to hang a POST action on either. The route
+    # hosts both one-key moves - the lifecycle actions and the issue-04 retry, whose
+    # pipeline runs inside this request's own operation.
+    ctx.http("/entries", http_patch, method="PATCH")
