@@ -72,7 +72,7 @@ const VIEW_CSS = `
 .ark-task-card:hover{border-color:var(--ark-text-faint);transform:translateY(-1px)}
 .ark-task-card.dragging{opacity:.45;cursor:grab}
 .ark-task-card.editing{cursor:default;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 20%,transparent)}
-.ark-tasks-card-title{display:block;width:100%;text-align:left;background:none;border:none;padding:0;color:var(--ark-text);font:inherit;font-weight:600;line-height:var(--ark-leading);cursor:pointer}
+.ark-tasks-card-title{display:block;width:100%;text-align:left;background:none;border:none;padding:0 var(--ark-space-2);color:var(--ark-text);font:inherit;font-weight:600;line-height:var(--ark-leading);cursor:pointer}
 .ark-tasks-card-title:hover{color:var(--ark-accent);text-decoration:underline}
 .ark-task-card[data-state=done] .ark-tasks-card-title{color:var(--ark-text-faint);text-decoration:line-through}
 .ark-tasks-card-meta{display:flex;flex-wrap:wrap;gap:var(--ark-space-1);margin-top:var(--ark-space-2)}
