@@ -1,4 +1,6 @@
 // Obsidian plugin environment — must use require() for Node.js built-ins
+import { Notice } from 'obsidian';
+
 declare const require: (id: string) => any;
 const { spawn, execFile } = require('child_process') as typeof import('child_process');
 const { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, existsSync, unlinkSync } = require('fs') as typeof import('fs');
@@ -390,6 +392,9 @@ async function adopt(l: ServeLaunch, token: string, port: number): Promise<Start
       adopted: true,
     });
   }
+  // Adoption deliberately keeps the old process. Two retro incidents came from treating
+  // "started OK" as "runs the new code", so say out loud that nothing was replaced.
+  new Notice('已接管运行中的实例，未替换进程——若刚更新代码请重启服务。');
   return { status: 'already-running', token, pid: owner, adopted: true };
 }
 

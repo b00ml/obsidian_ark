@@ -8,7 +8,13 @@ export class ItemView {
   }
 }
 export class Modal {}
-export class Notice {}
+/** Records its messages, so tests can assert that code raised the right notice. */
+export class Notice {
+  static shown: string[] = [];
+  constructor(message: string | DocumentFragment, _timeout?: number) {
+    Notice.shown.push(String(message));
+  }
+}
 export class TFile {}
 export class Setting {}
 export const MarkdownRenderer = {};

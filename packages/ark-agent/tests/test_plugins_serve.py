@@ -1,6 +1,7 @@
 """Plugin contracts exercised through the real service and MCP transport."""
 
 import json
+import re
 import subprocess
 
 import httpx
@@ -153,6 +154,9 @@ def test_serve_startup_logs_a_plugin_summary_line(start_serve, save_manifest):
     assert "discovered" in line and "tasks" in line
     assert "enabled" in line and "ghost" in line
     assert "enabled plugin not found" in line  # the failure summary names the reason
+    # Retro guardrail: the line carries the code identity - which code this process runs -
+    # so a stale long-lived process can no longer be mistaken for the deployed one.
+    assert re.search(r"\bcode ([0-9a-f]{7}|unknown)\b", line), line
 
     assert save_manifest({
         "summary_line": line.strip()[:200],
