@@ -88,6 +88,7 @@ const VIEW_CSS = `
 .ark-task-editor{display:none;grid-template-columns:1fr 200px;gap:var(--ark-space-2);margin-top:var(--ark-space-2)}
 .ark-task-card.editing .ark-task-editor{display:grid}
 .ark-task-editor input,.ark-task-editor select,.ark-task-editor textarea{width:100%;background:var(--ark-bg-sunken);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius-sm);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-task-editor .ark-task-start{grid-column:2} /* the optional start stacks under the due input */
 .ark-task-editor textarea{grid-column:1/-1;resize:vertical;min-height:44px}
 .ark-task-editor select{grid-column:1/-1}
 .ark-task-editor .actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:var(--ark-space-1)}
@@ -702,11 +703,13 @@ export function setup(ctx) {
         const editor = card.querySelector('.ark-task-editor');
         const fields = {
           title: editor.querySelector('input.ark-task-title'),
+          start: editor.querySelector('input.ark-task-start'),
           due: editor.querySelector('input.ark-task-due'),
           parent: editor.querySelector('select.ark-task-parent'),
           description: editor.querySelector('textarea.ark-task-description'),
         };
         fields.title.value = task.title || '';
+        fields.start.value = task.start_at || ''; // no start_at (or null) = an empty field
         fields.due.value = task.due_at || '';
         fields.description.value = task.body || ''; // the backend serves the note body as `body`
         const others = tasks.filter(other => other.id !== task.id);
@@ -770,6 +773,9 @@ export function setup(ctx) {
         const editorDue = document.createElement('input');
         editorDue.className = 'ark-task-due ark-tasks-due-input';
         editorDue.placeholder = '无截止';
+        const editorStart = document.createElement('input');
+        editorStart.className = 'ark-task-start ark-tasks-due-input'; // same delegated calendar as the due input
+        editorStart.placeholder = '无开始';
         const editorParent = document.createElement('select');
         editorParent.className = 'ark-task-parent';
         const editorDesc = document.createElement('textarea');
@@ -779,7 +785,7 @@ export function setup(ctx) {
         const cancel = btn('ark-tasks-btn ark-tasks-btn-ghost ark-task-cancel', '取消');
         const save = btn('ark-tasks-btn ark-tasks-btn-primary ark-task-save', '保存');
         actions.append(cancel, save);
-        editor.append(editorTitle, editorDue, editorParent, editorDesc, actions);
+        editor.append(editorTitle, editorDue, editorStart, editorParent, editorDesc, actions);
         card.append(editor);
 
         card.onclick = event => {
@@ -805,14 +811,19 @@ export function setup(ctx) {
         save.onclick = async event => {
           event.stopPropagation();
           problem.textContent = '';
+          const body = {
+            id: task.id,
+            title: editorTitle.value,
+            due_at: editorDue.value || null,
+            parent: editorParent.value || null,
+            description: editorDesc.value,
+          };
+          // start_at rides only when the user actually changed it: a new value or
+          // null (cleared) is sent explicitly, an untouched field omits the key so
+          // the backend's "key absent = no change" semantics leave the file alone
+          if (editorStart.value !== (task.start_at || '')) body.start_at = editorStart.value || null;
           try {
-            await patch({
-              id: task.id,
-              title: editorTitle.value,
-              due_at: editorDue.value || null,
-              parent: editorParent.value || null,
-              description: editorDesc.value,
-            });
+            await patch(body);
             await load();
           } catch (error) {
             if (!disposed) {

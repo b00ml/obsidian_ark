@@ -211,6 +211,13 @@ function cardOf(container: HTMLElement, title: string): HTMLElement {
     .find(card => card.textContent!.includes(title)) as HTMLElement;
 }
 
+/** A doing task with a real start_at: the cross-day window's true origin. */
+const started = { tasks: [
+  { id: 's', title: 'Started task', status: 'doing', due_at: '2026-11-25T18:00:00+08:00',
+    start_at: '2026-11-18T09:00:00+08:00', parent: null, body: 'Started body.',
+    created_at: '2026-11-18T09:00:00+08:00', completed_at: null, path: 'Ark 工作区/tasks/s.md' },
+], problems: [] };
+
 it('edits title, due time, parent and description from the inline card editor', async () => {
   let patched: { body: string; method: string } | null = null;
   const h = harness(async (url, init) => {
@@ -608,6 +615,91 @@ it('opens the calendar for a due input that was created after the last bind pass
   day.click();
   const now = new Date();
   expect(fresh.value).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-21T09:00:00${localOffset()}`);
+});
+
+it('fills start inputs from the same shared calendar as the due inputs', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify(started));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Started task');
+  const offset = localOffset();
+  const now = new Date();
+  const month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+  const cal = () => dom.window.document.querySelector('.ark-tasks-cal') as HTMLElement;
+  const day = (n: string) => [...dom.window.document.querySelectorAll('.ark-tasks-cal-day')]
+    .find(button => button.textContent === n) as HTMLButtonElement;
+
+  // the create form's start input opens the one shared calendar and fills
+  // the same offset-ISO spelling as the due input
+  (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click();
+  const startInput = container.querySelector('input.ark-task-start') as HTMLInputElement;
+  startInput.click();
+  expect(cal().hidden).toBe(false);
+  day('15').click();
+  expect(startInput.value).toBe(`${month}-15T09:00:00${offset}`);
+  (dom.window.document.querySelector('.ark-tasks-cal-clear') as HTMLButtonElement).click();
+  expect(startInput.value).toBe(''); // cleared start = no start
+  expect(cal().hidden).toBe(true);
+
+  // the inline editor prefills start_at from the task (null/missing = empty)
+  // and its calendar opens on the prefilled value's month
+  const card = cardOf(container, 'Started task');
+  card.click();
+  const editorStart = card.querySelector('input.ark-task-start') as HTMLInputElement;
+  expect(editorStart.value).toBe('2026-11-18T09:00:00+08:00');
+  editorStart.click();
+  expect(cal().hidden).toBe(false);
+  day('20').click();
+  expect(editorStart.value).toBe(`2026-11-20T09:00:00${offset}`);
+  h.views.dispose();
+});
+
+it('sends start_at in the editor patch only when it changed: new value, null on clear, key omitted when untouched', async () => {
+  let start: string | null = '2026-11-18T09:00:00+08:00';
+  let patched: string | null = null;
+  const task = () => ({ id: 's', title: 'Started task', status: 'doing',
+    due_at: '2026-11-25T18:00:00+08:00', start_at: start, parent: null, body: 'Started body.',
+    path: 'Ark 工作区/tasks/s.md' });
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/tasks') && init?.method === 'PATCH') {
+      const body = JSON.parse(String(init.body)) as { start_at?: string | null };
+      if (body.start_at !== undefined) start = body.start_at; // the backend writes only an explicit key
+      patched = JSON.stringify(body);
+      return new Response(JSON.stringify(task()));
+    }
+    if (url.endsWith('/tasks')) return new Response(JSON.stringify({ tasks: [task()], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Started task');
+  const saveWith = async (mutate: (start: HTMLInputElement) => void): Promise<Record<string, unknown>> => {
+    const card = cardOf(container, 'Started task');
+    card.click();
+    const editor = card.querySelector('.ark-task-editor') as HTMLElement;
+    expect(editor.hidden).toBe(false);
+    mutate(editor.querySelector('input.ark-task-start') as HTMLInputElement);
+    (editor.querySelector('button.ark-task-save') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(patched).not.toBeNull());
+    await vi.waitFor(() => expect(container.querySelector('.ark-task-card.editing')).toBeNull()); // re-rendered from the save
+    const payload = JSON.parse(patched!) as Record<string, unknown>;
+    patched = null;
+    return payload;
+  };
+  const base = { id: 's', title: 'Started task', due_at: '2026-11-25T18:00:00+08:00', parent: null, description: 'Started body.' };
+
+  // changed: the patch carries the new value
+  const changed = await saveWith(input => { input.value = '2026-11-24T08:30:00+08:00'; });
+  expect(changed).toEqual({ ...base, start_at: '2026-11-24T08:30:00+08:00' });
+
+  // cleared (calendar "清除" or emptied): the patch carries null to clear
+  const cleared = await saveWith(input => { input.value = ''; });
+  expect(cleared).toEqual({ ...base, start_at: null });
+
+  // untouched: the key is omitted entirely — the backend's "key absent = no change"
+  const untouched = await saveWith(() => {});
+  expect('start_at' in untouched).toBe(false);
+  expect(untouched).toEqual(base);
+  h.views.dispose();
 });
 
 /* ---------------------- 工作台（布局 A）：折叠区 / 周月年 / 生成按钮 ---------------------- */
