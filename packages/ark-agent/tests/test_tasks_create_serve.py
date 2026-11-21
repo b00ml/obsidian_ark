@@ -9,6 +9,7 @@ import subprocess
 from datetime import datetime
 
 import httpx
+import yaml
 from test_confirmation import CORE_TOML, ENV, tool_call
 from test_operation_isolation_serve import mcp, turn
 
@@ -391,6 +392,12 @@ A tagged task whose deadline passed long ago.
 """
 
 
+def task_frontmatter(server, record):
+    text = (server.vault / record["path"]).read_text(encoding="utf-8")
+    assert text.startswith("---\n")
+    return yaml.safe_load(text[4:].split("\n---\n", 1)[0])
+
+
 def test_tags_set_only_when_explicit_dedup_in_order_and_signals_nothing(start_serve, save_manifest):
     """tags is a stored organization field: written only when explicitly passed,
     deduplicated in order, refused when malformed (never guessed or rewritten) -
@@ -413,12 +420,9 @@ def test_tags_set_only_when_explicit_dedup_in_order_and_signals_nothing(start_se
         assert tagged.status_code == 200, tagged.text
         record = tagged.json()
         assert record["tags"] == ["工作", "报告"]  # deduplicated, order kept
-        text = (server.vault / record["path"]).read_text(encoding="utf-8")
-        assert "tags:\n- 工作\n- 报告" in text
-
-        plain = http.post("/v1/plugins/tasks/tasks", json={"title": "无标签"}).json()
-        assert plain["tags"] is None
-        assert "tags: null" in (server.vault / plain["path"]).read_text(encoding="utf-8")
+        omitted_http = http.post("/v1/plugins/tasks/tasks", json={"title": "HTTP omitted"})
+        explicit_http = http.post("/v1/plugins/tasks/tasks", json={"title": "HTTP null", "tags": None})
+        assert omitted_http.status_code == explicit_http.status_code == 200
 
         before_files, before_commits = vault_files(server), commits(server)
         refusals = {}
@@ -439,6 +443,9 @@ def test_tags_set_only_when_explicit_dedup_in_order_and_signals_nothing(start_se
         assert not via_mcp.is_error, via_mcp.content
         mcp_record = json.loads(via_mcp.content[0].text)
         assert mcp_record["tags"] == ["阅读", "长线"]
+        omitted_mcp = mcp(server, "tasks_create_task", {"title": "MCP omitted"})
+        explicit_mcp = mcp(server, "tasks_create_task", {"title": "MCP null", "tags": None})
+        assert not omitted_mcp.is_error and not explicit_mcp.is_error
 
         # tags are pure organization: the tagged overdue task still lands in today/overdue
         # and its startup reminder round still serves it, while tagged tasks without a
@@ -447,13 +454,20 @@ def test_tags_set_only_when_explicit_dedup_in_order_and_signals_nothing(start_se
         served = http.get("/v1/plugins/tasks/notifications").json()["notifications"]
         today_ids = [t["id"] for group in today.values() for t in group]
 
+    omitted_mcp_record = json.loads(omitted_mcp.content[0].text)
+    explicit_mcp_record = json.loads(explicit_mcp.content[0].text)
     assert save_manifest({
         "hand_tags_deduped_in_response": hand["tags"],
         "hand_file_untouched": hand_untouched,
         "explicit_tags_set": record["tags"],
-        "file_carries_the_list": "tags:\n- 工作\n- 报告" in text,
-        "default_is_null": [plain["tags"], "tags: null" in
-                            (server.vault / plain["path"]).read_text(encoding="utf-8")],
+        "http_tags_in_file": task_frontmatter(server, record)["tags"],
+        "mcp_tags_in_file": task_frontmatter(server, mcp_record)["tags"],
+        "omitted_tags_in_response": [omitted_http.json()["tags"], omitted_mcp_record["tags"]],
+        "omitted_tags_key_in_file": ["tags" in task_frontmatter(server, item)
+                                     for item in (omitted_http.json(), omitted_mcp_record)],
+        "explicit_null_tags_in_response": [explicit_http.json()["tags"], explicit_mcp_record["tags"]],
+        "explicit_null_tags_in_file": [task_frontmatter(server, item)["tags"]
+                                       for item in (explicit_http.json(), explicit_mcp_record)],
         "refusals_reported": {name: bool(error) for name, error in refusals.items()},
         "no_writes_from_refusals": no_writes,
         "mcp_create_sets_tags": mcp_record["tags"],
@@ -462,8 +476,12 @@ def test_tags_set_only_when_explicit_dedup_in_order_and_signals_nothing(start_se
         "hand_tags_deduped_in_response": ["工作", "报告"],
         "hand_file_untouched": True,
         "explicit_tags_set": ["工作", "报告"],
-        "file_carries_the_list": True,
-        "default_is_null": [None, True],
+        "http_tags_in_file": ["工作", "报告"],
+        "mcp_tags_in_file": ["阅读", "长线"],
+        "omitted_tags_in_response": [None, None],
+        "omitted_tags_key_in_file": [False, False],
+        "explicit_null_tags_in_response": [None, None],
+        "explicit_null_tags_in_file": [None, None],
         "refusals_reported": {"blank element": True, "blank-ish element": True,
                               "typed element": True, "not a list": True},
         "no_writes_from_refusals": [True, True],

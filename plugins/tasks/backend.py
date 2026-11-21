@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
 import yaml
+from pydantic import MISSING
 
 STATUSES = ("todo", "doing", "done")
 
@@ -138,7 +139,7 @@ def _new_id(existing):
     raise ValueError("could not generate an unused task ID")
 
 
-async def create_task(vault, title, due_at, description, parent=None, start_at=None, tags=None):
+async def create_task(vault, title, due_at, description, parent=None, start_at=None, tags=MISSING):
     """Create one task note: system ID, default todo, explicit-offset due time, body description.
 
     `parent` is an internal seam for split_task; the public create entry always starts
@@ -156,12 +157,13 @@ async def create_task(vault, title, due_at, description, parent=None, start_at=N
               "title": title.strip(), "status": "todo",
               "due_at": None if due is None else due.isoformat(), "parent": parent,
               "start_at": None if start is None else start.isoformat(),
-              "created_at": datetime.now().astimezone().isoformat(),
-              "tags": parse_tags(tags, "tags")}
+              "created_at": datetime.now().astimezone().isoformat()}
+    if tags is not MISSING:
+        record["tags"] = parse_tags(tags, "tags")
     body = "" if description is None else description
     note = f"---\n{yaml.safe_dump(record, sort_keys=False, allow_unicode=True)}---\n{body}"
     path = await vault.write(f"{record['id']}.md", note)
-    return {**record, "path": path, "body": body}
+    return {**record, "tags": record.get("tags"), "path": path, "body": body}
 
 
 async def update_task(vault, task_id, changes):
@@ -591,7 +593,8 @@ async def setup(ctx):
         "each judged by the task's own UTC offset and sorted by due time then ID. Read "
         "only; no model, no writes. Tasks without a due time stay in the full listing."))
 
-    async def create(title, due_at=None, description=None, start_at=None, tags=None) -> dict:
+    async def create(title, due_at=None, description=None, start_at=None,
+                     tags: list[str] | None | type(MISSING) = MISSING) -> dict:
         record = await create_task(ctx.vault, title, due_at, description, start_at=start_at, tags=tags)
         await sync_today(ctx)
         return record
@@ -605,7 +608,7 @@ async def setup(ctx):
             raise ValueError("request body must be a JSON object")
         record = await create_task(ctx.vault, data.get("title"), data.get("due_at"),
                                    data.get("description"), start_at=data.get("start_at"),
-                                   tags=data.get("tags"))
+                                   tags=data.get("tags", MISSING))
         await sync_today(ctx)
         return record
 
