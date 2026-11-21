@@ -140,12 +140,12 @@ VIDEO_SUMMARY_SYSTEM = (
 )
 
 
-def _is_bilibili(host):
-    return any(host == h or host.endswith("." + h) for h in BILI_HOSTS)
-
-
 def _host_is(host, domain):
     return host == domain or host.endswith("." + domain)
+
+
+def _is_bilibili(host):
+    return any(_host_is(host, h) for h in BILI_HOSTS)
 
 
 def _bvid_in(path):
@@ -363,6 +363,15 @@ async def _find(vault, identity):
         if entry["_identity"] == identity:
             return entry
     return None
+
+
+async def _entry_by_id(vault, entry_id):
+    """One stored entry by its id, or None when no record carries it.
+
+    The id is the record the user has seen; the lookup re-reads the library like every
+    other mutation, so the files stay the authority."""
+    return next((item for item in (await list_entries(vault))["entries"]
+                 if item["id"] == entry_id), None)
 
 
 def _record(identity, url, title, status, *, error=None, source="article"):
@@ -586,6 +595,42 @@ async def _write_summary_note(ctx, data, identity, canonical, *, kind, title, au
     return path, None
 
 
+async def _finish_article(ctx, entry, fetched, identity, canonical, adopt=None):
+    """The shared summarize-and-write tail of the article pipeline: one model call into
+    the fixed three-section answer, one summary note, the success settle.
+
+    `adopt` rides every settle when given (the retry path's canonical), and stays None
+    on the fresh-submission path, where the record was already filed under the canonical
+    identity - the settled fields come out identical either way."""
+    data, reason = await _summarize(ctx, SUMMARY_SYSTEM, _article_prompt(fetched))
+    if data is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    note_path, reason = await _write_summary_note(
+        ctx, data, identity, canonical, kind="article", title=fetched.get("title") or "",
+        author=fetched.get("author") or "", published=fetched.get("published") or "", fallback="article")
+    if note_path is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
+
+
+async def _finish_video(ctx, entry, meta, text, identity, canonical, adopt=None):
+    """The shared summarize-and-write tail of the bili pipeline: one model call into the
+    fixed three-section answer, one summary note, the success settle.
+
+    `adopt` rides every settle when given (the retry path's resolved canonical), and
+    stays None on the fresh-submission path, where the record was already filed under
+    the resolved identity."""
+    data, reason = await _summarize(ctx, VIDEO_SUMMARY_SYSTEM, _video_prompt(meta, text))
+    if data is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    note_path, reason = await _write_summary_note(
+        ctx, data, identity, canonical, kind="video", title=_meta_text(meta, "title"),
+        author=_meta_text(meta, "author"), published=_meta_text(meta, "published")[:10], fallback="video")
+    if note_path is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
+
+
 async def _settle(ctx, entry, status, *, error=None, summary=None, note_path=None,
                   transcribe_job=None, adopt=None):
     """Move a claimed entry to its terminal state inside the same request's operation.
@@ -623,8 +668,7 @@ async def retry_entry(ctx, entry_id):
     if not isinstance(entry_id, str) or not entry_id.strip():
         raise ValueError("id must be a collect entry ID")
     entry_id = entry_id.strip()
-    entry = next((item for item in (await list_entries(ctx.vault))["entries"]
-                  if item["id"] == entry_id), None)
+    entry = await _entry_by_id(ctx.vault, entry_id)
     if entry is None:
         raise ValueError(f"no collect entry with id {entry_id}")
     if entry["lifecycle"] in RETRY_LIFECYCLE_NAMES:
@@ -670,15 +714,7 @@ async def _retry_article(ctx, entry):
         return await _settle(ctx, entry, "failed",
                              error=f"该来源已由另一条采集条目（{other['id']}）采集，不再重复生成摘要")
     adopt = (canonical_identity, canonical, fetched.get("title") or entry["title"])
-    data, reason = await _summarize(ctx, SUMMARY_SYSTEM, _article_prompt(fetched))
-    if data is None:
-        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
-    note_path, reason = await _write_summary_note(
-        ctx, data, canonical_identity, canonical, kind="article", title=fetched.get("title") or "",
-        author=fetched.get("author") or "", published=fetched.get("published") or "", fallback="article")
-    if note_path is None:
-        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
-    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
+    return await _finish_article(ctx, entry, fetched, canonical_identity, canonical, adopt)
 
 
 async def _retry_bili(ctx, entry):
@@ -751,20 +787,6 @@ async def _retry_bili(ctx, entry):
     return await _finish_video(ctx, entry, meta, text, identity, canonical, adopt)
 
 
-async def _finish_video(ctx, entry, meta, text, identity, canonical, adopt):
-    """The shared summarize-and-write tail of the bili pipeline: one model call into the
-    fixed three-section answer, one summary note, the success settle."""
-    data, reason = await _summarize(ctx, VIDEO_SUMMARY_SYSTEM, _video_prompt(meta, text))
-    if data is None:
-        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
-    note_path, reason = await _write_summary_note(
-        ctx, data, identity, canonical, kind="video", title=_meta_text(meta, "title"),
-        author=_meta_text(meta, "author"), published=_meta_text(meta, "published")[:10], fallback="video")
-    if note_path is None:
-        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
-    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
-
-
 async def set_lifecycle(vault, entry_id, action):
     """Move one entry between lifecycle states, or answer the entry already in the target.
 
@@ -781,8 +803,7 @@ async def set_lifecycle(vault, entry_id, action):
     if target is None:
         raise ValueError(f"action must be one of {', '.join(LIFECYCLE_ACTIONS)}, retry")
     entry_id = entry_id.strip()
-    entry = next((item for item in (await list_entries(vault))["entries"]
-                  if item["id"] == entry_id), None)
+    entry = await _entry_by_id(vault, entry_id)
     if entry is None:
         raise ValueError(f"no collect entry with id {entry_id}")
     if entry["lifecycle"] == target:
@@ -846,15 +867,14 @@ def categories_note(names):
 async def load_categories(vault):
     """The stored category names in list order, or none when the file does not exist yet.
 
-    A missing file is the never-created state, not an error; a present but malformed
-    one raises - the definitions are data the user curates, and silently reading a
-    broken file as empty would invite a save that wipes it."""
-    try:
-        text = await vault.read(CATEGORIES_FILE)
-    except ValueError as e:
-        if "note not found" in str(e):
-            return []
-        raise
+    A missing file is the never-created state, not an error, so existence is settled by
+    the same directory listing `list_entries` walks - never by matching an error
+    message; a present but malformed one raises - the definitions are data the user
+    curates, and silently reading a broken file as empty would invite a save that
+    wipes it."""
+    if not any(vault.relative(path) == CATEGORIES_FILE for path in vault.paths()):
+        return []
+    text = await vault.read(CATEGORIES_FILE)
     props, _ = _split(text)
     names = props.get("categories")
     if names is None:
@@ -937,8 +957,7 @@ async def set_meta(vault, entry_id, changes):
         if not isinstance(entry_id, str) or not entry_id.strip():
             raise ValueError("id must be a collect entry ID")
         entry_id = entry_id.strip()
-        entry = next((item for item in (await list_entries(vault))["entries"]
-                      if item["id"] == entry_id), None)
+        entry = await _entry_by_id(vault, entry_id)
         if entry is None:
             raise ValueError(f"no collect entry with id {entry_id}")
         props = {}
@@ -1007,15 +1026,7 @@ async def submit_entry(ctx, url, title=None):
     if not created:
         return entry, False  # a concurrent submission claimed this source; its request settles it
 
-    data, reason = await _summarize(ctx, SUMMARY_SYSTEM, _article_prompt(fetched))
-    if data is None:
-        return await _settle(ctx, entry, "failed", error=reason), True
-    note_path, reason = await _write_summary_note(
-        ctx, data, canonical_identity, canonical, kind="article", title=fetched.get("title") or "",
-        author=fetched.get("author") or "", published=fetched.get("published") or "", fallback="article")
-    if note_path is None:
-        return await _settle(ctx, entry, "failed", error=reason), True
-    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path), True
+    return await _finish_article(ctx, entry, fetched, canonical_identity, canonical), True
 
 
 async def _submit_bili(ctx, url, parts, host, display):
@@ -1078,15 +1089,7 @@ async def _submit_bili(ctx, url, parts, host, display):
         return await _settle(ctx, entry, "pending", transcribe_job=job,
                              error=f"本地转写已启动（任务 {job}），完成后重试生成摘要"), True
 
-    data, reason = await _summarize(ctx, VIDEO_SUMMARY_SYSTEM, _video_prompt(meta, text))
-    if data is None:
-        return await _settle(ctx, entry, "failed", error=reason), True
-    note_path, reason = await _write_summary_note(
-        ctx, data, identity, canonical, kind="video", title=_meta_text(meta, "title"),
-        author=_meta_text(meta, "author"), published=_meta_text(meta, "published")[:10], fallback="video")
-    if note_path is None:
-        return await _settle(ctx, entry, "failed", error=reason), True
-    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path), True
+    return await _finish_video(ctx, entry, meta, text, identity, canonical), True
 
 
 async def setup(ctx):
