@@ -27,7 +27,7 @@ const VIEW_CSS = `
    (v7 contract: rounded search input, pill chips with the accent "on" state) */
 .ark-tasks-search-input{width:200px;background:var(--ark-bg-sunken);border:1px solid var(--ark-border);color:var(--ark-text);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font:inherit;font-size:var(--ark-text-sm)}
 .ark-tasks-search-input:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 22%,transparent)}
-.ark-tasks-fchip{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:1px var(--ark-space-3);font-size:var(--ark-text-sm);cursor:pointer;font-family:var(--ark-font);transition:all var(--ark-motion)}
+.ark-tasks-fchip{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);cursor:pointer;font-family:var(--ark-font);transition:all var(--ark-motion)}
 .ark-tasks-fchip:hover{color:var(--ark-text);border-color:var(--ark-text-faint)}
 .ark-tasks-fchip-on{background:color-mix(in srgb,var(--ark-accent) 16%,transparent);border-color:var(--ark-accent);color:var(--ark-accent);font-weight:600}
 
@@ -200,7 +200,7 @@ const VIEW_CSS = `
 .ark-tasks-flow-name{border:none;background:transparent;color:var(--ark-text-muted);font-size:var(--ark-text-sm);text-align:right;cursor:pointer;padding:0;font-family:var(--ark-font)}
 .ark-tasks-flow-name:hover{color:var(--ark-accent);text-decoration:underline}
 .ark-tasks-flow-track{height:14px;background:var(--ark-bg);border-radius:var(--ark-radius-pill);overflow:hidden}
-.ark-tasks-flow-fill{display:block;height:100%;background:var(--ark-accent);border-radius:var(--ark-radius-pill);min-width:24px;box-sizing:border-box;color:var(--ark-accent-text);font-size:var(--ark-text-xs);text-align:right;line-height:14px;padding-right:6px}
+.ark-tasks-flow-fill{display:block;height:100%;background:var(--ark-accent);border-radius:var(--ark-radius-pill);min-width:24px;box-sizing:border-box;color:var(--ark-accent-text);font-size:var(--ark-text-xs);text-align:right;line-height:14px;padding-right:var(--ark-space-1)}
 .ark-tasks-flow-n{color:var(--ark-text-muted);font-size:var(--ark-text-sm);text-align:right}
 .ark-tasks-flow-empty{color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 .ark-tasks-flow-note{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-weight:400} /* the muted scope note inside the 精力流向 heading */
@@ -209,7 +209,7 @@ const VIEW_CSS = `
 .ark-tasks-ditem:last-child{border-bottom:none}
 .ark-tasks-ditem-main{flex:1;min-width:0}
 .ark-tasks-ditem-main b{font-weight:600}
-.ark-tasks-ditem-tags{display:flex;gap:var(--ark-space-1);flex-wrap:wrap;margin-top:2px}
+.ark-tasks-ditem-tags{display:flex;gap:var(--ark-space-1);flex-wrap:wrap;margin-top:var(--ark-space-1)}
 .ark-tasks-ditem-when{color:var(--ark-ok);font-size:var(--ark-text-sm);white-space:nowrap}
 .ark-tasks-dopen{font-size:var(--ark-text-xs)}
 
