@@ -1006,7 +1006,8 @@ export function setup(ctx) {
             const inWeek = [];
             for (const task of columnTasks) {
               const day = dayOfStamp(task.completed_at);
-              if (day !== null && day >= weekStart && day <= weekEnd) inWeek.push(task);
+              if (day === null) continue; // no completed_at: outside the backend's completion-list 口径, never counted
+              if (day >= weekStart && day <= weekEnd) inWeek.push(task);
               else earlier++;
             }
             columnTasks = inWeek;
@@ -1018,7 +1019,7 @@ export function setup(ctx) {
           column.append(head);
           for (const task of columnTasks) column.append(renderCard(task, now));
           if (state === 'done' && earlier > 0) {
-            column.append(el('p', 'ark-tasks-more-done', `更早的 ${earlier} 条完成 → 见工作台 月 / 年视图`));
+            column.append(el('p', 'ark-tasks-more-done', `更早（有完成时间）的 ${earlier} 条完成 → 见工作台 月 / 年视图`));
           }
           if (!columnTasks.length) {
             column.append(el('div', 'ark-tasks-empty',
