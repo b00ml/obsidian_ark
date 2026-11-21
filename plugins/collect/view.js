@@ -28,10 +28,37 @@ const VIEW_CSS = `
 .ark-collect-notice{margin:0;color:var(--ark-ok);font-size:var(--ark-text-sm)}
 .ark-collect-problem:empty,.ark-collect-notice:empty{display:none}
 
+/* filter row: search plus the select filters share one wrapping row; selects dress
+   like buttons so the toolbar reads as one control group */
+.ark-collect-filters{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-search{flex:1;min-width:180px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-collect-search:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
+.ark-collect-select{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm);cursor:pointer}
+
 /* entry list */
 .ark-collect-list{display:flex;flex-direction:column;gap:var(--ark-space-2)}
 .ark-collect-empty,.ark-collect-loading{margin:0;color:var(--ark-text-faint)}
-.ark-collect-card{border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-3);background:var(--ark-bg);display:flex;flex-direction:column;gap:var(--ark-space-2)}
+.ark-collect-nomatch{margin:0;color:var(--ark-warn)}
+
+/* two-column workspace: list (with its filters) left, detail right. Column widths are
+   an explicit layout exemption, like the tasks board's grid tracks. The detail sticks
+   to the scroll container's top so it stays readable while the list scrolls. */
+.ark-collect-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,380px);gap:var(--ark-space-4);align-items:start}
+.ark-collect-main{display:flex;flex-direction:column;gap:var(--ark-space-3);min-width:0}
+.ark-collect-detail{position:sticky;top:0;border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-4);display:flex;flex-direction:column;gap:var(--ark-space-2);min-width:0}
+.ark-collect-detail-empty{margin:0;color:var(--ark-text-faint)}
+.ark-collect-detail-meta{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-detail-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
+.ark-collect-detail-title{font-size:var(--ark-text-md);font-weight:600;margin:0;overflow-wrap:anywhere}
+.ark-collect-detail-url{color:var(--ark-accent);font-size:var(--ark-text-sm);overflow-wrap:anywhere}
+.ark-collect-detail-summary-heading{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-collect-detail-summary{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm)}
+.ark-collect-detail-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
+.ark-collect-detail-note{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-detail-note-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);word-break:break-all}
+.ark-collect-card{border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-3);background:var(--ark-bg);display:flex;flex-direction:column;gap:var(--ark-space-2);cursor:pointer}
+.ark-collect-card:focus-visible{outline:2px solid var(--ark-accent)}
+.ark-collect-card-selected{border-color:var(--ark-accent);box-shadow:0 0 0 1px var(--ark-accent)}
 .ark-collect-card-head{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-collect-card-title{font-weight:600;font-size:var(--ark-text-base);margin:0}
 .ark-collect-card-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
@@ -65,6 +92,15 @@ function btn(className, text) {
 
 function badge(className, text) {
   return el('span', 'ark-collect-badge' + (className ? ` ark-collect-badge-${className}` : ''), text);
+}
+
+function option(label, value) {
+  // document.createElement, not the Option constructor: the module must not rely on
+  // globals beyond `document` (jsdom loads it without window-level constructors)
+  const node = document.createElement('option');
+  node.value = value;
+  node.textContent = label;
+  return node;
 }
 
 const STATUS_LABELS = { pending: '待处理', processing: '处理中', success: '成功', failed: '失败' };
@@ -107,21 +143,119 @@ export function setup(ctx) {
       const problem = el('p', 'ark-collect-problem');
       const notice = el('p', 'ark-collect-notice');
       const problemsBox = el('div', 'ark-collect-problems');
+
+      /* filter row: the query matches title/url/source, the selects narrow source and
+         status, all combinable (AND); sorting switches between collection time and title */
+      const filterRow = el('div', 'ark-collect-filters');
+      const searchInput = document.createElement('input');
+      searchInput.className = 'ark-collect-search';
+      searchInput.type = 'search';
+      searchInput.placeholder = '搜索标题、来源或链接';
+      searchInput.setAttribute('aria-label', '搜索采集条目');
+      const sourceSelect = document.createElement('select');
+      sourceSelect.className = 'ark-collect-select ark-collect-filter-source';
+      sourceSelect.setAttribute('aria-label', '按来源筛选');
+      for (const [value, label] of [['all', '全部来源'], ['article', '网页'], ['bili', 'B 站']]) {
+        sourceSelect.append(option(label, value));
+      }
+      const statusSelect = document.createElement('select');
+      statusSelect.className = 'ark-collect-select ark-collect-filter-status';
+      statusSelect.setAttribute('aria-label', '按处理状态筛选');
+      for (const [value, label] of [['all', '全部状态'], ...Object.entries(STATUS_LABELS)]) {
+        statusSelect.append(option(label, value));
+      }
+      const sortSelect = document.createElement('select');
+      sortSelect.className = 'ark-collect-select ark-collect-sort';
+      sortSelect.setAttribute('aria-label', '排序方式');
+      sortSelect.append(option('最新采集在前', 'newest'), option('按标题', 'title'));
+      filterRow.append(searchInput, sourceSelect, statusSelect, sortSelect);
+
       const list = el('div', 'ark-collect-list');
       list.replaceChildren(el('p', 'ark-collect-loading', '正在读取采集列表…'));
+      const main = el('div', 'ark-collect-main');
+      main.append(filterRow, list);
+      const detail = el('aside', 'ark-collect-detail');
+      detail.setAttribute('aria-label', '条目详情');
+      const body = el('div', 'ark-collect-body');
+      body.append(main, detail);
 
-      container.append(style, toolbar, form, problem, notice, problemsBox, list);
+      container.append(style, toolbar, form, problem, notice, problemsBox, body);
 
       let disposed = false;
       let entries = [];
+      // the single source of truth for what the user sees: presentation modes (issue 08's
+      // list/cards switch) read the same filters and selection instead of owning copies
+      const filters = { query: '', source: 'all', status: 'all', sort: 'newest' };
+      let loaded = false;
+      let selectedId = null;
 
-      function renderList() {
+      function visibleEntries() {
+        const query = filters.query.trim().toLowerCase();
+        const list = entries.filter(entry => {
+          if (filters.source !== 'all' && entry.source !== filters.source) return false;
+          if (filters.status !== 'all' && entry.status !== filters.status) return false;
+          if (query) {
+            // one haystack per entry: joining with newlines keeps a query from
+            // spanning two fields and matching a title tail plus a url head
+            const hay = [entry.title, entry.url, entry.source, SOURCE_LABELS[entry.source] || '']
+              .join('\n').toLowerCase();
+            if (!hay.includes(query)) return false;
+          }
+          return true;
+        });
+        return sortEntries(list);
+      }
+
+      function sortEntries(list) {
+        const stamp = entry => {
+          const time = new Date(entry.created_at);
+          return Number.isNaN(time.getTime()) ? 0 : time.getTime();
+        };
+        if (filters.sort === 'title') {
+          return list.sort((a, b) => String(a.title).localeCompare(String(b.title))
+            || String(a.id).localeCompare(String(b.id)));
+        }
+        // newest collection time first, whatever order the service listed them in;
+        // ties fall back to the id so the order is stable
+        return list.sort((a, b) => stamp(b) - stamp(a) || String(a.id).localeCompare(String(b.id)));
+      }
+
+      function renderList(visible) {
         if (!entries.length) {
+          // the empty library: the service answered and simply has nothing yet
           list.replaceChildren(el('p', 'ark-collect-empty', '没有采集条目。粘贴一个网页文章链接开始采集。'));
           return;
         }
-        list.replaceChildren(...entries.map(entry => {
+        if (!visible.length) {
+          // entries exist but none survives the current search/filters - a different
+          // state from the empty library above, and from a read error below
+          const reason = filters.query.trim()
+            ? `没有匹配「${filters.query.trim()}」的条目`
+            : '没有匹配当前筛选条件的条目';
+          list.replaceChildren(el('p', 'ark-collect-nomatch', `${reason}，调整搜索或筛选条件再试。`));
+          return;
+        }
+        list.replaceChildren(...visible.map(entry => {
           const card = el('article', 'ark-collect-card');
+          if (entry.id === selectedId) card.classList.add('ark-collect-card-selected');
+          // selecting a card is bound at creation time (the jsdom-safe form), and the
+          // card's own buttons and links keep working without changing the selection
+          card.tabIndex = 0;
+          card.setAttribute('aria-label', entry.title);
+          const select = () => {
+            selectedId = entry.id;
+            render();
+          };
+          card.onclick = event => {
+            if (event.target && event.target.closest && event.target.closest('button, a')) return;
+            select();
+          };
+          card.onkeydown = event => {
+            if ((event.key === 'Enter' || event.key === ' ') && event.target === card) {
+              event.preventDefault();
+              select();
+            }
+          };
           const head = el('div', 'ark-collect-card-head');
           head.append(el('h3', 'ark-collect-card-title', entry.title),
             badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
@@ -155,6 +289,60 @@ export function setup(ctx) {
         }));
       }
 
+      /* detail panel: always the entry the user can see selected; with no visible entry
+         it says so instead of showing a stale record */
+      function renderDetail(visible) {
+        const entry = visible.find(item => item.id === selectedId) || null;
+        if (!entry) {
+          detail.replaceChildren(el('p', 'ark-collect-detail-empty', '没有选中的采集条目。在左侧选择一条，查看来源、状态与摘要。'));
+          return;
+        }
+        const meta = el('div', 'ark-collect-detail-meta');
+        meta.append(badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
+          badge(null, SOURCE_LABELS[entry.source] || entry.source),
+          el('span', 'ark-collect-detail-time', `采集于 ${formatTime(entry.created_at)}`));
+        const link = document.createElement('a');
+        link.className = 'ark-collect-detail-url';
+        link.href = entry.url;
+        link.target = '_blank';
+        link.rel = 'noreferrer';
+        link.textContent = '打开原文 ↗';
+        detail.replaceChildren(meta, el('h3', 'ark-collect-detail-title', entry.title), link);
+        if (entry.status === 'failed' && entry.error) {
+          // the service's concrete reason; a failed record never shows a summary here
+          detail.append(el('p', 'ark-collect-detail-error', `失败原因：${entry.error}`));
+          return;
+        }
+        if (entry.status === 'success') {
+          if (entry.summary) {
+            detail.append(el('p', 'ark-collect-detail-summary-heading', '摘要'),
+              el('p', 'ark-collect-detail-summary', entry.summary));
+          }
+          const noteRow = el('div', 'ark-collect-detail-note');
+          if (entry.note_path) {
+            const open = btn('ark-collect-btn ark-collect-note-btn', '打开笔记');
+            open.onclick = () => ctx.openNote(entry.note_path);
+            noteRow.append(open, el('span', 'ark-collect-detail-note-path', entry.note_path));
+          } else {
+            // a success record whose note is gone keeps the entry and says so
+            noteRow.append(el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开'));
+          }
+          detail.append(noteRow);
+        }
+      }
+
+      function render() {
+        const visible = visibleEntries();
+        if (!loaded) return; // still loading (or a failed read): keep the placeholder
+        // selection semantics: keep the selected entry while it stays visible, otherwise
+        // move to the first visible one, or none when the visible set is empty
+        if (!visible.some(entry => entry.id === selectedId)) {
+          selectedId = visible.length ? visible[0].id : null;
+        }
+        renderList(visible);
+        renderDetail(visible);
+      }
+
       async function load() {
         let result;
         try {
@@ -167,8 +355,9 @@ export function setup(ctx) {
         if (disposed) return;
         problem.textContent = '';
         entries = result.entries || [];
+        loaded = true;
         problemsBox.replaceChildren(...(result.problems || []).map(issue => el('p', null, `${issue.path}：${issue.error}`)));
-        renderList();
+        render();
       }
 
       async function submit() {
@@ -193,8 +382,24 @@ export function setup(ctx) {
             // located, not created: state exactly what exists and that no summary is there yet
             const located = result.entry || {};
             const status = STATUS_LABELS[located.status] || located.status || '';
-            notice.textContent = `已存在相同来源的采集条目，已定位到原记录（${status}）` +
+            let message = `已存在相同来源的采集条目，已定位到原记录（${status}）` +
               (located.status === 'pending' ? '，尚未生成摘要' : '');
+            // the locate promise covers records hidden by the current search/filters:
+            // clear exactly the obstructing filters so the record is visible again,
+            // then select it (when it is already visible nothing is touched)
+            if (loaded && located.id && !visibleEntries().some(entry => entry.id === located.id)) {
+              filters.query = '';
+              filters.source = 'all';
+              filters.status = 'all';
+              searchInput.value = '';
+              sourceSelect.value = 'all';
+              statusSelect.value = 'all';
+              message += '，已清除搜索与筛选条件';
+            }
+            if (located.id) selectedId = located.id;
+            notice.textContent = message;
+          } else if (result.entry && result.entry.id) {
+            selectedId = result.entry.id; // a fresh record is what the user came to see
           }
           await load();
         } catch (error) {
@@ -214,12 +419,32 @@ export function setup(ctx) {
           submit();
         }
       };
+      searchInput.oninput = () => {
+        filters.query = searchInput.value;
+        render();
+      };
+      sourceSelect.onchange = () => {
+        filters.source = sourceSelect.value;
+        render();
+      };
+      statusSelect.onchange = () => {
+        filters.status = statusSelect.value;
+        render();
+      };
+      sortSelect.onchange = () => {
+        filters.sort = sortSelect.value;
+        render();
+      };
 
       void load();
       return () => {
         disposed = true;
         submitBtn.onclick = null;
         form.onkeydown = null;
+        searchInput.oninput = null;
+        sourceSelect.onchange = null;
+        statusSelect.onchange = null;
+        sortSelect.onchange = null;
       };
     },
   });
