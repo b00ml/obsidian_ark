@@ -1232,6 +1232,7 @@ it('renders the month overlay by week rows with ↳ continuations, paging and th
   // the long doing task fills the 16..22 row completely and notes the target date
   const w1row = rows[3]!.querySelector('.ark-tasks-wbar') as HTMLElement;
   expect(w1row.style.width).toBe('calc(100% - 6px)');
+  expect(w1row.style.top).toBe('24px'); // day labels keep a visible gap above the overlay
   expect(w1row.textContent).toContain('→ 11-25');
   // ...and continues into the 23..29 row with the ↳ elapsed-days annotation,
   // ending on the real due day (inside this row, so no target-date note there)

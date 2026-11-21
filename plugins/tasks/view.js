@@ -150,7 +150,7 @@ const VIEW_CSS = `
 .ark-tasks-legend{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:var(--ark-space-2) 0 0}
 
 /* month overlay: the same engine laid out per Monday week row; the bars start
-   below the day-number strip (topOffset 18), so days stay readable under lane 0 */
+   below the day-number strip with enough space to keep the date legible */
 .ark-tasks-cal-top{display:flex;align-items:center;gap:var(--ark-space-2);margin-bottom:var(--ark-space-2)}
 .ark-tasks-mtitle{font-weight:700}
 .ark-tasks-mgrid{display:flex;flex-direction:column;gap:var(--ark-space-1)}
@@ -1244,7 +1244,7 @@ export function setup(ctx) {
           const bars = barsForWindow(matchingReview(), now, rowStart, rowStart + 6, 'month');
           const lanes = packLanes(bars);
           const layer = el('div', 'ark-tasks-mbars');
-          const height = renderOverlayBars(layer, bars, 7, lanes, { topOffset: 18, rowHeight: 26 });
+          const height = renderOverlayBars(layer, bars, 7, lanes, { topOffset: 24, rowHeight: 26 });
           row.style.minHeight = `${Math.max(64, height + 2)}px`; // keep the day strip visible above lane 0
           row.append(cells, layer);
           grid.append(row);
