@@ -73,6 +73,14 @@ body {
   overflow: hidden;
 }
 
+/* Plugin views are documents that grow with their content: the flex column above exists for the
+   chat panel's internal scroll and would clip them, so a plugin tab's container swaps to a block
+   that scrolls. Base panels (chat/history/memory/settings) never get this class. */
+.ark-content.ark-content-scroll {
+  overflow-y: auto;
+  display: block;
+}
+
 .ark-chat-view,
 .ark-chat {
   display: flex;

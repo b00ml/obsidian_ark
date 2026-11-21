@@ -136,6 +136,9 @@ export class ArkMainView extends ItemView {
         renderSettingsPanel(content, this.plugin);
         break;
       default:
+        // Plugin views are documents that grow with their content; the shell's flex column is
+        // built for the chat panel's internal scroll and would clip them (ticket 07).
+        content.addClass('ark-content-scroll');
         this.disposePluginView = this.plugin.pluginViews.views.find(v => v.id === this.currentTab)?.mount(content) || undefined;
     }
   }
