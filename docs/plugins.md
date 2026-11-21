@@ -52,7 +52,7 @@ parent: null
 
 ## collect 插件
 
-采集条目存为 `<data_dir>/collect/` 下的笔记，每条一个 Markdown 文件，frontmatter 记 `id`、`url`、`title`（非空）、`source`、`status`、`created_at`（带 UTC 偏移），以及 `summary`（一句话摘要）、`note_path`（关联摘要笔记的 vault 相对路径）、`error`（失败原因）——三者未定时为 null——正文为空；所有笔记都按条目解析，解析失败的进 `problems` 报告、不改写。`id` 与文件名为 `c-<身份串 sha256 前 12 位>`；当前没有保留名文件（后续票新增时在此更新）。
+采集条目存为 `<data_dir>/collect/` 下的笔记，每条一个 Markdown 文件，frontmatter 记 `id`、`url`、`title`（非空）、`source`、`status`、`created_at`（带 UTC 偏移），以及 `summary`（一句话摘要）、`note_path`（关联摘要笔记的 vault 相对路径）、`error`（失败原因）——三者未定时为 null——和 `lifecycle`（`active`/`archived`/`discarded`，新建即写；缺键或为 null 视同 `active`，存量无键文件照常解析）——正文为空；所有笔记都按条目解析，解析失败的进 `problems` 报告、不改写。`id` 与文件名为 `c-<身份串 sha256 前 12 位>`；当前没有保留名文件（后续票新增时在此更新）。
 
 - 来源身份：网页文章按规范化链接识别——scheme 与 host 大小写归一、空路径归一为 `/`、去掉页内片段与跟踪参数（`utm_*` 前缀及 `fbclid`、`gclid`、`msclkid`、`igshid`、`mc_cid`、`mc_eid`、`_ga`），其余查询参数保留且与顺序无关；跟踪参数集合只按公认的广告追踪名扩充，不猜测。身份串每次从存量的 `url` 现算，规范化规则的演进自动生效。
 - 处理管线（提交即处理）：`POST /entries` 在请求内同步完成整条管线——经 `ctx.call_tool("article_fetch")` 从 ark-article 扩展取回正文与元数据，`ctx.llm.complete` 一次预算内模型调用产出三节摘要与标签（整份输出校验后才使用，不合格式按失败处理），经 `ctx.call_tool("write")` 把摘要笔记写进 `收件箱/采集/<标题>-<身份串哈希前 12 位>.md`（frontmatter 沿用 summarize 惯例的 `source`/`type`/`author`/`published`/`collected`/`tags`，`mode="create"` 不覆盖已有文件；文件名带来源身份哈希，标题撞名不会撞文件），条目落定 `success` 并记 `summary` 与 `note_path`。整条管线是请求所属的一次插件操作，恰好一个快照；`processing` 只是同一请求内条目建档与落定之间的瞬态。
@@ -61,10 +61,11 @@ parent: null
 - 失败路径：扩展未启用（`article_fetch` 工具不存在）、正文不可提取（登录墙、反爬、非文章页、HTTP 错误）、模型未配置或预算耗尽、模型输出不合格式、摘要笔记写入失败（如目标文件已存在）——条目都保留并记具体失败原因（`error`），不写摘要笔记、不伪造成功摘要；重复提交定位到原失败条目，不重复处理。
 - 拒绝路径：非 http(s) 链接、缺失或空白 `url`、空白 `title` 一律 400 `{"error": ...}` 且不写入；B 站链接（`bilibili.com`、`b23.tv` 及其子域）明确拒绝，说明 Collect 目前只接受网页文章链接。拒绝请求不留快照。
 - 状态枚举 `pending`/`processing`/`success`/`failed` 与来源枚举 `article`/`bili` 已进 schema；同步处理只落 `success` 与 `failed`，`pending`/`processing` 留给后续异步流（如视频转写）。
+- 生命周期：`lifecycle` 一键与处理状态正交，值 `active`/`archived`/`discarded`。归档或丢弃把条目移出主列表，但不抹来源、失败原因、摘要与 `note_path`，也不删除条目文件、原始来源或摘要笔记；恢复只把键改回 `active`，不重新采集、不重写笔记。迁移走 `PATCH /v1/plugins/collect/entries`（body `{"id", "action": "archive"|"discard"|"restore"}`；PATCH 形态与 tasks 的「部分修改一条记录」一致——插件路由按字面量路径分发，没有 `/entries/{id}` 模板可挂）。未知 id/action 一律 400 `{"error": ...}` 且不写入；目标态已是该状态时是空操作，不写不落快照。`GET /entries` 全量返回各生命周期的条目（每条带 `lifecycle` 字段），视图划分由前端做。重复提交已归档/已丢弃来源（含规范链接复核路径）照常定位原记录并返回 `created: false` 与其当前 `lifecycle`，不自动恢复、不重试、不写第二篇笔记。
 - 依赖：文章采集需要 vault 的 `ark.toml` 里 `[core] extensions` 配置 `ark-article` 并重启 serve；摘要需要聊天模型与 `[budget.agent]` 预算。未配置时提交不报 500，而是落为带原因的失败条目。Collect 后端经 `ctx.call_tool` 直调扩展与 Core 写边界，不经 agent 确认卡片（确认流程只作用于 `/v1` agent 会话的工具调用）。
-- 插件 HTTP：`GET /v1/plugins/collect/entries` 列出条目（`entries` 最新在前、同刻按 id，附 `problems`；条目含 `summary`/`note_path`/`error`），`POST /v1/plugins/collect/entries` 创建并处理或定位（body `{"url", "title"}`，`title` 可空且键总在）。两条路由一律返回 vault 相对路径，前端不反拼数据目录前缀。
+- 插件 HTTP：`GET /v1/plugins/collect/entries` 列出条目（`entries` 最新在前、同刻按 id，附 `problems`；条目含 `summary`/`note_path`/`error`/`lifecycle`，含归档与丢弃条目），`POST /v1/plugins/collect/entries` 创建并处理或定位（body `{"url", "title"}`，`title` 可空且键总在），`PATCH /v1/plugins/collect/entries` 迁移生命周期（body `{"id", "action"}`，返回 `{"entry"}`）。三条路由一律返回 vault 相对路径，前端不反拼数据目录前缀。
 - 暂无 MCP 工具：当前唯一消费者是 Obsidian 采集视图；agent 或其他宿主接入时再按需注册，届时复用同一来源身份与去重规则。
-- Obsidian 采集视图：提交表单（链接必填、标题可选，Enter 提交，提交期间按钮显示「采集中…」）+ 条目列表（标题、来源与状态徽标、采集时间、链接）；成功条目显示一句话摘要、「打开笔记」（`ctx.openNote(note_path)`，笔记缺失时如实说明）与「打开原文」来源链接；失败条目显示具体失败原因，无摘要、无笔记按钮；重复提交显示「已存在相同来源的采集条目，已定位到原记录（<状态>）」；提交失败保留输入并显示服务返回的原因；读取失败保留已显示的条目并给出可读原因，空列表有明确空态。
+- Obsidian 采集视图：提交表单（链接必填、标题可选，Enter 提交，提交期间按钮显示「采集中…」）+ 条目列表（标题、来源与状态徽标、采集时间、链接）；筛选行首是生命周期视图切换（主列表/已归档/已丢弃——视图切换而非普通筛选维度，主列表只含 `active` 条目，搜索、来源、状态筛选与排序在每个视图内照常组合）；成功条目显示一句话摘要、「打开笔记」（`ctx.openNote(note_path)`，笔记缺失时如实说明）与「打开原文」来源链接；失败条目显示具体失败原因，无摘要、无笔记按钮；详情面板是整理操作位：`active` 条目提供「归档」「丢弃」，已归档/已丢弃条目提供「恢复」并带生命周期徽标；归档/丢弃/恢复失败时保留原状态并在问题行显示「归档失败/丢弃失败/恢复失败：<原因>」；重复提交显示「已存在相同来源的采集条目，已定位到原记录（<状态>）」，命中已归档/已丢弃条目时自动切换到对应视图并选中（提示含「已切换到<视图>」「未恢复」），不自动恢复；提交失败保留输入并显示服务返回的原因；读取失败保留已显示的条目并给出可读原因，空列表有明确空态（各视图的空态文案区分「库里没有条目」「该视图没有条目」与「无匹配」）。
 
 ## 插件设置
 

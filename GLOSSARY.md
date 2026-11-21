@@ -41,8 +41,8 @@ _Avoid_: 把抽取出的条目称为已确认
 只负责取回外部内容的独立扩展，如 `ark-bili`（B 站视频元数据、字幕、本地转写）和 `ark-article`（网页文章）。它们只返回内容，不写知识库，也不依赖 ark-core；写笔记由 summarize Skill 经 Core 的工具完成。`ark serve` 按 `ark.toml` 的 `[core] extensions` 把它们作为子进程拉起，并经 ark-core 这一个 MCP 入口发布它们的工具，宿主不单独配置。
 
 **采集条目**：
-Collect 中代表一份外部内容的可管理记录，包含来源与处理状态；处理成功后关联一篇 Markdown 摘要笔记。
-_Avoid_: 将采集条目与采集扩展返回的原始正文或摘要笔记本身混称
+Collect 中代表一份外部内容的可管理记录，包含来源、处理状态与生命周期（active/archived/discarded，归档或丢弃可恢复、不删除来源与摘要笔记）；处理成功后关联一篇 Markdown 摘要笔记。
+_Avoid_: 将采集条目与采集扩展返回的原始正文或摘要笔记本身混称；把归档或丢弃当作删除
 
 **摘要笔记**：
 采集条目处理成功后关联的那篇 Markdown 笔记，按 summarize 惯例放在 `收件箱/采集/`，frontmatter 记规范来源链接、类型、作者、发布与采集日期和标签，正文是固定三节总结；由 collect 插件经 Core 写入边界生成，像普通笔记一样可编辑、可撤销、条目经 `note_path` 关联它。

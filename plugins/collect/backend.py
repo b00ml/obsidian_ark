@@ -14,6 +14,15 @@ pre-fetch failure (nothing learned yet) files under the submitted link, verbatim
 fetch succeeded, both the success and the processing failures file under the canonical
 identity, and every later submission re-checks it after fetching, so a short link and
 its canonical land on one record and one note.
+
+Issue 07 adds the lifecycle: one additive frontmatter key (`lifecycle:
+active|archived|discarded`, `active` by default, and entries written before the key
+existed read as active) that is orthogonal to the processing status. Archiving or
+discarding moves one entry out of the daily main list without touching its source,
+outcome or linked note; restoring flips the key back; `GET /entries` returns every
+lifecycle and the view split stays with the frontend. A repeat submission of an archived
+or discarded source locates the original record (`created=False`) and never restores,
+retries or writes a second note.
 """
 
 import hashlib
@@ -26,8 +35,13 @@ import yaml
 
 STATUSES = ("pending", "processing", "success", "failed")
 SOURCES = ("article", "bili")
+LIFECYCLES = ("active", "archived", "discarded")
 ENTRY_KEYS = ("id", "url", "title", "source", "status", "created_at",
-              "summary", "note_path", "error")
+              "summary", "note_path", "error", "lifecycle")
+
+# One request action per lifecycle target; `restore` is the only way back and just
+# rewrites the key - it never re-collects or rewrites the summary note.
+LIFECYCLE_ACTIONS = {"archive": "archived", "discard": "discarded", "restore": "active"}
 
 # Parameters ad networks append for their own bookkeeping: dropping them cannot change
 # which article a link identifies, while anything else (a paginator page, a language
@@ -159,6 +173,11 @@ def parse_entry(text, path):
         raise ValueError(f"source must be one of {', '.join(SOURCES)}")
     if props.get("status") not in STATUSES:
         raise ValueError(f"status must be one of {', '.join(STATUSES)}")
+    lifecycle = props.get("lifecycle")
+    if lifecycle is None:
+        lifecycle = "active"  # entries written before the key existed read as active
+    if lifecycle not in LIFECYCLES:
+        raise ValueError(f"lifecycle must be one of {', '.join(LIFECYCLES)}")
     created = parse_offset_at(props.get("created_at"), "created_at")
     if created is None:
         raise ValueError("created_at must be an offset ISO timestamp")
@@ -171,7 +190,7 @@ def parse_entry(text, path):
             "source": props["source"], "status": props["status"],
             "created_at": created.isoformat(),
             "summary": props.get("summary"), "note_path": props.get("note_path"),
-            "error": props.get("error"), "path": path,
+            "error": props.get("error"), "lifecycle": lifecycle, "path": path,
             "_identity": identity, "_created": created}
 
 
@@ -218,7 +237,7 @@ def _record(identity, url, title, status, *, error=None):
     return {"id": "c-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12],
             "url": url, "title": title, "source": "article", "status": status,
             "created_at": datetime.now().astimezone().isoformat(),
-            "summary": None, "note_path": None, "error": error}
+            "summary": None, "note_path": None, "error": error, "lifecycle": "active"}
 
 
 async def _file_new_entry(vault, record, identity):
@@ -340,9 +359,37 @@ async def _settle(ctx, entry, status, *, error=None, summary=None, note_path=Non
     return {**entry, "status": status, "error": error, "summary": summary, "note_path": note_path}, True
 
 
+async def set_lifecycle(vault, entry_id, action):
+    """Move one entry between lifecycle states, or answer the entry already in the target.
+
+    The lifecycle is one frontmatter key and nothing else: the source, the processing
+    outcome and the linked summary note are never touched, so a restore is not a
+    re-collect. Refusals (unknown id, unknown action) raise before any write and a
+    no-op request (the entry already sits in the target state) writes nothing, so a
+    failed or redundant call always leaves the stored state and the git history alone."""
+    if not isinstance(entry_id, str) or not entry_id.strip():
+        raise ValueError("id must be a collect entry ID")
+    target = LIFECYCLE_ACTIONS.get(action) if isinstance(action, str) else None
+    if target is None:
+        raise ValueError(f"action must be one of {', '.join(LIFECYCLE_ACTIONS)}")
+    entry_id = entry_id.strip()
+    entry = next((item for item in (await list_entries(vault))["entries"]
+                  if item["id"] == entry_id), None)
+    if entry is None:
+        raise ValueError(f"no collect entry with id {entry_id}")
+    if entry["lifecycle"] == target:
+        return entry  # already there: no write, no snapshot
+    await vault.set_props(f"{entry['id']}.md", {"lifecycle": target})
+    return {**entry, "lifecycle": target}
+
+
 async def submit_entry(ctx, url, title=None):
     """Create and fully process one entry for `url`, or return the entry the source
     already has (`created=False`); duplicates never re-fetch, re-summarize or re-write.
+
+    The dedup sees every lifecycle: a source whose record is archived or discarded
+    locates that original record - it is answered as-is, never restored, retried or
+    given a second note.
 
     Order: the submitted link's identity is checked first (the fast dedup), then the
     article is fetched - a fetch failure files the entry under the submitted link,
@@ -378,7 +425,7 @@ async def submit_entry(ctx, url, title=None):
     if canonical_identity != identity:
         existing = await _find(ctx.vault, canonical_identity)
         if existing is not None:
-            return existing, False  # the canonical source is already collected
+            return existing, False  # the canonical source is already collected, in any lifecycle
 
     entry, created = await _file_new_entry(
         ctx.vault, _record(canonical_identity, canonical, fetched.get("title") or display, "processing"),
@@ -414,3 +461,18 @@ async def setup(ctx):
         return {"entry": _public(record), "created": created}
 
     ctx.http("/entries", http_create, method="POST")
+
+    async def http_lifecycle(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            raise ValueError("request body must be JSON") from None
+        if not isinstance(data, dict):
+            raise ValueError("request body must be a JSON object")
+        record = await set_lifecycle(ctx.vault, data.get("id"), data.get("action"))
+        return {"entry": _public(record)}
+
+    # PATCH matches the tasks convention for a partial modification of one record (id in
+    # the body, a whitelisted change key): the plugin route layer matches literal paths,
+    # so there is no /entries/{id} template to hang a POST action on either.
+    ctx.http("/entries", http_lifecycle, method="PATCH")

@@ -41,14 +41,14 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing arti
 }
 
 // Every field the view consumes: id/url/title/source/status/created_at/path plus the
-// issue-02 keys summary/note_path/error per entry, path/error per problem, and
-// `entry` + `created` on the POST answer.
+// issue-02 keys summary/note_path/error per entry, the issue-07 lifecycle per entry,
+// path/error per problem, and `entry` + `created` on the POST answer.
 const initial = {
   entries: [{
     id: 'c-111111111111', url: 'https://example.com/posts/existing', title: 'Existing article',
     source: 'article', status: 'pending', created_at: '2026-11-21T09:00:00+08:00',
     path: 'Ark 工作区/collect/c-111111111111.md',
-    summary: null, note_path: null, error: null,
+    summary: null, note_path: null, error: null, lifecycle: 'active',
   }],
   problems: [],
 };
@@ -59,7 +59,7 @@ const succeeded = {
   path: 'Ark 工作区/collect/c-333333333333.md',
   summary: '这篇文章讲清了采集条目与摘要笔记的分工。',
   note_path: '收件箱/采集/Done article-333333333333.md',
-  error: null,
+  error: null, lifecycle: 'active',
 };
 
 const failed = {
@@ -68,6 +68,7 @@ const failed = {
   path: 'Ark 工作区/collect/c-444444444444.md',
   summary: null, note_path: null,
   error: '页面需要登录才能查看，已拒绝返回内容',
+  lifecycle: 'active',
 };
 
 // A bili record exercises the second half of the source contract (backend SOURCES);
@@ -76,11 +77,19 @@ const biliEntry = {
   id: 'c-555555555555', url: 'https://www.bilibili.com/video/BV1xx411c7mD', title: 'B 站视频条目',
   source: 'bili', status: 'pending', created_at: '2026-11-20T08:00:00+08:00',
   path: 'Ark 工作区/collect/c-555555555555.md',
-  summary: null, note_path: null, error: null,
+  summary: null, note_path: null, error: null, lifecycle: 'active',
 };
 
 /** The whole library used by the filter/sort tests, served newest-last to prove front-end ordering. */
 const library = () => ({ entries: [biliEntry, failed, initial.entries[0], succeeded], problems: [] });
+
+/** An issue-01/02 era record: no lifecycle key at all; the view reads it as active. */
+const legacyEntry = {
+  id: 'c-666666666666', url: 'https://example.com/posts/legacy', title: 'Legacy article',
+  source: 'article', status: 'pending', created_at: '2026-11-19T08:00:00+08:00',
+  path: 'Ark 工作区/collect/c-666666666666.md',
+  summary: null, note_path: null, error: null,
+};
 
 function search(container: HTMLElement, value: string): void {
   const input = container.querySelector('input.ark-collect-search') as HTMLInputElement;
@@ -198,7 +207,7 @@ it('submits a link, clears the form and shows the created entry', async () => {
     id: 'c-222222222222', url: 'https://example.com/posts/new', title: 'new',
     source: 'article', status: 'pending', created_at: '2026-11-22T10:00:00+08:00',
     path: 'Ark 工作区/collect/c-222222222222.md',
-    summary: null, note_path: null, error: null,
+    summary: null, note_path: null, error: null, lifecycle: 'active',
   };
   const h = harness(async (url, init) => {
     if (url.endsWith('/entries') && init?.method === 'POST') {
@@ -533,7 +542,7 @@ it('selects the freshly created entry and its detail after a successful submit',
     id: 'c-222222222222', url: 'https://example.com/posts/new', title: 'new',
     source: 'article', status: 'pending', created_at: '2026-11-22T10:00:00+08:00',
     path: 'Ark 工作区/collect/c-222222222222.md',
-    summary: null, note_path: null, error: null,
+    summary: null, note_path: null, error: null, lifecycle: 'active',
   };
   let submitted = false;
   const h = harness(async (url, init) => {
@@ -598,5 +607,238 @@ it('searches titles, urls and sources case-insensitively and says when nothing m
   expect(container.textContent).toContain('没有匹配「nomatch-xyz」的条目'); // distinct from the empty-library state
   search(container, ''); // clearing the query restores every entry
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(4);
+  h.views.dispose();
+});
+
+// --- issue 07: lifecycle views (主列表/已归档/已丢弃), actions, locate, restore ---
+
+function pickLifecycle(container: HTMLElement, value: string): void {
+  const select = container.querySelector('select.ark-collect-lifecycle') as HTMLSelectElement;
+  select.value = value;
+  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+}
+
+/** One entry per lifecycle; the archived one carries a full success outcome with its note. */
+const archivedEntry = {
+  ...succeeded, id: 'c-777777777777', title: 'Archived article', url: 'https://example.com/posts/archived',
+  created_at: '2026-11-18T09:00:00+08:00', path: 'Ark 工作区/collect/c-777777777777.md',
+  lifecycle: 'archived',
+};
+const discardedEntry = {
+  ...failed, id: 'c-888888888888', title: 'Discarded article', url: 'https://example.com/posts/discarded',
+  created_at: '2026-11-17T09:00:00+08:00', path: 'Ark 工作区/collect/c-888888888888.md',
+  lifecycle: 'discarded',
+};
+const mixedLibrary = () => ({ entries: [archivedEntry, discardedEntry, succeeded, failed], problems: [] });
+
+it('splits the library into lifecycle views and keeps search working inside each', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(mixedLibrary()));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  // the main list shows only active entries; archived and discarded stay out of it
+  expect(titles(container)).toEqual(['Broken article', 'Done article']);
+  // the archived view shows only the archived entry, outcome and note button intact
+  pickLifecycle(container, 'archived');
+  expect(titles(container)).toEqual(['Archived article']);
+  expect(container.querySelector('.ark-collect-card-summary')!.textContent).toBe(archivedEntry.summary);
+  expect(container.querySelector('.ark-collect-note-btn')).not.toBeNull();
+  // search and status filters keep working inside the archived view
+  search(container, 'done');
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(0);
+  expect(container.textContent).toContain('没有匹配「done」的条目');
+  search(container, 'arch');
+  expect(titles(container)).toEqual(['Archived article']);
+  search(container, '');
+  // the discarded view shows the discarded entry, its failure reason untouched
+  pickLifecycle(container, 'discarded');
+  expect(titles(container)).toEqual(['Discarded article']);
+  expect(container.textContent).toContain('页面需要登录才能查看');
+  // back to the main list restores the daily reading order
+  pickLifecycle(container, 'active');
+  expect(titles(container)).toEqual(['Broken article', 'Done article']);
+  h.views.dispose();
+  expect(saveResult('collect-view-lifecycle-views', {
+    mainListOnlyActive: true, archivedViewShowsOutcome: true, searchInsideArchived: true,
+    discardedReasonKept: true,
+  })).toEqual({
+    mainListOnlyActive: true, archivedViewShowsOutcome: true, searchInsideArchived: true,
+    discardedReasonKept: true,
+  });
+});
+
+it('archives the selected entry from the detail and restores it back to the main list', async () => {
+  let patched: { body: string; method: string } | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patched = { body: String(init.body), method: init.method };
+      const data = JSON.parse(String(init.body));
+      const lifecycle = data.action === 'archive' ? 'archived' : 'active';
+      return new Response(JSON.stringify({ entry: { ...succeeded, lifecycle } }));
+    }
+    if (url.endsWith('/entries')) {
+      const archivedNow = patched !== null && JSON.parse(patched.body).action === 'archive';
+      return new Response(JSON.stringify({
+        entries: [{ ...succeeded, lifecycle: archivedNow ? 'archived' : 'active' }], problems: [],
+      }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  expect(detail.querySelector('.ark-collect-action-archive')).not.toBeNull();
+  expect(detail.querySelector('.ark-collect-action-discard')).not.toBeNull();
+  (detail.querySelector('.ark-collect-action-archive') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('主列表没有')); // moved out of the main list
+  expect(patched!.method).toBe('PATCH'); // a partial update of the entry, not a recreate
+  expect(JSON.parse(patched!.body)).toEqual({ id: succeeded.id, action: 'archive' });
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(0);
+  // the archived view now holds the entry with its outcome; restore is the offered action
+  pickLifecycle(container, 'archived');
+  expect(titles(container)).toEqual(['Done article']);
+  expect(container.querySelector('.ark-collect-card-summary')).not.toBeNull();
+  const restoreBtn = container.querySelector('.ark-collect-action-restore') as HTMLButtonElement;
+  expect(restoreBtn.textContent).toBe('恢复');
+  restoreBtn.click();
+  await vi.waitFor(() => expect(container.textContent).toContain('没有已归档的采集条目'));
+  expect(JSON.parse(patched!.body)).toEqual({ id: succeeded.id, action: 'restore' });
+  pickLifecycle(container, 'active');
+  expect(titles(container)).toEqual(['Done article']); // back in the main list without re-collecting
+  h.views.dispose();
+  expect(saveResult('collect-view-archive-restore', {
+    patchPayload: JSON.parse(patched!.body), mainListEmptied: true, restoredToMainList: true,
+  })).toEqual({
+    patchPayload: { id: succeeded.id, action: 'restore' }, mainListEmptied: true, restoredToMainList: true,
+  });
+});
+
+it('discards an entry, keeps its summary and note link, and restores it from the discarded view', async () => {
+  let action = '';
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      action = String(JSON.parse(String(init.body)).action);
+      const lifecycle = action === 'discard' ? 'discarded' : 'active';
+      return new Response(JSON.stringify({ entry: { ...succeeded, lifecycle } }));
+    }
+    if (url.endsWith('/entries')) {
+      const discardedNow = action === 'discard';
+      return new Response(JSON.stringify({
+        entries: [{ ...succeeded, lifecycle: discardedNow ? 'discarded' : 'active' }], problems: [],
+      }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  (container.querySelector('.ark-collect-action-discard') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('主列表没有')); // out of the daily list
+  pickLifecycle(container, 'discarded');
+  expect(titles(container)).toEqual(['Done article']); // the entry survives, only its view changed
+  expect(container.querySelector('.ark-collect-card-summary')!.textContent).toBe(succeeded.summary);
+  const noteBtn = container.querySelector('.ark-collect-note-btn') as HTMLButtonElement;
+  expect(noteBtn).not.toBeNull(); // the linked Markdown note is untouched and openable
+  noteBtn.click();
+  expect(h.openNote).toHaveBeenCalledWith(succeeded.note_path);
+  const link = container.querySelector('.ark-collect-card-link') as HTMLAnchorElement;
+  expect(link.href).toBe(succeeded.url); // the original source is kept reachable
+  (container.querySelector('.ark-collect-action-restore') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('没有已丢弃的采集条目'));
+  pickLifecycle(container, 'active');
+  expect(titles(container)).toEqual(['Done article']);
+  h.views.dispose();
+  expect(saveResult('collect-view-discard-restore', {
+    discardedToView: true, noteStillOpen: h.openNote.mock.calls.length === 1, restored: true,
+  })).toEqual({ discardedToView: true, noteStillOpen: true, restored: true });
+});
+
+it('keeps the entry in place and shows the reason when a lifecycle action fails', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      return new Response(JSON.stringify({ error: 'service busy, try again' }), { status: 400 });
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  (container.querySelector('.ark-collect-action-archive') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('归档失败'));
+  expect(container.textContent).toContain('service busy, try again');
+  expect(titles(container)).toEqual(['Done article']); // the original state is kept
+  expect(container.querySelector('.ark-collect-detail-title')!.textContent).toBe('Done article');
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  expect(detail.querySelector('.ark-collect-action-archive')).not.toBeNull(); // still actionable
+  h.views.dispose();
+  expect(saveResult('collect-view-lifecycle-error', { reasonShown: true, stateKept: true }))
+    .toEqual({ reasonShown: true, stateKept: true });
+});
+
+it('locates a duplicate of an archived source by switching to the archived view without restoring', async () => {
+  let patches = 0;
+  const record = { ...succeeded, id: 'c-777777777777', title: 'Archived article',
+    url: 'https://example.com/posts/archived', path: 'Ark 工作区/collect/c-777777777777.md',
+    lifecycle: 'archived' };
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ entry: record, created: false }));
+    }
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patches += 1;
+      return new Response(JSON.stringify({ entry: record }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [record], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '主列表没有'); // the archived record is not in the main list
+  type(container, 'https://example.com/posts/archived?utm_source=rss').click();
+  await vi.waitFor(() => expect(container.textContent).toContain('已定位到原记录'));
+  expect(container.textContent).toContain('已切换到已归档视图'); // the record's own view
+  expect(container.textContent).toContain('未恢复'); // and the promise that nothing was restored
+  expect(titles(container)).toEqual(['Archived article']); // the archived view is showing the record
+  expect(selectedTitle(container)).toBe('Archived article'); // found and selected
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  expect(detail.textContent).toContain('已归档'); // the lifecycle badge
+  expect(detail.querySelector('.ark-collect-action-restore')).not.toBeNull(); // restore stays explicit
+  expect(detail.querySelector('.ark-collect-action-archive')).toBeNull();
+  expect(patches).toBe(0); // no automatic restore was ever requested
+  h.views.dispose();
+  expect(saveResult('collect-view-locate-archived', {
+    switchedToArchived: true, selectedLocated: true, noAutoRestore: patches === 0,
+  })).toEqual({ switchedToArchived: true, selectedLocated: true, noAutoRestore: true });
+});
+
+it('locates a discarded duplicate in the discarded view, still without restoring', async () => {
+  let patches = 0;
+  const record = { ...succeeded, lifecycle: 'discarded' };
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ entry: record, created: false }));
+    }
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patches += 1;
+      return new Response(JSON.stringify({ entry: record }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [record], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '主列表没有');
+  type(container, 'https://example.com/posts/done').click();
+  await vi.waitFor(() => expect(container.textContent).toContain('已切换到已丢弃视图'));
+  expect(container.textContent).toContain('未恢复');
+  expect(titles(container)).toEqual(['Done article']); // the discarded view is showing the record
+  expect(selectedTitle(container)).toBe('Done article');
+  expect(patches).toBe(0);
+  h.views.dispose();
+});
+
+it('treats an entry without a lifecycle key as active and offers the archive actions', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [legacyEntry], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Legacy article');
+  expect(titles(container)).toEqual(['Legacy article']); // visible in the main list
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  expect(detail.querySelector('.ark-collect-action-archive')).not.toBeNull();
+  expect(detail.textContent).not.toContain('已归档'); // no lifecycle badge for the implicit active
   h.views.dispose();
 });

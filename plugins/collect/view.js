@@ -73,6 +73,8 @@ const VIEW_CSS = `
 .ark-collect-card-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-collect-card-link{color:var(--ark-accent);font-size:var(--ark-text-sm)}
 .ark-collect-card-missing{color:var(--ark-text-faint);font-size:var(--ark-text-sm)}
+/* lifecycle actions close the detail panel, mirroring the card action row */
+.ark-collect-detail-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;border-top:1px solid var(--ark-border);padding-top:var(--ark-space-2)}
 .ark-collect-problems{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-collect-problems p{margin:0;color:var(--ark-warn);font-size:var(--ark-text-xs)}
 `;
@@ -105,6 +107,9 @@ function option(label, value) {
 
 const STATUS_LABELS = { pending: '待处理', processing: '处理中', success: '成功', failed: '失败' };
 const SOURCE_LABELS = { article: '网页', bili: 'B 站' };
+// issue 07: the lifecycle is the entry's own frontmatter key, answered on every record;
+// the main list is the active view and archived/discarded get their own views
+const LIFECYCLE_LABELS = { active: '主列表', archived: '已归档', discarded: '已丢弃' };
 
 function formatTime(value) {
   const moment = new Date(value);
@@ -144,9 +149,17 @@ export function setup(ctx) {
       const notice = el('p', 'ark-collect-notice');
       const problemsBox = el('div', 'ark-collect-problems');
 
-      /* filter row: the query matches title/url/source, the selects narrow source and
-         status, all combinable (AND); sorting switches between collection time and title */
+      /* filter row: the lifecycle select leads as the view switch (spec story 8 puts
+         已归档/已丢弃 in the same breath as 所有条目 - views, not filter values), the query
+         matches title/url/source, the selects narrow source and status, all combinable
+         (AND); sorting switches between collection time and title */
       const filterRow = el('div', 'ark-collect-filters');
+      const lifecycleSelect = document.createElement('select');
+      lifecycleSelect.className = 'ark-collect-select ark-collect-lifecycle';
+      lifecycleSelect.setAttribute('aria-label', '切换生命周期视图');
+      for (const [value, label] of Object.entries(LIFECYCLE_LABELS)) {
+        lifecycleSelect.append(option(label, value));
+      }
       const searchInput = document.createElement('input');
       searchInput.className = 'ark-collect-search';
       searchInput.type = 'search';
@@ -168,7 +181,7 @@ export function setup(ctx) {
       sortSelect.className = 'ark-collect-select ark-collect-sort';
       sortSelect.setAttribute('aria-label', '排序方式');
       sortSelect.append(option('最新采集在前', 'newest'), option('按标题', 'title'));
-      filterRow.append(searchInput, sourceSelect, statusSelect, sortSelect);
+      filterRow.append(lifecycleSelect, searchInput, sourceSelect, statusSelect, sortSelect);
 
       const list = el('div', 'ark-collect-list');
       list.replaceChildren(el('p', 'ark-collect-loading', '正在读取采集列表…'));
@@ -186,12 +199,18 @@ export function setup(ctx) {
       // the single source of truth for what the user sees: presentation modes (issue 08's
       // list/cards switch) read the same filters and selection instead of owning copies
       const filters = { query: '', source: 'all', status: 'all', sort: 'newest' };
+      // the lifecycle view is a sibling of the filters, not one of them: it decides which
+      // part of the library is on the table, while search/source/status keep applying
+      // inside every view; a stale service answer without the key still reads as active
+      let lifecycleView = 'active';
+      const lifecycleOf = entry => entry.lifecycle || 'active';
       let loaded = false;
       let selectedId = null;
 
       function visibleEntries() {
         const query = filters.query.trim().toLowerCase();
         const list = entries.filter(entry => {
+          if (lifecycleOf(entry) !== lifecycleView) return false;
           if (filters.source !== 'all' && entry.source !== filters.source) return false;
           if (filters.status !== 'all' && entry.status !== filters.status) return false;
           if (query) {
@@ -224,6 +243,15 @@ export function setup(ctx) {
         if (!entries.length) {
           // the empty library: the service answered and simply has nothing yet
           list.replaceChildren(el('p', 'ark-collect-empty', '没有采集条目。粘贴一个网页文章链接开始采集。'));
+          return;
+        }
+        if (!entries.some(entry => lifecycleOf(entry) === lifecycleView)) {
+          // the library has entries but this view's lifecycle has none: an active main
+          // list may be fully archived or discarded, so say where to look
+          const copy = lifecycleView === 'active'
+            ? '主列表没有待整理的采集条目，已归档或已丢弃的条目可在对应视图找回。'
+            : `没有${LIFECYCLE_LABELS[lifecycleView]}的采集条目。`;
+          list.replaceChildren(el('p', 'ark-collect-empty', copy));
           return;
         }
         if (!visible.length) {
@@ -301,6 +329,10 @@ export function setup(ctx) {
         meta.append(badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
           badge(null, SOURCE_LABELS[entry.source] || entry.source),
           el('span', 'ark-collect-detail-time', `采集于 ${formatTime(entry.created_at)}`));
+        if (lifecycleOf(entry) !== 'active') {
+          // the lifecycle badge names the state the record sits in, next to the status
+          meta.append(badge(null, LIFECYCLE_LABELS[lifecycleOf(entry)] || lifecycleOf(entry)));
+        }
         const link = document.createElement('a');
         link.className = 'ark-collect-detail-url';
         link.href = entry.url;
@@ -311,9 +343,7 @@ export function setup(ctx) {
         if (entry.status === 'failed' && entry.error) {
           // the service's concrete reason; a failed record never shows a summary here
           detail.append(el('p', 'ark-collect-detail-error', `失败原因：${entry.error}`));
-          return;
-        }
-        if (entry.status === 'success') {
+        } else if (entry.status === 'success') {
           if (entry.summary) {
             detail.append(el('p', 'ark-collect-detail-summary-heading', '摘要'),
               el('p', 'ark-collect-detail-summary', entry.summary));
@@ -328,6 +358,44 @@ export function setup(ctx) {
             noteRow.append(el('span', 'ark-collect-card-missing', '摘要笔记缺失，无法打开'));
           }
           detail.append(noteRow);
+        }
+        detail.append(lifecycleActions(entry));
+      }
+
+      /* lifecycle actions close the panel: an active entry can be archived or discarded,
+         an archived or discarded one can only be restored - restoring is the explicit
+         undo, and neither state ever offers a delete (that is out of scope by design) */
+      function lifecycleActions(entry) {
+        const row = el('div', 'ark-collect-detail-actions');
+        const act = (action, label, className) => {
+          const node = btn(`ark-collect-btn ark-collect-action-${className}`, label);
+          node.onclick = () => changeLifecycle(entry.id, action);
+          return node;
+        };
+        if (lifecycleOf(entry) === 'active') {
+          row.append(act('archive', '归档', 'archive'), act('discard', '丢弃', 'discard'));
+        } else {
+          row.append(act('restore', '恢复', 'restore'));
+        }
+        return row;
+      }
+
+      async function changeLifecycle(id, action) {
+        if (disposed) return;
+        problem.textContent = '';
+        const labels = { archive: '归档', discard: '丢弃', restore: '恢复' };
+        try {
+          // one PATCH moves the one frontmatter key; nothing is mutated locally, so a
+          // failed request leaves the record exactly where it was
+          await ctx.request('/entries', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, action }),
+          });
+          if (disposed) return;
+          await load(); // the service's persisted answer is what the view shows
+        } catch (error) {
+          if (!disposed) problem.textContent = `${labels[action]}失败：${error.message}`;
         }
       }
 
@@ -382,21 +450,36 @@ export function setup(ctx) {
             // located, not created: state exactly what exists and that no summary is there yet
             const located = result.entry || {};
             const status = STATUS_LABELS[located.status] || located.status || '';
+            const lifecycle = lifecycleOf(located);
             let message = `已存在相同来源的采集条目，已定位到原记录（${status}）` +
               (located.status === 'pending' ? '，尚未生成摘要' : '');
-            // the locate promise covers records hidden by the current search/filters:
-            // clear exactly the obstructing filters so the record is visible again,
-            // then select it (when it is already visible nothing is touched)
-            if (loaded && located.id && !visibleEntries().some(entry => entry.id === located.id)) {
-              filters.query = '';
-              filters.source = 'all';
-              filters.status = 'all';
-              searchInput.value = '';
-              sourceSelect.value = 'all';
-              statusSelect.value = 'all';
-              message += '，已清除搜索与筛选条件';
+            if (loaded && located.id) {
+              // the spec's promise: a record outside the main list is shown in its own
+              // lifecycle view - switch there and select it; restoring stays an explicit
+              // action and is never triggered by a resubmission
+              let switched = false;
+              if (lifecycle !== lifecycleView) {
+                lifecycleView = lifecycle;
+                lifecycleSelect.value = lifecycle;
+                switched = true;
+              }
+              if (!visibleEntries().some(entry => entry.id === located.id)) {
+                // still hidden inside its view: clear exactly the obstructing filters,
+                // as before, so the record is visible again
+                filters.query = '';
+                filters.source = 'all';
+                filters.status = 'all';
+                searchInput.value = '';
+                sourceSelect.value = 'all';
+                statusSelect.value = 'all';
+                message += switched ? `，已切换到${LIFECYCLE_LABELS[lifecycle]}视图并清除搜索与筛选条件`
+                  : '，已清除搜索与筛选条件';
+              } else if (switched) {
+                message += `，已切换到${LIFECYCLE_LABELS[lifecycle]}视图`;
+              }
+              if (switched && lifecycle !== 'active') message += '（未恢复）';
+              selectedId = located.id;
             }
-            if (located.id) selectedId = located.id;
             notice.textContent = message;
           } else if (result.entry && result.entry.id) {
             selectedId = result.entry.id; // a fresh record is what the user came to see
@@ -423,6 +506,10 @@ export function setup(ctx) {
         filters.query = searchInput.value;
         render();
       };
+      lifecycleSelect.onchange = () => {
+        lifecycleView = lifecycleSelect.value;
+        render();
+      };
       sourceSelect.onchange = () => {
         filters.source = sourceSelect.value;
         render();
@@ -441,6 +528,7 @@ export function setup(ctx) {
         disposed = true;
         submitBtn.onclick = null;
         form.onkeydown = null;
+        lifecycleSelect.onchange = null;
         searchInput.oninput = null;
         sourceSelect.onchange = null;
         statusSelect.onchange = null;
