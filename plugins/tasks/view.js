@@ -47,7 +47,7 @@ const VIEW_CSS = `
 
 /* collapsed create form */
 .ark-tasks-create{border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-4)}
-.ark-tasks-create-row{display:grid;grid-template-columns:1fr 280px;gap:var(--ark-space-2);margin-bottom:var(--ark-space-2)}
+.ark-tasks-create-row{display:grid;grid-template-columns:1fr 280px 280px;gap:var(--ark-space-2);margin-bottom:var(--ark-space-2)}
 .ark-tasks-create input,.ark-tasks-create textarea{width:100%;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-2);font:inherit;transition:border-color var(--ark-motion)}
 .ark-tasks-create textarea{grid-column:1/-1;resize:vertical;min-height:56px}
 .ark-tasks-create input:focus,.ark-tasks-create textarea:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
@@ -490,10 +490,15 @@ export function setup(ctx) {
       const createTitle = document.createElement('input');
       createTitle.className = 'ark-task-title';
       createTitle.placeholder = '任务标题';
+      // The optional start rides on the same delegated calendar as the due input:
+      // one shared picker instance, identical fill (day + time → offset ISO).
+      const createStart = document.createElement('input');
+      createStart.className = 'ark-task-start ark-tasks-due-input';
+      createStart.placeholder = '开始时间（选填，点选日历或手填带 UTC 偏移的 ISO 时间）';
       const createDue = document.createElement('input');
       createDue.className = 'ark-task-due ark-tasks-due-input';
       createDue.placeholder = '截止时间（可选，点选日历或手填带 UTC 偏移的 ISO 时间）';
-      createRow.append(createTitle, createDue);
+      createRow.append(createTitle, createStart, createDue);
       const createDesc = document.createElement('textarea');
       createDesc.className = 'ark-task-description';
       createDesc.placeholder = '描述（可选）';
@@ -1113,11 +1118,13 @@ export function setup(ctx) {
             headers: JSON_HEADERS,
             body: JSON.stringify({
               title: createTitle.value,
+              start_at: createStart.value || null, // null = no start; the key always rides, like due_at
               due_at: createDue.value || null,
               description: createDesc.value || null,
             }),
           });
           createTitle.value = '';
+          createStart.value = '';
           createDue.value = '';
           createDesc.value = '';
           create.hidden = true;

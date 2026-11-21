@@ -51,10 +51,11 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing task
 const initial = { tasks: [{ id: 'one', title: 'Existing task', status: 'doing', due_at: null, body: 'Existing body.',
   created_at: '2026-11-18T09:00:00+08:00', completed_at: null, path: 'Ark 工作区/tasks/one.md' }], problems: [] };
 
-function fill(container: HTMLElement, title: string, dueAt: string, description: string): HTMLButtonElement {
+function fill(container: HTMLElement, title: string, dueAt: string, description: string, startAt = ''): HTMLButtonElement {
   (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click(); // the form is collapsed by default
   const input = (selector: string) => container.querySelector(selector) as HTMLInputElement;
   input('input.ark-task-title').value = title;
+  input('input.ark-task-start').value = startAt;
   input('input.ark-task-due').value = dueAt;
   (container.querySelector('textarea.ark-task-description') as HTMLTextAreaElement).value = description;
   return [...container.querySelectorAll('button')].find(button => button.classList.contains('ark-task-create'))!;
@@ -78,13 +79,14 @@ it('creates a task from the collapsed form through the plugin API and shows it a
   const container = await mounted(h);
   const form = () => container.querySelector('.ark-tasks-create') as HTMLElement;
   expect(form().hidden).toBe(true); // collapsed until「＋ 新建任务」
-  const submit = fill(container, 'Form task', '2026-11-20T09:00:00+08:00', 'From the form.');
+  const submit = fill(container, 'Form task', '2026-11-20T09:00:00+08:00', 'From the form.', '2026-11-19T08:30:00+08:00');
   expect(form().hidden).toBe(false);
   submit.click();
   await vi.waitFor(() => expect(container.textContent).toContain('Form task'));
   expect(created).not.toBeNull();
   expect(created!.method).toBe('POST');
-  expect(JSON.parse(created!.body)).toEqual({ title: 'Form task', due_at: '2026-11-20T09:00:00+08:00', description: 'From the form.' });
+  // start_at rides along like due_at: always present, null means "no start"
+  expect(JSON.parse(created!.body)).toEqual({ title: 'Form task', start_at: '2026-11-19T08:30:00+08:00', due_at: '2026-11-20T09:00:00+08:00', description: 'From the form.' });
   expect((container.querySelector('input.ark-task-title') as HTMLInputElement).value).toBe('');
   expect(form().hidden).toBe(true);
   expect(container.textContent).not.toContain('任务创建失败');
@@ -129,7 +131,7 @@ it('submits the create form with Enter and closes it with Escape keeping the val
   title.value = 'Quick task';
   title.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await vi.waitFor(() => expect(container.textContent).toContain('Quick task'));
-  expect(JSON.parse(created!)).toEqual({ title: 'Quick task', due_at: null, description: null });
+  expect(JSON.parse(created!)).toEqual({ title: 'Quick task', start_at: null, due_at: null, description: null });
 
   // Escape closes the form again, keeping what was typed so nothing is lost
   (container.querySelector('.ark-tasks-new') as HTMLButtonElement).click();
