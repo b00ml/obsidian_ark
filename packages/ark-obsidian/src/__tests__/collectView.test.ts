@@ -259,7 +259,8 @@ it('presents the POST answer terminal state right away when the entry succeeds',
 it('keeps the entered link and shows the service reason when the submit fails', async () => {
   const h = harness(async (url, init) => {
     if (url.endsWith('/entries') && init?.method === 'POST') {
-      return new Response(JSON.stringify({ error: 'bilibili links are not supported yet: Collect currently accepts web article links only' }),
+      // a bili pipeline failure: the extension is not answering, the service says so
+      return new Response(JSON.stringify({ error: '视频采集扩展未启用：ark-bili 扩展没有提供 bili_meta 工具' }),
         { status: 400 });
     }
     if (url.endsWith('/entries')) return new Response(JSON.stringify(initial));
@@ -269,7 +270,7 @@ it('keeps the entered link and shows the service reason when the submit fails', 
   const submit = type(container, 'https://www.bilibili.com/video/BV1xx411c7mD');
   submit.click();
   await vi.waitFor(() => expect(container.textContent).toContain('提交失败'));
-  expect(container.textContent).toContain('bilibili links are not supported yet');
+  expect(container.textContent).toContain('视频采集扩展未启用');
   expect((container.querySelector('input.ark-collect-url') as HTMLInputElement).value)
     .toBe('https://www.bilibili.com/video/BV1xx411c7mD'); // the entered values stay
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(initial.entries.length); // no fake card
@@ -494,6 +495,38 @@ it('detail of a pending entry claims no summary before one exists', async () => 
   expect(detail.querySelector('.ark-collect-detail-summary')).toBeNull();
   expect(detail.querySelector('.ark-collect-note-btn')).toBeNull();
   h.views.dispose();
+});
+
+// issue-03 shape: a bili video whose local transcription started - the service keeps the
+// entry pending and says so, and the view relays that message without faking an outcome.
+const transcribing = {
+  id: 'c-777777777777',
+  url: 'https://www.bilibili.com/video/BV1nosub0001',
+  title: '无字幕视频',
+  source: 'bili', status: 'pending', created_at: '2026-11-22T13:00:00+08:00',
+  path: 'Ark 工作区/collect/c-777777777777.md',
+  summary: null, note_path: null,
+  error: '本地转写已启动（任务 0a1b2c3d），完成后重试生成摘要',
+  lifecycle: 'active',
+};
+
+it('a pending bili entry shows the transcription wait, never a summary or a note', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [transcribing], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  const card = container.querySelector('.ark-collect-card') as HTMLElement;
+  expect(card.querySelector('.ark-collect-card-pending')!.textContent).toBe(transcribing.error);
+  expect(card.querySelector('.ark-collect-card-summary')).toBeNull(); // no fabricated summary
+  expect(card.querySelector('.ark-collect-note-btn')).toBeNull(); // and no note to open yet
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  expect(detail.querySelector('.ark-collect-detail-pending')!.textContent).toBe(transcribing.error);
+  expect(detail.querySelector('.ark-collect-detail-summary')).toBeNull();
+  expect(detail.querySelector('.ark-collect-note-btn')).toBeNull();
+  h.views.dispose();
+  expect(saveResult('collect-view-pending-transcribing', { waitShown: true, noFakeSummary: true }))
+    .toEqual({ waitShown: true, noFakeSummary: true });
 });
 
 it('locates a duplicate hidden by the current filters by clearing them and selecting the record', async () => {

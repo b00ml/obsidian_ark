@@ -54,6 +54,7 @@ const VIEW_CSS = `
 .ark-collect-detail-summary-heading{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 .ark-collect-detail-summary{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm)}
 .ark-collect-detail-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
+.ark-collect-detail-pending{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm);word-break:break-word}
 .ark-collect-detail-note{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-collect-detail-note-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);word-break:break-all}
 .ark-collect-card{border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-3);background:var(--ark-bg);display:flex;flex-direction:column;gap:var(--ark-space-2);cursor:pointer}
@@ -70,6 +71,7 @@ const VIEW_CSS = `
 .ark-collect-card-url{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);word-break:break-all;margin:0}
 .ark-collect-card-summary{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm)}
 .ark-collect-card-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
+.ark-collect-card-pending{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm);word-break:break-word}
 .ark-collect-card-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-collect-card-link{color:var(--ark-accent);font-size:var(--ark-text-sm)}
 .ark-collect-card-missing{color:var(--ark-text-faint);font-size:var(--ark-text-sm)}
@@ -293,6 +295,10 @@ export function setup(ctx) {
           if (entry.status === 'failed' && entry.error) {
             // the service's concrete reason, never a fabricated summary
             card.append(el('p', 'ark-collect-card-error', `失败原因：${entry.error}`));
+          } else if (entry.status === 'pending' && entry.error) {
+            // an async wait (a started local transcription): the service's own message
+            // says what is going on; the card claims neither a summary nor a note
+            card.append(el('p', 'ark-collect-card-pending', entry.error));
           } else if (entry.status === 'success') {
             if (entry.summary) card.append(el('p', 'ark-collect-card-summary', entry.summary));
             const actions = el('div', 'ark-collect-card-actions');
@@ -343,6 +349,9 @@ export function setup(ctx) {
         if (entry.status === 'failed' && entry.error) {
           // the service's concrete reason; a failed record never shows a summary here
           detail.append(el('p', 'ark-collect-detail-error', `失败原因：${entry.error}`));
+        } else if (entry.status === 'pending' && entry.error) {
+          // an async wait: the service's message verbatim, still no summary and no note
+          detail.append(el('p', 'ark-collect-detail-pending', entry.error));
         } else if (entry.status === 'success') {
           if (entry.summary) {
             detail.append(el('p', 'ark-collect-detail-summary-heading', '摘要'),

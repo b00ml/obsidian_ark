@@ -23,6 +23,16 @@ outcome or linked note; restoring flips the key back; `GET /entries` returns eve
 lifecycle and the view split stays with the frontend. A repeat submission of an archived
 or discarded source locates the original record (`created=False`) and never restores,
 retries or writes a second note.
+
+Issue 03 wires the bili source in: a Bilibili link routes to the same pipeline shape
+through the `ark-bili` extension (`bili_meta`, then `bili_transcript`), and the source
+identity is `bili:<BV号>:p<N>` - an unspecified part is part one, so `p=2` is another
+record and another note. When no subtitle is usable, the optional local transcription is
+started through `bili_transcribe_start`: a started job outlives the request by minutes,
+so the entry waits in `pending` with the job id recorded for a later retry to poll
+(`bili_transcribe_status`) - this request never polls - and an unusable transcription
+path fails the entry with the concrete reason. Nothing here ever writes a note without
+real text behind it.
 """
 
 import hashlib
@@ -57,9 +67,12 @@ PAGE_EXTENSIONS = re.compile(r"\.(html?|xhtml|php|aspx?|jsp)$", re.IGNORECASE)
 # source-identity hash, so a collision on the title cannot collide on the file.
 UNSAFE_NAME = re.compile(r"[/\\:*?\"<>|]")
 
-# Issue 01 accepts web articles only; the bili source arrives with the extension seam
-# (issue 03). The refusal is a product answer, so it says what will and will not work.
-BILI_MESSAGE = "bilibili links are not supported yet: Collect currently accepts web article links only"
+# A BV number inside a bili link's path; case-sensitive, like the extension's own rule.
+BVID = re.compile(r"BV[0-9A-Za-z]{10}")
+
+# Hosts whose links route to the bili pipeline: the video site and the two short-link
+# hosts the ark-bili extension resolves itself.
+BILI_HOSTS = ("bilibili.com", "b23.tv", "bili2233.cn")
 
 # Where summarize's link mode puts collected notes; the same convention, written through
 # the Core write boundary because it is outside this plugin's own data directory.
@@ -76,10 +89,70 @@ SUMMARY_SYSTEM = (
     "- tags：2 到 5 个概括主题的短标签的数组，来自内容本身。"
 )
 
+VIDEO_SUMMARY_SYSTEM = (
+    "你为 Collect 采集条目总结一条 B 站视频。只依据给出的视频信息与字幕文本总结，"
+    "不加字幕里没有的内容，不编造作者、日期或事实。回答一个 JSON 对象，"
+    "不要输出 JSON 以外的文字，字段：\n"
+    "- summary：一句话摘要，不超过 50 字；\n"
+    "- points：要点，3 到 5 个字符串的数组，每条形如 \"- **关键词** — 一两句话说明\"，"
+    "可以带上字幕里真实出现的时间戳（如 \"[03:12]\"），保留原意，不夸大；\n"
+    "- questions：值得追问的问题，2 到 4 个字符串的数组，每条以 \"- \" 开头，是问题不是结论；\n"
+    "- tags：2 到 5 个概括主题的短标签的数组，来自内容本身。"
+)
+
 
 def _is_bilibili(host):
-    return host == "bilibili.com" or host.endswith(".bilibili.com") \
-        or host == "b23.tv" or host.endswith(".b23.tv")
+    return any(host == h or host.endswith("." + h) for h in BILI_HOSTS)
+
+
+def _host_is(host, domain):
+    return host == domain or host.endswith("." + domain)
+
+
+def _bvid_in(path):
+    found = BVID.search(path)
+    return found.group(0) if found else None
+
+
+def _p_in(query):
+    """The `p` query parameter as a positive int, or None when absent or unusable.
+
+    An unspecified, non-numeric or non-positive `p` is no part at all: the pipeline then
+    works on part one, per the identity rule that no part means part one."""
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        if key == "p":
+            try:
+                page = int(value)
+            except ValueError:
+                return None
+            return page if page >= 1 else None
+    return None
+
+
+def _url_page(parts, host):
+    """The part a bili link asks for, honored only on the video site itself.
+
+    A short link's query is dropped by the extension's own short-link resolution, so a
+    `p` there cannot be honored and the resolved video's part one is used."""
+    return _p_in(parts.query) if _host_is(host, "bilibili.com") else None
+
+
+def bili_identity(url):
+    """The stable identity of a bili link: `bili:<BV号>:p<N>`, with no part meaning part one.
+
+    The BV in the link's path and the `p` query decide it; tracking parameters and the
+    fragment are ignored, like on article links. A bili link with no BV in it - a short
+    link that has not been resolved yet - has learned nothing, so the normalized link
+    itself is the identity, the same rule as an article's pre-fetch failure; once meta
+    resolves it, the canonical BV identity takes over and later submissions re-check it."""
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").strip().lower()
+    if not _is_bilibili(host):
+        return normalize_url(url)[0]
+    bvid = _bvid_in(parts.path)
+    if bvid is None:
+        return normalize_url(url)[0]
+    return f"bili:{bvid}:p{_url_page(parts, host) or 1}"
 
 
 def parse_offset_at(value, field):
@@ -185,7 +258,10 @@ def parse_entry(text, path):
         value = props.get(field)
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise ValueError(f"{field} must be nonempty text or null")
-    identity, _, _ = normalize_url(props["url"])
+    if props["source"] == "bili":
+        identity = bili_identity(props["url"])
+    else:
+        identity = normalize_url(props["url"])[0]
     return {"id": props["id"], "url": props["url"], "title": props["title"],
             "source": props["source"], "status": props["status"],
             "created_at": created.isoformat(),
@@ -232,10 +308,10 @@ async def _find(vault, identity):
     return None
 
 
-def _record(identity, url, title, status, *, error=None):
+def _record(identity, url, title, status, *, error=None, source="article"):
     """One fresh in-memory record; the id and the file name carry the source identity."""
     return {"id": "c-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12],
-            "url": url, "title": title, "source": "article", "status": status,
+            "url": url, "title": title, "source": source, "status": status,
             "created_at": datetime.now().astimezone().isoformat(),
             "summary": None, "note_path": None, "error": error, "lifecycle": "active"}
 
@@ -267,7 +343,7 @@ async def _fetch_article(ctx, url):
 
     The extension's own failure messages are written for users and pass through as the
     reason; only the tool being absent (extension not enabled) and an unusable answer get
-    Collect's wording."""
+    Collect's wording. The bili helpers below follow the same shape."""
     try:
         raw = await ctx.call_tool("article_fetch", {"url": url})
     except ValueError as e:
@@ -282,6 +358,77 @@ async def _fetch_article(ctx, url):
             or not fetched["markdown"].strip():
         return None, "文章提取失败：没有取到正文"
     return fetched, None
+
+
+def _meta_text(meta, key):
+    """One bili_meta field as display text; missing or non-text means empty, not an error."""
+    value = meta.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+async def _bili_meta(ctx, url):
+    """One bili_meta through the extension, as (meta, reason); exactly one side is None.
+
+    The BV number and the page list are the fields the identity and the part validation
+    are built on, so an answer without them is not a usable answer."""
+    try:
+        raw = await ctx.call_tool("bili_meta", {"url": url})
+    except ValueError as e:
+        if str(e).startswith("unknown tool"):
+            return None, "视频采集扩展未启用：ark-bili 扩展没有提供 bili_meta 工具"
+        return None, str(e)
+    try:
+        meta = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, "视频信息获取失败：bili_meta 返回的不是 JSON"
+    if not isinstance(meta, dict) or not _meta_text(meta, "bvid") \
+            or not isinstance(meta.get("pages"), list) or not meta["pages"]:
+        return None, "视频信息获取失败：bili_meta 没有返回视频信息"
+    return meta, None
+
+
+async def _bili_transcript(ctx, url, page):
+    """One bili_transcript through the extension, as (text, reason); exactly one side is None.
+
+    No usable subtitle is the tool's normal `failure` answer, not an error: its own
+    reason - and the login notes it may carry - pass through unchanged."""
+    try:
+        raw = await ctx.call_tool("bili_transcript", {"url": url, "page": page})
+    except ValueError as e:
+        if str(e).startswith("unknown tool"):
+            return None, "视频采集扩展未启用：ark-bili 扩展没有提供 bili_transcript 工具"
+        return None, str(e)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, "字幕获取失败：bili_transcript 返回的不是 JSON"
+    text = data.get("transcript") if isinstance(data, dict) else None
+    if isinstance(text, str) and text.strip():
+        return text, None
+    failure = data.get("failure") if isinstance(data, dict) else None
+    return None, failure if isinstance(failure, str) and failure.strip() \
+        else "字幕获取失败：bili_transcript 没有返回可用字幕"
+
+
+async def _bili_transcribe_start(ctx, url, page):
+    """One bili_transcribe_start through the extension, as (job, reason).
+
+    A started job is returned at once and runs for minutes in the extension process;
+    Collect records its id and never polls it inside the request."""
+    try:
+        raw = await ctx.call_tool("bili_transcribe_start", {"url": url, "page": page})
+    except ValueError as e:
+        if str(e).startswith("unknown tool"):
+            return None, "视频采集扩展未启用：ark-bili 扩展没有提供 bili_transcribe_start 工具"
+        return None, str(e)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, "转写任务启动失败：bili_transcribe_start 返回的不是 JSON"
+    job = data.get("job") if isinstance(data, dict) else None
+    if not isinstance(job, str) or not job.strip():
+        return None, "转写任务启动失败：bili_transcribe_start 没有返回任务号"
+    return job, None
 
 
 def _parse_summary(text):
@@ -309,13 +456,22 @@ def _parse_summary(text):
             "tags": [tag.strip() for tag in data["tags"]]}
 
 
-async def _summarize(ctx, fetched):
+def _article_prompt(fetched):
+    return (f"标题：{fetched.get('title') or '（未知）'}\n"
+            f"作者：{fetched.get('author') or '（未知）'}\n"
+            f"发布时间：{fetched.get('published') or '（未知）'}\n\n正文：\n{fetched['markdown']}")
+
+
+def _video_prompt(meta, transcript):
+    return (f"标题：{_meta_text(meta, 'title') or '（未知）'}\n"
+            f"UP 主：{_meta_text(meta, 'author') or '（未知）'}\n"
+            f"发布时间：{_meta_text(meta, 'published') or '（未知）'}\n\n字幕：\n{transcript}")
+
+
+async def _summarize(ctx, system, prompt):
     """One budget-managed model call into the fixed three-section answer, as (data, reason)."""
-    prompt = (f"标题：{fetched.get('title') or '（未知）'}\n"
-              f"作者：{fetched.get('author') or '（未知）'}\n"
-              f"发布时间：{fetched.get('published') or '（未知）'}\n\n正文：\n{fetched['markdown']}")
     try:
-        content = await ctx.llm.complete(SUMMARY_SYSTEM, prompt)
+        content = await ctx.llm.complete(system, prompt)
         return _parse_summary(content), None
     except ValueError as e:
         return None, f"摘要生成失败：{e}"
@@ -327,24 +483,24 @@ def _summary_body(data):
             + "\n\n## 值得追问的问题\n\n" + "\n".join(data["questions"]) + "\n")
 
 
-def _note_name(title, identity):
+def _note_name(title, identity, fallback):
     """A readable name that still carries the source identity: title, then the identity
     hash - the same 12 hex digits as the entry id - so a same-title different-source
     write cannot collide and `mode="create"` stays an honest guard."""
-    safe = UNSAFE_NAME.sub("-", title).strip().strip(".") or "article"
+    safe = UNSAFE_NAME.sub("-", title).strip().strip(".") or fallback
     return f"{safe[:80].rstrip()}-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:12]}.md"
 
 
-async def _write_summary_note(ctx, fetched, data, identity, canonical):
+async def _write_summary_note(ctx, data, identity, canonical, *, kind, title, author, published, fallback):
     """The summarize-format note through the Core write boundary, as (path, reason).
 
+    `kind` is the note type the skill's link mode records (`article` or `video`);
     `host="plugin:collect"` attributes the write; `mode="create"` refuses an existing
     file instead of overwriting a note collect does not own."""
-    props = {"source": canonical, "type": "article",
-             "author": fetched.get("author") or "", "published": fetched.get("published") or "",
+    props = {"source": canonical, "type": kind, "author": author, "published": published,
              "collected": ctx.clock().astimezone().date().isoformat(), "tags": data["tags"]}
     note = f"---\n{yaml.safe_dump(props, sort_keys=False, allow_unicode=True)}---\n\n{_summary_body(data)}"
-    path = f"{SUMMARY_DIR}/{_note_name(fetched.get('title') or 'article', identity)}"
+    path = f"{SUMMARY_DIR}/{_note_name(title, identity, fallback)}"
     try:
         await ctx.call_tool("write", {"path": path, "content": note, "mode": "create", "host": "plugin:collect"})
     except ValueError as e:
@@ -389,7 +545,8 @@ async def submit_entry(ctx, url, title=None):
 
     The dedup sees every lifecycle: a source whose record is archived or discarded
     locates that original record - it is answered as-is, never restored, retried or
-    given a second note.
+    given a second note. A bili link routes to `_submit_bili`; everything below is the
+    article pipeline.
 
     Order: the submitted link's identity is checked first (the fast dedup), then the
     article is fetched - a fetch failure files the entry under the submitted link,
@@ -399,14 +556,14 @@ async def submit_entry(ctx, url, title=None):
     summary note and the terminal update land - all inside the request's one operation,
     so the POST answer is already success or failed with its concrete reason."""
     identity, host, parts = normalize_url(url)
-    if _is_bilibili(host):
-        raise ValueError(BILI_MESSAGE)
     display = title
     if display is None:
         display = derived_title(parts, host)
     if not isinstance(display, str) or not display.strip():
         raise ValueError("title must be nonempty text or null")
     display = display.strip()
+    if _is_bilibili(host):
+        return await _submit_bili(ctx, url, parts, host, display)
     existing = await _find(ctx.vault, identity)
     if existing is not None:
         return existing, False
@@ -433,10 +590,83 @@ async def submit_entry(ctx, url, title=None):
     if not created:
         return entry, False  # a concurrent submission claimed this source; its request settles it
 
-    data, reason = await _summarize(ctx, fetched)
+    data, reason = await _summarize(ctx, SUMMARY_SYSTEM, _article_prompt(fetched))
     if data is None:
         return await _settle(ctx, entry, "failed", error=reason)
-    note_path, reason = await _write_summary_note(ctx, fetched, data, canonical_identity, canonical)
+    note_path, reason = await _write_summary_note(
+        ctx, data, canonical_identity, canonical, kind="article", title=fetched.get("title") or "",
+        author=fetched.get("author") or "", published=fetched.get("published") or "", fallback="article")
+    if note_path is None:
+        return await _settle(ctx, entry, "failed", error=reason)
+    return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path)
+
+
+async def _submit_bili(ctx, url, parts, host, display):
+    """Create and fully process one entry for a Bilibili link, the article pipeline's twin.
+
+    The identity is `bili:<BV号>:p<N>` (no part means part one), so `p=2` is another
+    record and another note while a bare link and `p=1` are one. A short link has no BV
+    to check, so its fast dedup runs on the normalized link and the resolved BV identity
+    is re-checked once `bili_meta` has answered. A usable subtitle goes straight through
+    the shared summarize-and-write path; without one, the optional local transcription is
+    started (`bili_transcribe_start`) and the entry waits as `pending` with the job id -
+    this request never polls the job; a retry has to ask `bili_transcribe_status` first -
+    and a transcription that cannot even start fails the entry with both reasons."""
+    submitted = bili_identity(url)  # what the link itself says: the fast dedup
+    existing = await _find(ctx.vault, submitted)
+    if existing is not None:
+        return existing, False
+
+    meta, reason = await _bili_meta(ctx, url)
+    if meta is None:
+        # Nothing was learned about the source: file under the link's own identity, verbatim.
+        return await _file_new_entry(
+            ctx.vault, _record(submitted, url.strip(), display, "failed", error=reason, source="bili"),
+            submitted)
+
+    bvid = _meta_text(meta, "bvid")
+    page = _url_page(parts, host) or 1
+    pages = meta["pages"]
+    if not 1 <= page <= len(pages):
+        # meta answered, so the BV is authoritative even though the requested part is not;
+        # the failed entry keeps the requested identity, so a resubmission locates it
+        identity = f"bili:{bvid}:p{page}"
+        return await _file_new_entry(
+            ctx.vault,
+            _record(identity, f"https://www.bilibili.com/video/{bvid}?p={page}",
+                    _meta_text(meta, "title") or display, "failed", source="bili",
+                    error=f"分 P 不存在：链接请求第 {page} 个分 P，该视频共有 {len(pages)} 个分 P"),
+            identity)
+
+    identity = f"bili:{bvid}:p{page}"  # meta's BV and the resolved part are the authority
+    canonical = f"https://www.bilibili.com/video/{bvid}" + (f"?p={page}" if page > 1 else "")
+    if identity != submitted:
+        existing = await _find(ctx.vault, identity)
+        if existing is not None:
+            return existing, False  # the resolved source is already collected, in any lifecycle
+
+    entry, created = await _file_new_entry(
+        ctx.vault, _record(identity, canonical, _meta_text(meta, "title") or display, "processing",
+                           source="bili"), identity)
+    if not created:
+        return entry, False  # a concurrent submission claimed this source; its request settles it
+
+    video_url = f"https://www.bilibili.com/video/{bvid}"  # the part rides the explicit `page`
+    text, reason = await _bili_transcript(ctx, video_url, page)
+    if text is None:
+        job, start_reason = await _bili_transcribe_start(ctx, video_url, page)
+        if job is None:
+            return await _settle(ctx, entry, "failed",
+                                 error=f"没有可用字幕：{reason}；{start_reason}")
+        return await _settle(ctx, entry, "pending",
+                             error=f"本地转写已启动（任务 {job}），完成后重试生成摘要")
+
+    data, reason = await _summarize(ctx, VIDEO_SUMMARY_SYSTEM, _video_prompt(meta, text))
+    if data is None:
+        return await _settle(ctx, entry, "failed", error=reason)
+    note_path, reason = await _write_summary_note(
+        ctx, data, identity, canonical, kind="video", title=_meta_text(meta, "title"),
+        author=_meta_text(meta, "author"), published=_meta_text(meta, "published")[:10], fallback="video")
     if note_path is None:
         return await _settle(ctx, entry, "failed", error=reason)
     return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path)

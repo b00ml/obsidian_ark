@@ -198,9 +198,10 @@ def test_unsupported_links_and_bad_input_are_refused_without_side_effects(start_
     with httpx.Client(base_url=server.base, headers=server.headers) as http:
         kept = http.post(ENTRIES, json={"url": "https://example.com/kept/article"}).json()["entry"]
         commits_before = commit_count(server)
+        # bili links are accepted input since issue 03 (they route to the bili pipeline and
+        # are covered by test_collect_bili_serve.py); what stays here are genuinely
+        # unusable links and bodies, refused before anything is written
         bad_links = {
-            "bili_video": "https://www.bilibili.com/video/BV1xx411c7mD",
-            "bili_short": "https://b23.tv/abc123",
             "not_a_link": "not a link",
             "wrong_scheme": "ftp://example.com/file.txt",
             "empty": "",
@@ -216,10 +217,7 @@ def test_unsupported_links_and_bad_input_are_refused_without_side_effects(start_
         nonobject = http.post(ENTRIES, json=["a"]).json()
         listed = http.get(ENTRIES).json()
         commit_delta = commit_count(server) - commits_before
-    bili_message = "bilibili links are not supported yet: Collect currently accepts web article links only"
     link_message = "url must be a nonempty http(s) web link"
-    assert refusals["bili_video"] == [400, bili_message]
-    assert refusals["bili_short"] == [400, bili_message]
     assert refusals["not_a_link"] == [400, link_message]
     assert refusals["wrong_scheme"] == [400, link_message]
     assert refusals["empty"] == [400, link_message]
@@ -233,12 +231,10 @@ def test_unsupported_links_and_bad_input_are_refused_without_side_effects(start_
     assert commit_delta == 0  # refusals leave no snapshots behind
     assert save_manifest({
         "refusal_codes": {name: code for name, (code, _) in refusals.items()},
-        "bili_message": refusals["bili_video"][1],
         "existing_records_unchanged": True, "files_after_refusals": entry_stems(server),
         "commit_delta_of_refusals": commit_delta,
     }) == {
         "refusal_codes": {name: 400 for name in bad_links},
-        "bili_message": bili_message,
         "existing_records_unchanged": True, "files_after_refusals": [kept["id"]],
         "commit_delta_of_refusals": 0,
     }
