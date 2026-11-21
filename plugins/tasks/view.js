@@ -713,19 +713,19 @@ export function setup(ctx) {
       /* --------------------------------------------------------------- board -- */
       function openEditor(card, task) {
         const editor = card.querySelector('.ark-task-editor');
-      const fields = {
-        title: editor.querySelector('input.ark-task-title'),
-        start: editor.querySelector('input.ark-task-start'),
-        due: editor.querySelector('input.ark-task-due'),
-        parent: editor.querySelector('select.ark-task-parent'),
-        description: editor.querySelector('textarea.ark-task-description'),
-        tags: editor.querySelector('input.ark-task-tags'),
-      };
-      fields.title.value = task.title || '';
-      fields.start.value = task.start_at || ''; // no start_at (or null) = an empty field
-      fields.due.value = task.due_at || '';
-      fields.description.value = task.body || ''; // the backend serves the note body as `body`
-      fields.tags.value = (task.tags || []).join(', '); // the comma list as served, deduped by the backend
+        const fields = {
+          title: editor.querySelector('input.ark-task-title'),
+          start: editor.querySelector('input.ark-task-start'),
+          due: editor.querySelector('input.ark-task-due'),
+          parent: editor.querySelector('select.ark-task-parent'),
+          description: editor.querySelector('textarea.ark-task-description'),
+          tags: editor.querySelector('input.ark-task-tags'),
+        };
+        fields.title.value = task.title || '';
+        fields.start.value = task.start_at || ''; // no start_at (or null) = an empty field
+        fields.due.value = task.due_at || '';
+        fields.description.value = task.body || ''; // the backend serves the note body as `body`
+        fields.tags.value = (task.tags || []).join(', '); // the comma list as served, deduped by the backend
         const others = tasks.filter(other => other.id !== task.id);
         const options = others.map(other => {
           const option = document.createElement('option');
