@@ -37,6 +37,28 @@ const VIEW_CSS = `
 .ark-collect-search:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
 .ark-collect-select{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm);cursor:pointer}
 
+/* issue 06 category management: an inline panel under the filter row (no overlay -
+   position:fixed inside the view container is a jsdom blind spot), one row per category */
+.ark-collect-category-manage{display:flex;flex-direction:column;gap:var(--ark-space-2);border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);padding:var(--ark-space-3)}
+.ark-collect-category-rows{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-collect-category-row{display:flex;align-items:center;gap:var(--ark-space-2)}
+.ark-collect-category-name{flex:1;overflow-wrap:anywhere}
+.ark-collect-new-category{display:flex;gap:var(--ark-space-2)}
+.ark-collect-category-new-input,.ark-collect-category-rename-input{flex:1;min-width:120px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-collect-category-new-input:focus,.ark-collect-category-rename-input:focus{outline:none;border-color:var(--ark-accent)}
+
+/* issue 06 organizing editor in the detail panel: one category select, tag chips with
+   per-tag remove buttons and an add-input; bound at creation time like every other row */
+.ark-collect-detail-organize{display:flex;flex-direction:column;gap:var(--ark-space-2);border-top:1px solid var(--ark-border);padding-top:var(--ark-space-2)}
+.ark-collect-detail-category-row,.ark-collect-detail-tags-row{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-detail-field-label{color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-collect-detail-tags{display:flex;gap:var(--ark-space-1);flex-wrap:wrap;flex:1;min-width:0}
+.ark-collect-detail-tag{display:inline-flex;align-items:center;gap:2px;border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);color:var(--ark-text-muted)}
+.ark-collect-tag-remove{border:0;background:none;color:var(--ark-text-faint);cursor:pointer;padding:0;font-size:var(--ark-text-sm);line-height:1}
+.ark-collect-tag-remove:hover{color:var(--ark-danger)}
+.ark-collect-tag-input{width:110px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-collect-tag-input:focus{outline:none;border-color:var(--ark-accent)}
+
 /* entry list */
 .ark-collect-list{display:flex;flex-direction:column;gap:var(--ark-space-2)}
 .ark-collect-empty,.ark-collect-loading{margin:0;color:var(--ark-text-faint)}
@@ -181,16 +203,34 @@ export function setup(ctx) {
       for (const [value, label] of [['all', '全部状态'], ...Object.entries(STATUS_LABELS)]) {
         statusSelect.append(option(label, value));
       }
+      // issue 06: the category filter's no-filter value is the empty string - the value
+      // space must not collide with a real category name, because `all` itself is a
+      // legal category: picking it filters to that category, 「所有分类」 filters to none
+      const categorySelect = document.createElement('select');
+      categorySelect.className = 'ark-collect-select ark-collect-filter-category';
+      categorySelect.setAttribute('aria-label', '按分类筛选');
+      categorySelect.append(option('所有分类', ''));
+      const tagInput = document.createElement('input');
+      tagInput.className = 'ark-collect-search ark-collect-filter-tag';
+      tagInput.type = 'search';
+      tagInput.placeholder = '按标签筛选（逗号分隔）';
+      tagInput.setAttribute('aria-label', '按标签筛选采集条目');
       const sortSelect = document.createElement('select');
       sortSelect.className = 'ark-collect-select ark-collect-sort';
       sortSelect.setAttribute('aria-label', '排序方式');
       sortSelect.append(option('最新采集在前', 'newest'), option('按标题', 'title'));
-      filterRow.append(lifecycleSelect, searchInput, sourceSelect, statusSelect, sortSelect);
+      const manageBtn = btn('ark-collect-btn ark-collect-manage-btn', '管理分类');
+      filterRow.append(lifecycleSelect, searchInput, sourceSelect, statusSelect, categorySelect,
+        tagInput, sortSelect, manageBtn);
+
+      // the inline management panel for the category vocabulary itself
+      const managePanel = el('div', 'ark-collect-category-manage');
+      managePanel.hidden = true;
 
       const list = el('div', 'ark-collect-list');
       list.replaceChildren(el('p', 'ark-collect-loading', '正在读取采集列表…'));
       const main = el('div', 'ark-collect-main');
-      main.append(filterRow, list);
+      main.append(filterRow, managePanel, list);
       const detail = el('aside', 'ark-collect-detail');
       detail.setAttribute('aria-label', '条目详情');
       const body = el('div', 'ark-collect-body');
@@ -202,7 +242,7 @@ export function setup(ctx) {
       let entries = [];
       // the single source of truth for what the user sees: presentation modes (issue 08's
       // list/cards switch) read the same filters and selection instead of owning copies
-      const filters = { query: '', source: 'all', status: 'all', sort: 'newest' };
+      const filters = { query: '', source: 'all', status: 'all', category: '', tag: '', sort: 'newest' };
       // the lifecycle view is a sibling of the filters, not one of them: it decides which
       // part of the library is on the table, while search/source/status keep applying
       // inside every view; a stale service answer without the key still reads as active
@@ -214,18 +254,40 @@ export function setup(ctx) {
       // view's own (the PATCH answer is already terminal), and a second click while it
       // holds an id is a no-op instead of a second request
       let retryingId = null;
+      // issue 06: the category vocabulary the service keeps in its own reserved note, the
+      // management panel's visibility, and the typed drafts a refused request must keep
+      let categories = [];
+      let manageOpen = false;
+      let renamingCategory = null;
+      let renamingDraft = null;
+      let createDraft = '';
+      let tagDraft = '';
+      let tagDraftOwner = null;
+
+      // every typed tag (comma separated) must be on the entry, case-insensitively;
+      // tags are a free-form vocabulary, so the input filters live with the search
+      const wantedTags = () => filters.tag.split(/[,，]/)
+        .map(tag => tag.trim().toLowerCase()).filter(Boolean);
 
       function visibleEntries() {
         const query = filters.query.trim().toLowerCase();
+        const tagWants = wantedTags();
         const list = entries.filter(entry => {
           if (lifecycleOf(entry) !== lifecycleView) return false;
           if (filters.source !== 'all' && entry.source !== filters.source) return false;
           if (filters.status !== 'all' && entry.status !== filters.status) return false;
+          // the category filter compares the stored reference by name; an entry without
+          // the key never matches a real category, whatever the name is (even `all`)
+          if (filters.category && entry.category !== filters.category) return false;
+          if (tagWants.length) {
+            const tags = (entry.tags || []).map(tag => String(tag).toLowerCase());
+            if (!tagWants.every(want => tags.includes(want))) return false;
+          }
           if (query) {
             // one haystack per entry: joining with newlines keeps a query from
             // spanning two fields and matching a title tail plus a url head
-            const hay = [entry.title, entry.url, entry.source, SOURCE_LABELS[entry.source] || '']
-              .join('\n').toLowerCase();
+            const hay = [entry.title, entry.url, entry.source, SOURCE_LABELS[entry.source] || '',
+              entry.category || ''].concat(entry.tags || []).join('\n').toLowerCase();
             if (!hay.includes(query)) return false;
           }
           return true;
@@ -293,9 +355,15 @@ export function setup(ctx) {
             }
           };
           const head = el('div', 'ark-collect-card-head');
+          // the organizing metadata rides the card too (spec story 7): the category by
+          // its name, each tag prefixed so a tag is never mistaken for a category
+          const metaBadges = [];
+          if (entry.category) metaBadges.push(badge('category', entry.category));
+          for (const tag of entry.tags || []) metaBadges.push(badge('tag', `#${tag}`));
           head.append(el('h3', 'ark-collect-card-title', entry.title),
             badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
             badge(null, SOURCE_LABELS[entry.source] || entry.source),
+            ...metaBadges,
             el('span', 'ark-collect-card-time', formatTime(entry.created_at)));
           card.append(head, el('p', 'ark-collect-card-url', entry.url));
           if (entry.status === 'failed' && entry.error) {
@@ -381,7 +449,70 @@ export function setup(ctx) {
           }
           detail.append(noteRow);
         }
-        detail.append(lifecycleActions(entry));
+        detail.append(organizeEditor(entry), lifecycleActions(entry));
+      }
+
+      /* issue 06: the organizing editor - one category select (未分类 is the empty
+         value, a category named `all` is an ordinary option) and the tag chips, each
+         with its own remove button, plus an add input. Every control sends exactly the
+         key it edits; a refused request re-renders the editor from the unchanged local
+         state, so a fake saved value is never shown. Inputs are bound at creation time
+         (the jsdom-safe form), and the typed draft survives a re-render. */
+      function organizeEditor(entry) {
+        const box = el('div', 'ark-collect-detail-organize');
+        const catRow = el('div', 'ark-collect-detail-category-row');
+        const select = document.createElement('select');
+        select.className = 'ark-collect-select ark-collect-detail-category';
+        select.setAttribute('aria-label', '选择条目分类');
+        // a dangling reference (a hand-edited file) still shows as the stored value
+        const names = entry.category && !categories.includes(entry.category)
+          ? [...categories, entry.category] : categories;
+        select.replaceChildren(option('未分类', ''), ...names.map(name => option(name, name)));
+        select.value = entry.category || '';
+        select.onchange = () => setMeta(entry.id, { category: select.value || null }, '分类保存');
+        catRow.append(el('span', 'ark-collect-detail-field-label', '分类'), select);
+        const tagsRow = el('div', 'ark-collect-detail-tags-row');
+        const tagList = el('div', 'ark-collect-detail-tags');
+        for (const tag of entry.tags || []) {
+          const chip = el('span', 'ark-collect-detail-tag');
+          // the label sits in its own span so the chip's text stays the tag alone
+          const remove = btn('ark-collect-tag-remove', '×');
+          remove.setAttribute('aria-label', `移除标签 ${tag}`);
+          remove.onclick = () => setMeta(entry.id,
+            { tags: (entry.tags || []).filter(item => item !== tag) }, '标签保存');
+          chip.append(el('span', 'ark-collect-detail-tag-label', tag), remove);
+          tagList.append(chip);
+        }
+        if (tagDraftOwner !== entry.id) {
+          tagDraft = '';
+          tagDraftOwner = entry.id;
+        }
+        const addInput = document.createElement('input');
+        addInput.className = 'ark-collect-tag-input';
+        addInput.placeholder = '添加标签';
+        addInput.setAttribute('aria-label', '添加标签');
+        addInput.value = tagDraft;
+        addInput.oninput = () => { tagDraft = addInput.value; };
+        const add = () => {
+          const value = addInput.value.trim();
+          if (!value) return;
+          // dedup keep-order, same rule the service applies; adding an existing tag is
+          // an honest no-op request rather than a fake duplicate chip. The draft stays
+          // until set_meta answers: a refused request rebuilds the input with it.
+          setMeta(entry.id, { tags: [...new Set([...(entry.tags || []), value])] }, '标签保存');
+          addInput.value = '';
+        };
+        const addBtn = btn('ark-collect-btn ark-collect-tag-add', '添加');
+        addBtn.onclick = add;
+        addInput.onkeydown = event => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            add();
+          }
+        };
+        tagsRow.append(el('span', 'ark-collect-detail-field-label', '标签'), tagList, addInput, addBtn);
+        box.append(catRow, tagsRow);
+        return box;
       }
 
       /* the retry button for a failed or waiting record: one PATCH re-runs the source's
@@ -468,7 +599,199 @@ export function setup(ctx) {
         }
       }
 
+      /* issue 06: the metadata edit and the category vocabulary management. Every
+         mutation follows the same shape - nothing is mutated locally before the answer,
+         the service's persisted state is what the view shows, and a refusal keeps the
+         stored values plus the user's typed draft with the reason in the problem line. */
+      async function setMeta(id, changes, label) {
+        if (disposed) return;
+        problem.textContent = '';
+        notice.textContent = '';
+        try {
+          await ctx.request('/entries', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, action: 'set_meta', ...changes }),
+          });
+          if (disposed) return;
+          tagDraft = ''; // the add input is rebuilt empty on the next render
+          await load(); // the service's persisted answer is what the view shows
+        } catch (error) {
+          if (!disposed) {
+            problem.textContent = `${label}失败：${error.message}`;
+            render(); // rebuild the editor from the unchanged local state: no fake save
+          }
+        }
+      }
+
+      async function loadCategories() {
+        let result;
+        try {
+          result = await ctx.request('/categories');
+        } catch (error) {
+          // a refused or failed read keeps whatever categories are already loaded; the
+          // reason stays visible while the entries go on rendering
+          if (!disposed) problem.textContent = `分类读取失败：${error.message}`;
+          return;
+        }
+        if (disposed) return;
+        categories = result.categories || [];
+        render();
+      }
+
+      async function createCategory(value) {
+        if (disposed) return;
+        problem.textContent = '';
+        notice.textContent = '';
+        try {
+          const result = await ctx.request('/categories', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: value }),
+          });
+          if (disposed) return;
+          categories = result.categories || [];
+          createDraft = '';
+          notice.textContent = `已创建分类「${String(value).trim()}」`;
+          render();
+        } catch (error) {
+          // the typed name stays in the draft; the panel keeps the input
+          if (!disposed) problem.textContent = `分类创建失败：${error.message}`;
+        }
+      }
+
+      async function renameCategory(from, value) {
+        if (disposed) return;
+        problem.textContent = '';
+        notice.textContent = '';
+        try {
+          const result = await ctx.request('/categories', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ from, to: value }),
+          });
+          if (disposed) return;
+          categories = result.categories || [];
+          // the rename moved the references server-side: the current filter follows the
+          // same category under its new name instead of suddenly matching nothing
+          if (filters.category === from) filters.category = value;
+          renamingCategory = null;
+          renamingDraft = null;
+          notice.textContent = `已将分类「${from}」改名为「${String(value).trim()}」，相关条目已同步`;
+          render();
+          await load(); // the entries' rewritten references are what the view shows
+        } catch (error) {
+          if (!disposed) problem.textContent = `分类改名失败：${error.message}`;
+        }
+      }
+
+      async function deleteCategory(name) {
+        if (disposed) return;
+        problem.textContent = '';
+        notice.textContent = '';
+        try {
+          const result = await ctx.request('/categories', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name }),
+          });
+          if (disposed) return;
+          categories = result.categories || [];
+          let message = `已删除分类「${name}」，其下条目已变为未分类`;
+          if (filters.category === name) {
+            filters.category = ''; // a deleted category filters nothing anymore
+            message += '，已回到所有分类';
+          }
+          notice.textContent = message;
+          render();
+          await load(); // the entries' cleared references are what the view shows
+        } catch (error) {
+          if (!disposed) problem.textContent = `分类删除失败：${error.message}`;
+        }
+      }
+
+      /* the category definitions note is the single source for both filter options and
+         the management panel; the no-filter value is '' and can never collide with the
+         legal category name `all` */
+      function renderCategoryFilterOptions() {
+        const current = filters.category;
+        categorySelect.replaceChildren(option('所有分类', ''),
+          ...categories.map(name => option(name, name)));
+        categorySelect.value = categories.includes(current) ? current : '';
+        filters.category = categorySelect.value;
+      }
+
+      function renderManage() {
+        managePanel.hidden = !manageOpen;
+        if (!manageOpen) {
+          managePanel.replaceChildren();
+          return;
+        }
+        const rows = el('div', 'ark-collect-category-rows');
+        for (const name of categories) {
+          const row = el('div', 'ark-collect-category-row');
+          if (name === renamingCategory) {
+            const input = document.createElement('input');
+            input.className = 'ark-collect-category-rename-input';
+            input.setAttribute('aria-label', '新的分类名');
+            input.value = renamingDraft ?? name;
+            input.oninput = () => { renamingDraft = input.value; };
+            const save = () => renameCategory(name, input.value);
+            const saveBtn = btn('ark-collect-btn ark-collect-category-save', '保存');
+            saveBtn.onclick = save;
+            const cancelBtn = btn('ark-collect-btn ark-collect-category-cancel', '取消');
+            cancelBtn.onclick = () => {
+              renamingCategory = null;
+              renamingDraft = null;
+              renderManage();
+            };
+            input.onkeydown = event => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                save();
+              }
+            };
+            row.append(input, saveBtn, cancelBtn);
+          } else {
+            row.append(el('span', 'ark-collect-category-name', name));
+            const renameBtn = btn('ark-collect-btn ark-collect-category-rename', '改名');
+            renameBtn.onclick = () => {
+              renamingCategory = name;
+              renamingDraft = null;
+              renderManage();
+            };
+            const deleteBtn = btn('ark-collect-btn ark-collect-category-delete', '删除');
+            deleteBtn.onclick = () => deleteCategory(name);
+            row.append(renameBtn, deleteBtn);
+          }
+          rows.append(row);
+        }
+        const createRow = el('div', 'ark-collect-new-category');
+        const createInput = document.createElement('input');
+        createInput.className = 'ark-collect-category-new-input';
+        createInput.placeholder = '新分类名称';
+        createInput.setAttribute('aria-label', '新分类名称');
+        createInput.value = createDraft;
+        createInput.oninput = () => { createDraft = createInput.value; };
+        const submitCreate = () => createCategory(createInput.value);
+        const createBtn = btn('ark-collect-btn ark-collect-btn-primary ark-collect-category-create', '新建分类');
+        createBtn.onclick = submitCreate;
+        createInput.onkeydown = event => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            submitCreate();
+          }
+        };
+        createRow.append(createInput, createBtn);
+        managePanel.replaceChildren(rows, createRow,
+          el('p', 'ark-collect-hint', '分类与标签只作用于采集条目；删除分类后，其下条目变为未分类。'));
+      }
+
       function render() {
+        // the vocabulary-driven controls rebuild on every render so the options and the
+        // panel always reflect the loaded categories (and a refused request's drafts)
+        renderCategoryFilterOptions();
+        renderManage();
         const visible = visibleEntries();
         if (!loaded) return; // still loading (or a failed read): keep the placeholder
         // selection semantics: keep the selected entry while it stays visible, otherwise
@@ -534,13 +857,17 @@ export function setup(ctx) {
               }
               if (!visibleEntries().some(entry => entry.id === located.id)) {
                 // still hidden inside its view: clear exactly the obstructing filters,
-                // as before, so the record is visible again
+                // as before, so the record is visible again (the category/tag filters
+                // are part of that, and the selects re-derive on the next render)
                 filters.query = '';
                 filters.source = 'all';
                 filters.status = 'all';
+                filters.category = '';
+                filters.tag = '';
                 searchInput.value = '';
                 sourceSelect.value = 'all';
                 statusSelect.value = 'all';
+                tagInput.value = '';
                 message += switched ? `，已切换到${LIFECYCLE_LABELS[lifecycle]}视图并清除搜索与筛选条件`
                   : '，已清除搜索与筛选条件';
               } else if (switched) {
@@ -587,12 +914,29 @@ export function setup(ctx) {
         filters.status = statusSelect.value;
         render();
       };
+      categorySelect.onchange = () => {
+        filters.category = categorySelect.value;
+        render();
+      };
+      tagInput.oninput = () => {
+        filters.tag = tagInput.value;
+        render();
+      };
       sortSelect.onchange = () => {
         filters.sort = sortSelect.value;
         render();
       };
+      manageBtn.onclick = () => {
+        manageOpen = !manageOpen;
+        render();
+      };
 
-      void load();
+      // the vocabulary and the library load together; a failed categories read never
+      // blocks the entries from rendering (its reason shows in the problem line)
+      void (async () => {
+        await loadCategories();
+        await load();
+      })();
       return () => {
         disposed = true;
         submitBtn.onclick = null;
@@ -601,7 +945,10 @@ export function setup(ctx) {
         searchInput.oninput = null;
         sourceSelect.onchange = null;
         statusSelect.onchange = null;
+        categorySelect.onchange = null;
+        tagInput.oninput = null;
         sortSelect.onchange = null;
+        manageBtn.onclick = null;
       };
     },
   });

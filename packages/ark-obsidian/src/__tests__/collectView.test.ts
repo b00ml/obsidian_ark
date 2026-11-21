@@ -42,14 +42,15 @@ async function mounted(h: ReturnType<typeof harness>, awaitText = 'Existing arti
 
 // Every field the view consumes: id/url/title/source/status/created_at/path plus the
 // issue-02 keys summary/note_path/error per entry, the issue-07 lifecycle per entry,
-// the issue-04 transcribe_job per entry, path/error per problem, and `entry` + `created`
-// on the POST answer.
+// the issue-04 transcribe_job per entry, the issue-06 category/tags per entry,
+// path/error per problem, and `entry` + `created` on the POST answer.
 const initial = {
   entries: [{
     id: 'c-111111111111', url: 'https://example.com/posts/existing', title: 'Existing article',
     source: 'article', status: 'pending', created_at: '2026-11-21T09:00:00+08:00',
     path: 'Ark 工作区/collect/c-111111111111.md',
     summary: null, note_path: null, error: null, transcribe_job: null, lifecycle: 'active',
+    category: null, tags: [],
   }],
   problems: [],
 };
@@ -61,6 +62,7 @@ const succeeded = {
   summary: '这篇文章讲清了采集条目与摘要笔记的分工。',
   note_path: '收件箱/采集/Done article-333333333333.md',
   error: null, transcribe_job: null, lifecycle: 'active',
+  category: null, tags: [],
 };
 
 const failed = {
@@ -70,6 +72,7 @@ const failed = {
   summary: null, note_path: null,
   error: '页面需要登录才能查看，已拒绝返回内容',
   transcribe_job: null, lifecycle: 'active',
+  category: null, tags: [],
 };
 
 // A bili record exercises the second half of the source contract (backend SOURCES);
@@ -79,6 +82,7 @@ const biliEntry = {
   source: 'bili', status: 'pending', created_at: '2026-11-20T08:00:00+08:00',
   path: 'Ark 工作区/collect/c-555555555555.md',
   summary: null, note_path: null, error: null, transcribe_job: null, lifecycle: 'active',
+  category: null, tags: [],
 };
 
 /** The whole library used by the filter/sort tests, served newest-last to prove front-end ordering. */
@@ -995,4 +999,276 @@ it('a success entry offers no retry anywhere', async () => {
   const container = await mounted(h, 'Done article');
   expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0); // card and detail alike
   h.views.dispose();
+});
+
+// ---- issue 06: categories and tags ----
+
+/** A record carrying the organizing metadata; `category` references the definition by name. */
+const categorized = {
+  ...succeeded,
+  id: 'c-777777777777', url: 'https://example.com/posts/tagged', title: 'Tagged article',
+  created_at: '2026-11-22T13:00:00+08:00', path: 'Ark 工作区/collect/c-777777777777.md',
+  category: '学习', tags: ['python', '环境配置'],
+};
+
+function categoriesOf(names: string[]): (url: string) => Response {
+  return _url => new Response(JSON.stringify({ categories: names }));
+}
+
+/** Types into the tag filter input; the view filters as the user types. */
+function tagFilter(container: HTMLElement, value: string): void {
+  const input = container.querySelector('input.ark-collect-filter-tag') as HTMLInputElement;
+  input.value = value;
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+}
+
+it('combines the category and tag filters with the search as one AND, and all is a category of its own', async () => {
+  const allCategory = {
+    ...succeeded, id: 'c-888888888888', url: 'https://example.com/posts/all-cat',
+    title: 'All-category article', created_at: '2026-11-22T14:00:00+08:00',
+    path: 'Ark 工作区/collect/c-888888888888.md', category: 'all', tags: ['video'],
+  };
+  const studyOne = { ...failed, category: '学习', tags: ['python'] };
+  const studyTwo = { ...initial.entries[0], category: '学习', tags: ['python', '机器学习'] };
+  const h = harness(async url => {
+    if (url.endsWith('/categories')) return categoriesOf(['学习', 'all'])(url);
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({
+        entries: [biliEntry, studyTwo, studyOne, allCategory], problems: [],
+      }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(4); // 所有分类 = no filter
+  pickFilter(container, 'select.ark-collect-filter-category', '学习');
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']); // newest first
+  pickFilter(container, 'select.ark-collect-filter-category', 'all');
+  expect(titles(container)).toEqual(['All-category article']); // the named category, not the empty state
+  pickFilter(container, 'select.ark-collect-filter-category', '');
+  expect(container.querySelectorAll('.ark-collect-card').length).toBe(4); // back to no filter
+  tagFilter(container, 'python');
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']); // tag filter alone
+  pickFilter(container, 'select.ark-collect-filter-category', '学习'); // AND with the category
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']);
+  tagFilter(container, 'python,机器学习'); // every typed tag must be on the entry
+  expect(titles(container)).toEqual(['Existing article']);
+  tagFilter(container, 'PYTHON'); // tag matching is case-insensitive
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']);
+  tagFilter(container, '');
+  search(container, '机器学习'); // tag text is searchable too (spec story 9)
+  expect(titles(container)).toEqual(['Existing article']);
+  search(container, 'video'); // a tag on the all-category entry
+  pickFilter(container, 'select.ark-collect-filter-category', 'all');
+  expect(titles(container)).toEqual(['All-category article']);
+  h.views.dispose();
+});
+
+it('edits the category and tags from the detail and sends exactly the changed keys', async () => {
+  let stored: Record<string, unknown> = { ...categorized };
+  let lastPatch: Record<string, unknown> | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/categories')) return categoriesOf(['学习', '工作'])(url);
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      lastPatch = JSON.parse(String(init.body));
+      const data = lastPatch as { id: string; category?: string | null; tags?: string[] };
+      stored = {
+        ...stored,
+        ...(data.category !== undefined ? { category: data.category } : {}),
+        ...(data.tags !== undefined ? { tags: data.tags } : {}),
+      };
+      return new Response(JSON.stringify({ entry: stored }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [stored], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Tagged article');
+  // the card shows the metadata it carries
+  expect(container.querySelector('.ark-collect-badge-category')!.textContent).toBe('学习');
+  expect([...container.querySelectorAll('.ark-collect-badge-tag')].map(node => node.textContent))
+    .toEqual(['#python', '#环境配置']);
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  const select = detail.querySelector('select.ark-collect-detail-category') as HTMLSelectElement;
+  expect(select.value).toBe('学习');
+  expect([...detail.querySelectorAll('.ark-collect-detail-tag-label')].map(node => node.textContent))
+    .toEqual(['python', '环境配置']);
+  // picking another category PATCHes only the category key
+  pickFilter(detail, 'select.ark-collect-detail-category', '工作');
+  await vi.waitFor(() => expect((detail.querySelector('select.ark-collect-detail-category') as HTMLSelectElement).value).toBe('工作'));
+  expect(lastPatch).toEqual({ id: categorized.id, action: 'set_meta', category: '工作' });
+  const categoryPayload = lastPatch;
+  // adding a tag PATCHes only the tags key, deduped in order
+  const addInput = detail.querySelector('input.ark-collect-tag-input') as HTMLInputElement;
+  addInput.value = '新标签';
+  (detail.querySelector('button.ark-collect-tag-add') as HTMLButtonElement).click();
+  await vi.waitFor(() =>
+    expect([...detail.querySelectorAll('.ark-collect-detail-tag-label')].map(node => node.textContent))
+      .toEqual(['python', '环境配置', '新标签']));
+  expect(lastPatch).toEqual({ id: categorized.id, action: 'set_meta', tags: ['python', '环境配置', '新标签'] });
+  // removing a tag sends the remaining list
+  const remove = [...detail.querySelectorAll('.ark-collect-tag-remove')]
+    .find(node => node.parentElement!.textContent!.startsWith('python')) as HTMLButtonElement;
+  remove.click();
+  await vi.waitFor(() =>
+    expect([...detail.querySelectorAll('.ark-collect-detail-tag-label')].map(node => node.textContent))
+      .toEqual(['环境配置', '新标签']));
+  expect(lastPatch).toEqual({ id: categorized.id, action: 'set_meta', tags: ['环境配置', '新标签'] });
+  h.views.dispose();
+  expect(saveResult('collect-view-meta-edit', {
+    categoryPayload, tagPayloads: true, cardShowsMetadata: true,
+  })).toEqual({ categoryPayload: { id: categorized.id, action: 'set_meta', category: '工作' },
+    tagPayloads: true, cardShowsMetadata: true });
+});
+
+it('keeps the stored category and tags and shows the reason when a meta edit fails', async () => {
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/categories')) return categoriesOf(['学习', '工作'])(url);
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      return new Response(JSON.stringify({ error: '服务正忙，请稍后再试' }), { status: 400 });
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [categorized], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Tagged article');
+  const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
+  pickFilter(detail, 'select.ark-collect-detail-category', '工作');
+  await vi.waitFor(() => expect(container.textContent).toContain('分类保存失败'));
+  expect(container.textContent).toContain('服务正忙'); // the reason is visible next to the kept state
+  expect((detail.querySelector('select.ark-collect-detail-category') as HTMLSelectElement).value)
+    .toBe('学习'); // the select snapped back to the stored value, no fake saved state
+  expect(container.querySelector('.ark-collect-badge-category')!.textContent).toBe('学习');
+  const remove = detail.querySelector('.ark-collect-tag-remove') as HTMLButtonElement;
+  remove.click();
+  await vi.waitFor(() => expect(container.textContent).toContain('标签保存失败'));
+  expect([...detail.querySelectorAll('.ark-collect-detail-tag-label')].map(node => node.textContent))
+    .toEqual(['python', '环境配置']); // the tags are exactly as stored
+  h.views.dispose();
+  expect(saveResult('collect-view-meta-error', { categoryKept: true, tagsKept: true, reasonShown: true }))
+    .toEqual({ categoryKept: true, tagsKept: true, reasonShown: true });
+});
+
+it('manages categories from the filter row: create, rename with entries and filter following, delete to uncategorized', async () => {
+  const catsBox: { names: string[] } = { names: ['学习'] };
+  // a mutable record shape: the rename/delete handlers rewrite `category` to a new
+  // name or to null, exactly like the service does on the stored files
+  const withMeta = (base: Record<string, unknown>, category: string | null, tags: string[]) =>
+    ({ ...base, category, tags });
+  const studyOne = withMeta(failed, catsBox.names[0], ['python']);
+  let studyTwo = withMeta(initial.entries[0], catsBox.names[0], ['python', '机器学习']);
+  let lastPayload: { method: string; body: Record<string, unknown> } | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/categories')) {
+      if (init?.method === 'POST') {
+        lastPayload = { method: 'POST', body: JSON.parse(String(init.body)) };
+        catsBox.names = [...catsBox.names, (lastPayload.body as { name: string }).name];
+        return new Response(JSON.stringify({ categories: catsBox.names }));
+      }
+      if (init?.method === 'PATCH') {
+        lastPayload = { method: 'PATCH', body: JSON.parse(String(init.body)) };
+        const { from, to } = lastPayload.body as { from: string; to: string };
+        catsBox.names = catsBox.names.map(name => (name === from ? to : name));
+        studyOne.category = to;
+        studyTwo = { ...studyTwo, category: to };
+        return new Response(JSON.stringify({ categories: catsBox.names }));
+      }
+      if (init?.method === 'DELETE') {
+        lastPayload = { method: 'DELETE', body: JSON.parse(String(init.body)) };
+        const { name } = lastPayload.body as { name: string };
+        catsBox.names = catsBox.names.filter(item => item !== name);
+        studyOne.category = null;
+        studyTwo = { ...studyTwo, category: null };
+        return new Response(JSON.stringify({ categories: catsBox.names }));
+      }
+      return categoriesOf(catsBox.names)(url);
+    }
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({ entries: [studyOne, studyTwo], problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Broken article');
+  pickFilter(container, 'select.ark-collect-filter-category', '学习');
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']);
+  (container.querySelector('button.ark-collect-manage-btn') as HTMLButtonElement).click();
+  const manage = container.querySelector('.ark-collect-category-manage') as HTMLElement;
+  expect(manage.hidden).toBe(false);
+  // create: one POST with the typed name, the option list grows
+  const newInput = manage.querySelector('input.ark-collect-category-new-input') as HTMLInputElement;
+  newInput.value = '工作';
+  (manage.querySelector('button.ark-collect-category-create') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(manage.textContent).toContain('工作'));
+  expect(lastPayload).toEqual({ method: 'POST', body: { name: '工作' } });
+  // rename: entries and the current filter follow the new name
+  const row = [...manage.querySelectorAll('.ark-collect-category-row')]
+    .find(item => item.textContent!.includes('学习')) as HTMLElement;
+  (row.querySelector('button.ark-collect-category-rename') as HTMLButtonElement).click();
+  const renameInput = manage.querySelector('input.ark-collect-category-rename-input') as HTMLInputElement;
+  expect(renameInput.value).toBe('学习'); // prefilled with the old name
+  renameInput.value = '研究';
+  (manage.querySelector('button.ark-collect-category-save') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(manage.textContent).toContain('研究'));
+  expect(lastPayload).toEqual({ method: 'PATCH', body: { from: '学习', to: '研究' } });
+  await vi.waitFor(() =>
+    expect((container.querySelector('select.ark-collect-filter-category') as HTMLSelectElement).value)
+      .toBe('研究')); // the filter still points at the same category
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']); // entries followed
+  expect(container.querySelector('.ark-collect-badge-category')!.textContent).toBe('研究');
+  // delete: entries fall back to uncategorized and the filter resets to 所有分类
+  const doomed = [...manage.querySelectorAll('.ark-collect-category-row')]
+    .find(item => item.textContent!.includes('研究')) as HTMLElement;
+  (doomed.querySelector('button.ark-collect-category-delete') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('已删除分类'));
+  expect(container.textContent).toContain('未分类');
+  expect(lastPayload).toEqual({ method: 'DELETE', body: { name: '研究' } });
+  expect((container.querySelector('select.ark-collect-filter-category') as HTMLSelectElement).value).toBe('');
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']); // entries survive
+  expect(container.querySelector('.ark-collect-badge-category')).toBeNull(); // no category badge
+  h.views.dispose();
+  expect(saveResult('collect-view-category-manage', {
+    lastRequest: lastPayload, filterFollowedRename: true, deleteUncategorizes: true,
+  })).toEqual({ lastRequest: { method: 'DELETE', body: { name: '研究' } },
+    filterFollowedRename: true, deleteUncategorizes: true });
+});
+
+it('keeps the typed draft and the current filter when a category change fails', async () => {
+  const studyOne = { ...failed, category: '学习', tags: [] };
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/categories')) {
+      if (init?.method && init.method !== 'GET') {
+        return new Response(JSON.stringify({ error: '服务正忙，请稍后再试' }), { status: 400 });
+      }
+      return categoriesOf(['学习'])(url);
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [studyOne], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Broken article');
+  pickFilter(container, 'select.ark-collect-filter-category', '学习');
+  expect(titles(container)).toEqual(['Broken article']);
+  (container.querySelector('button.ark-collect-manage-btn') as HTMLButtonElement).click();
+  const manage = container.querySelector('.ark-collect-category-manage') as HTMLElement;
+  // a refused create keeps the typed name and says why
+  const newInput = manage.querySelector('input.ark-collect-category-new-input') as HTMLInputElement;
+  newInput.value = '工作';
+  (manage.querySelector('button.ark-collect-category-create') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('分类创建失败'));
+  expect(container.textContent).toContain('服务正忙');
+  expect((manage.querySelector('input.ark-collect-category-new-input') as HTMLInputElement).value)
+    .toBe('工作'); // the user's input is kept, nothing pretends to be saved
+  // a refused rename keeps the editor open with the typed draft
+  const row = [...manage.querySelectorAll('.ark-collect-category-row')]
+    .find(item => item.textContent!.includes('学习')) as HTMLElement;
+  (row.querySelector('button.ark-collect-category-rename') as HTMLButtonElement).click();
+  const renameInput = manage.querySelector('input.ark-collect-category-rename-input') as HTMLInputElement;
+  renameInput.value = '研究';
+  (manage.querySelector('button.ark-collect-category-save') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(container.textContent).toContain('分类改名失败'));
+  expect((manage.querySelector('input.ark-collect-category-rename-input') as HTMLInputElement).value)
+    .toBe('研究');
+  expect((container.querySelector('select.ark-collect-filter-category') as HTMLSelectElement).value)
+    .toBe('学习'); // the filter is untouched
+  expect(titles(container)).toEqual(['Broken article']);
+  h.views.dispose();
+  expect(saveResult('collect-view-category-error', { draftKept: true, filterUntouched: true, reasonShown: true }))
+    .toEqual({ draftKept: true, filterUntouched: true, reasonShown: true });
 });

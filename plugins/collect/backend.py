@@ -43,12 +43,27 @@ adopts the canonical url and title into it, exactly as a fresh submission would 
 filed them. A pending entry's recorded job is asked before anything else: done text
 flows into the shared summarize-and-write tail, a running job keeps the entry pending
 with zero writes, and a failed or lost job restarts the transcription.
+
+Issue 06 adds the organizing metadata, all Collect-local: the category definitions live
+in one reserved note (`categories.md`, a frontmatter-only list - skipped by list_entries
+like tasks' own reserved notes), and each entry references at most one category **by
+name** (`category: <名|null>`) plus free-form `tags`. Storing the name is the point: a
+rename rewrites the definitions and every referencing entry inside one request
+operation, so the references keep pointing at the same category with no id mapping to
+maintain; a delete only nulls the references - entries, tags and summary notes stay.
+`set_meta` (a PATCH action) writes only the keys the request carries (three-state:
+value / null / key omitted, per the tasks `changes` convention) and a no-op writes
+nothing. All mutating category and meta operations serialize on one in-process lock so
+a read-modify-write can never interleave with another; the git snapshot per request
+stays the undo boundary, and a refused loser keeps what it read untouched.
 """
 
+import asyncio
 import hashlib
 import json
 import re
 from datetime import datetime
+from pathlib import PurePosixPath
 from urllib.parse import parse_qsl, urlencode, unquote, urlsplit, urlunsplit
 
 import yaml
@@ -57,7 +72,19 @@ STATUSES = ("pending", "processing", "success", "failed")
 SOURCES = ("article", "bili")
 LIFECYCLES = ("active", "archived", "discarded")
 ENTRY_KEYS = ("id", "url", "title", "source", "status", "created_at",
-              "summary", "note_path", "error", "transcribe_job", "lifecycle")
+              "summary", "note_path", "error", "transcribe_job", "lifecycle",
+              "category", "tags")
+
+# The one reserved note holding the category definitions (a frontmatter-only list, in
+# creation order); list_entries skips it by name, like tasks skips its own reserved notes.
+CATEGORIES_FILE = "categories.md"
+CATEGORY_MAX_NAME = 80
+
+# Category definitions and per-entry references are read-modify-write pairs (rename
+# rewrites definitions plus every referencing entry; set_meta validates against the
+# definitions). One process serves one vault (the instance lock), so this in-process
+# lock makes those pairs atomic against each other; git snapshots remain per request.
+_META_LOCK = asyncio.Lock()
 
 # One request action per lifecycle target; `restore` is the only way back and just
 # rewrites the key - it never re-collects or rewrites the summary note. `retry` is a
@@ -275,6 +302,16 @@ def parse_entry(text, path):
     job = props.get("transcribe_job")
     if job is not None and (not isinstance(job, str) or not job.strip()):
         raise ValueError("transcribe_job must be nonempty text or null")
+    # the organizing metadata (issue 06): a category is a reference stored by name, tags
+    # are free-form vocabulary; entries written before the keys existed parse as unset
+    category = props.get("category")
+    if category is not None and (not isinstance(category, str) or not category.strip()):
+        raise ValueError("category must be nonempty text or null")
+    tags = props.get("tags")
+    if tags is None:
+        tags = []
+    elif not isinstance(tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in tags):
+        raise ValueError("tags must be a list of nonempty strings or null")
     if props["source"] == "bili":
         identity = bili_identity(props["url"])
     else:
@@ -284,7 +321,7 @@ def parse_entry(text, path):
             "created_at": created.isoformat(),
             "summary": props.get("summary"), "note_path": props.get("note_path"),
             "error": props.get("error"), "transcribe_job": job,
-            "lifecycle": lifecycle, "path": path,
+            "lifecycle": lifecycle, "category": category, "tags": tags, "path": path,
             "_identity": identity, "_created": created}
 
 
@@ -301,6 +338,8 @@ async def list_entries(vault):
     task IDs: the conflict is the problem, not one of the two notes."""
     records, problems, duplicate = {}, [], set()
     for path in vault.paths():
+        if PurePosixPath(path).name == CATEGORIES_FILE:
+            continue  # the reserved category definitions: never an entry, never a problem
         try:
             entry = parse_entry(await vault.read(vault.relative(path)), path)
         except (ValueError, yaml.YAMLError, OSError) as e:
@@ -332,7 +371,7 @@ def _record(identity, url, title, status, *, error=None, source="article"):
             "url": url, "title": title, "source": source, "status": status,
             "created_at": datetime.now().astimezone().isoformat(),
             "summary": None, "note_path": None, "error": error, "transcribe_job": None,
-            "lifecycle": "active"}
+            "lifecycle": "active", "category": None, "tags": []}
 
 
 async def _file_new_entry(vault, record, identity):
@@ -752,6 +791,171 @@ async def set_lifecycle(vault, entry_id, action):
     return {**entry, "lifecycle": target}
 
 
+def parse_meta_name(value, field):
+    """One category name: nonempty text, bounded length; refused rather than guessed.
+
+    Whitespace around a typed name is trimmed so a UI typo cannot fork a category into
+    two spellings; the inner text is kept verbatim. `all` is an ordinary legal name."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be nonempty text")
+    name = value.strip()
+    if len(name) > CATEGORY_MAX_NAME:
+        raise ValueError(f"{field} must be at most {CATEGORY_MAX_NAME} characters")
+    return name
+
+
+def parse_tags(value, field):
+    """Nonempty distinct strings in order, refused rather than guessed; `field` names it in errors.
+
+    Values are kept verbatim - never stripped or rewritten - so a hand-written
+    vocabulary survives exactly as the user spelled it; only blank (whitespace-only)
+    elements and non-string elements are refused. null means "not provided" (the
+    three-state convention: value / null / key omitted), an empty list is valid and
+    means "no tags"."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a list of nonempty strings or null")
+    tags = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field} must be a list of nonempty strings or null")
+        if item not in tags:
+            tags.append(item)
+    return tags
+
+
+def parse_category_ref(value):
+    """One entry-side category reference for set_meta: null clears, a name must be text.
+
+    Whether the name exists is checked against the definitions (inside the meta lock),
+    not here - this only refuses a reference that could never name anything."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("category must be nonempty text or null")
+    return value.strip()
+
+
+def categories_note(names):
+    """The whole definitions note: frontmatter only, no body."""
+    props = {"categories": list(names)}
+    return f"---\n{yaml.safe_dump(props, sort_keys=False, allow_unicode=True)}---\n"
+
+
+async def load_categories(vault):
+    """The stored category names in list order, or none when the file does not exist yet.
+
+    A missing file is the never-created state, not an error; a present but malformed
+    one raises - the definitions are data the user curates, and silently reading a
+    broken file as empty would invite a save that wipes it."""
+    try:
+        text = await vault.read(CATEGORIES_FILE)
+    except ValueError as e:
+        if "note not found" in str(e):
+            return []
+        raise
+    props, _ = _split(text)
+    names = props.get("categories")
+    if names is None:
+        return []
+    if not isinstance(names, list) or not all(isinstance(name, str) and name.strip() for name in names):
+        raise ValueError("categories must be a list of nonempty strings")
+    return names
+
+
+async def save_categories(vault, names):
+    """Rewrite the whole definitions note; the list is small, the file is the authority."""
+    await vault.write(CATEGORIES_FILE, categories_note(names), mode="overwrite")
+
+
+async def create_category(vault, value):
+    """Append one category name, or refuse a duplicate; creation order is the list order."""
+    async with _META_LOCK:
+        name = parse_meta_name(value, "name")
+        names = await load_categories(vault)
+        if name in names:
+            raise ValueError(f"分类已存在：{name}")
+        names.append(name)
+        await save_categories(vault, names)
+        return names
+
+
+async def rename_category(vault, old_value, new_value):
+    """Rename one category in place, following every entry reference in the same operation.
+
+    Storing references by name makes this the whole rename: rewrite the definitions,
+    then rewrite the one frontmatter key on each referencing entry - all inside this
+    request's one operation, so the snapshot that lands is the complete rename. A
+    rename to the same name is an honest no-op; a rename onto another category or
+    from an unknown name is refused before any write."""
+    async with _META_LOCK:
+        old = parse_meta_name(old_value, "from")
+        new = parse_meta_name(new_value, "to")
+        names = await load_categories(vault)
+        if old not in names:
+            raise ValueError(f"没有名为「{old}」的分类")
+        if new == old:
+            return names  # nothing to change: no write, no snapshot
+        if new in names:
+            raise ValueError(f"分类已存在：{new}")
+        names = [new if item == old else item for item in names]
+        await save_categories(vault, names)
+        for entry in (await list_entries(vault))["entries"]:
+            if entry["category"] == old:
+                await vault.set_props(f"{entry['id']}.md", {"category": new})
+        return names
+
+
+async def delete_category(vault, value):
+    """Remove one category: the definition goes, referencing entries fall back to unset.
+
+    Deleting is not deleting entries: the entries, their tags and their notes stay -
+    only the one frontmatter key is nulled, inside the same operation as the
+    definitions rewrite."""
+    async with _META_LOCK:
+        name = parse_meta_name(value, "name")
+        names = await load_categories(vault)
+        if name not in names:
+            raise ValueError(f"没有名为「{name}」的分类")
+        names = [item for item in names if item != name]
+        await save_categories(vault, names)
+        for entry in (await list_entries(vault))["entries"]:
+            if entry["category"] == name:
+                await vault.set_props(f"{entry['id']}.md", {"category": None})
+        return names
+
+
+async def set_meta(vault, entry_id, changes):
+    """Set an entry's organizing metadata, writing only the keys the request carried.
+
+    `changes` maps a key present in the request body to its parsed value (`category`:
+    a name or None to clear; `tags`: a parsed list). An entry unknown, a category not
+    in the definitions - all refusals raise before any write. When the new values
+    already sit on the record the request is a no-op: no write, no snapshot."""
+    async with _META_LOCK:
+        if not isinstance(entry_id, str) or not entry_id.strip():
+            raise ValueError("id must be a collect entry ID")
+        entry_id = entry_id.strip()
+        entry = next((item for item in (await list_entries(vault))["entries"]
+                      if item["id"] == entry_id), None)
+        if entry is None:
+            raise ValueError(f"no collect entry with id {entry_id}")
+        props = {}
+        if "category" in changes:
+            name = changes["category"]
+            if name is not None and name not in await load_categories(vault):
+                raise ValueError(f"没有名为「{name}」的分类，请先创建")
+            if entry["category"] != name:
+                props["category"] = name
+        if "tags" in changes and entry["tags"] != changes["tags"]:
+            props["tags"] = changes["tags"]
+        if not props:
+            return entry  # nothing to change: no write, no snapshot
+        await vault.set_props(f"{entry_id}.md", props)
+        return {**entry, **props}
+
+
 async def submit_entry(ctx, url, title=None):
     """Create and fully process one entry for `url`, or return the entry the source
     already has (`created=False`); duplicates never re-fetch, re-summarize or re-write.
@@ -886,6 +1090,15 @@ async def _submit_bili(ctx, url, parts, host, display):
 
 
 async def setup(ctx):
+    async def json_object(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            raise ValueError("request body must be JSON") from None
+        if not isinstance(data, dict):
+            raise ValueError("request body must be a JSON object")
+        return data
+
     async def http_list(request):
         result = await list_entries(ctx.vault)
         return {"entries": [_public(entry) for entry in result["entries"]],
@@ -894,24 +1107,14 @@ async def setup(ctx):
     ctx.http("/entries", http_list)
 
     async def http_create(request):
-        try:
-            data = await request.json()
-        except ValueError:
-            raise ValueError("request body must be JSON") from None
-        if not isinstance(data, dict):
-            raise ValueError("request body must be a JSON object")
+        data = await json_object(request)
         record, created = await submit_entry(ctx, data.get("url"), data.get("title"))
         return {"entry": _public(record), "created": created}
 
     ctx.http("/entries", http_create, method="POST")
 
     async def http_patch(request):
-        try:
-            data = await request.json()
-        except ValueError:
-            raise ValueError("request body must be JSON") from None
-        if not isinstance(data, dict):
-            raise ValueError("request body must be a JSON object")
+        data = await json_object(request)
         if data.get("action") == "retry":
             record = await retry_entry(ctx, data.get("id"))
             answer = {"entry": _public(record)}
@@ -920,12 +1123,49 @@ async def setup(ctx):
                 # says so next to the unchanged pending record
                 answer["transcribing"] = True
             return answer
+        if data.get("action") == "set_meta":
+            # three-state per key, per the tasks `changes` convention: a value sets it,
+            # null clears (category) or means no change (tags), an absent key is no change
+            if "category" not in data and "tags" not in data:
+                raise ValueError("set_meta takes category, tags, or both")
+            changes = {}
+            if "category" in data:
+                changes["category"] = parse_category_ref(data["category"])
+            if "tags" in data:
+                parsed = parse_tags(data["tags"], "tags")
+                if parsed is not None:
+                    changes["tags"] = parsed
+            record = await set_meta(ctx.vault, data.get("id"), changes)
+            return {"entry": _public(record)}
         record = await set_lifecycle(ctx.vault, data.get("id"), data.get("action"))
         return {"entry": _public(record)}
 
     # PATCH matches the tasks convention for a partial modification of one record (id in
     # the body, a whitelisted change key): the plugin route layer matches literal paths,
     # so there is no /entries/{id} template to hang a POST action on either. The route
-    # hosts both one-key moves - the lifecycle actions and the issue-04 retry, whose
-    # pipeline runs inside this request's own operation.
+    # hosts the one-key moves - the lifecycle actions, the issue-04 retry (whose pipeline
+    # runs inside this request's own operation) and the issue-06 metadata edit.
     ctx.http("/entries", http_patch, method="PATCH")
+
+    async def http_categories(request):
+        return {"categories": await load_categories(ctx.vault)}
+
+    ctx.http("/categories", http_categories)
+
+    async def http_create_category(request):
+        data = await json_object(request)
+        return {"categories": await create_category(ctx.vault, data.get("name"))}
+
+    ctx.http("/categories", http_create_category, method="POST")
+
+    async def http_rename_category(request):
+        data = await json_object(request)
+        return {"categories": await rename_category(ctx.vault, data.get("from"), data.get("to"))}
+
+    ctx.http("/categories", http_rename_category, method="PATCH")
+
+    async def http_delete_category(request):
+        data = await json_object(request)
+        return {"categories": await delete_category(ctx.vault, data.get("name"))}
+
+    ctx.http("/categories", http_delete_category, method="DELETE")
