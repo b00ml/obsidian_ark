@@ -151,6 +151,13 @@ def create_server(config: Config, *, recover: bool = True) -> ArkServer:
 def serve(config: Config) -> None:
     if config.token is None:
         sys.exit(f"no ARK_TOKEN in {config.vault / '.env'}: run `ark init` first")
+    # Recovery commits and removes old operation records. Only the vault owner can
+    # tell that these records are from a previous process, not still-active work.
+    with instance_lock(config.vault, config.port):
+        _serve_locked(config)
+
+
+def _serve_locked(config: Config) -> None:
     server = create_server(config)
     security_settings = transport_security(config.allowed_hosts)
     app = server.streamable_http_app(transport_security=security_settings, host=config.host)
@@ -185,10 +192,8 @@ def serve(config: Config) -> None:
     app.add_middleware(RequestSecurityMiddleware, settings=security_settings)
     load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
     extract.preload(config)
-    with instance_lock(config.vault, config.port):
-        # Build the index only once this process owns the vault: a refused second Core must not touch `.ark/`.
-        index.Index(config.vault).sync()
-        asyncio.run(_run(server, app, config, plugin_host))
+    index.Index(config.vault).sync()
+    asyncio.run(_run(server, app, config, plugin_host))
 
 
 async def _run(server: ArkServer, app, config: Config, plugin_host=None) -> None:

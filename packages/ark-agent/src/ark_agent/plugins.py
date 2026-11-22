@@ -476,6 +476,10 @@ class PluginContext:
         self.plugin.disposers.append(disposer)
         return disposer
 
+    async def startup(self, callback, *, summary):
+        """Run setup's initial vault writes in a plugin operation before registering jobs."""
+        return await self._scoped(callback, summary)()
+
     def _scoped(self, callback, summary):
         """Run one plugin entry as its own `plugin:<name>` operation unless a chat turn owns one.
 

@@ -1823,12 +1823,15 @@ it('a failed poll keeps the last shown state and raises no error row', async () 
 
 // --- issue 09: the service resumes the summary; templates ride the submission ---
 
-it('refreshes the service-owned result after transcription finishes without retrying from the view', async () => {
+it.each([
+  { name: 'done', job: { state: 'done' } },
+  { name: 'job:null after the service has already settled', job: null },
+])('refreshes the stored result without retrying from the view ($name)', async ({ job }) => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let patches = 0;
   let entryReads = 0;
-  const spent = { ...succeeded, title: transcribing.title, summary: '服务端生成的摘要',
-    transcribe_job: '0a1b2c3d' }; // the spent job stays as provenance
+  const spent = { ...transcribing, status: 'success', summary: '服务端生成的摘要',
+    note_path: succeeded.note_path, error: null }; // the same entry, spent job stays as provenance
   const h = harness(async (url, init) => {
     if (url.endsWith('/entries') && init?.method === 'PATCH') {
       patches += 1;
@@ -1837,7 +1840,7 @@ it('refreshes the service-owned result after transcription finishes without retr
     if (url.endsWith('/entries')) {
       return new Response(JSON.stringify({ entries: [entryReads++ ? spent : transcribing], problems: [] }));
     }
-    if (url.includes('/transcribe-status')) return jobStatus({ state: 'done' });
+    if (url.includes('/transcribe-status')) return jobStatus(job);
     throw Error(url);
   });
   const container = await mounted(h, '服务端生成的摘要');
@@ -1847,8 +1850,10 @@ it('refreshes the service-owned result after transcription finishes without retr
   expect(container.querySelector('.ark-collect-retry-btn')).toBeNull(); // success needs no retry
   expect(container.querySelector('.ark-collect-note-btn')!.textContent).toBe('打开笔记');
   expect(patches).toBe(0); // the service, not the view, owns continuation
+  expect(entryReads).toBe(2); // the pending list became stale before the status request
   h.views.dispose();
-  expect(saveResult('collect-view-service-resume', { clientPatches: patches, summaryShown: true }))
+  expect(saveResult(job === null ? 'collect-view-already-settled' : 'collect-view-service-resume',
+    { clientPatches: patches, summaryShown: true }))
     .toEqual({ clientPatches: 0, summaryShown: true });
 });
 

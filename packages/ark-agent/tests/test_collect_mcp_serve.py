@@ -34,6 +34,11 @@ def article_upstream():
 
 SUBMIT = "collect_submit"
 STATUS = "collect_status"
+STATUS_FIELDS = ("id", "title", "status", "note_path", "error", "summary")
+
+
+def status_answer(entry):
+    return {"entry": {key: entry[key] for key in STATUS_FIELDS}}
 
 
 def tool_result(server, tool, **arguments):
@@ -81,7 +86,7 @@ def test_status_reports_persisted_failure_and_refuses_unknown_id(start_serve, fa
     assert "HTTP 403" in entry["error"]
     assert entry["summary"] is None and entry["note_path"] is None
     before = commit_count(server)
-    assert tool_result(server, STATUS, id=entry["id"]) == {"entry": entry}
+    assert tool_result(server, STATUS, id=entry["id"]) == status_answer(entry)
     unknown = mcp(server, STATUS, {"id": "c-unknown"})
     assert unknown.is_error and "no collect entry with id c-unknown" in unknown.content[0].text
     with httpx.Client(base_url=server.base, headers=server.headers) as http:
@@ -101,7 +106,7 @@ def test_video_part_identity_is_shared_across_mcp_and_http(start_serve, fake_mod
     assert first["created"] and first["entry"]["status"] == "success"
     assert repeated == {"entry": first["entry"], "created": False}
     assert second["created"] and second["entry"]["id"] != first["entry"]["id"]
-    assert tool_result(server, STATUS, id=second["entry"]["id"]) == {"entry": second["entry"]}
+    assert tool_result(server, STATUS, id=second["entry"]["id"]) == status_answer(second["entry"])
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         listed = http.get(ENTRIES).json()["entries"]
         assert len(listed) == 2
@@ -117,7 +122,7 @@ def test_video_without_subtitles_returns_and_preserves_pending_status(start_serv
     entry = answer["entry"]
     assert answer["created"] and entry["status"] == "pending" and entry["transcribe_job"]
     assert entry["error"] and entry["summary"] is None and entry["note_path"] is None
-    assert tool_result(server, STATUS, id=entry["id"]) == {"entry": entry}
+    assert tool_result(server, STATUS, id=entry["id"]) == status_answer(entry)
     with httpx.Client(base_url=server.base, headers=server.headers) as http:
         assert http.get(ENTRIES).json()["entries"] == [entry]
     assert not notes(server) and not fake_model.requests

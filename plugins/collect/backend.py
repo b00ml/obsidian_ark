@@ -99,6 +99,7 @@ LIFECYCLES = ("active", "archived", "discarded")
 ENTRY_KEYS = ("id", "url", "title", "source", "status", "created_at",
               "summary", "note_path", "error", "transcribe_job", "lifecycle",
               "category", "tags", "template")
+STATUS_KEYS = ("id", "title", "status", "note_path", "error", "summary")
 
 # The one reserved note holding the category definitions (a frontmatter-only list, in
 # creation order); list_entries skips it by name, like tasks skips its own reserved notes.
@@ -1310,6 +1311,17 @@ async def _submit_bili(ctx, url, parts, host, display, template=DEFAULT_TEMPLATE
 
 
 async def setup(ctx):
+    async def recover_interrupted_transcriptions():
+        # Setup follows Core's crash recovery and precedes Collect's own scheduler
+        # and requests. No current attempt can own one of these saved claims.
+        for entry in (await list_entries(ctx.vault))["entries"]:
+            if entry["source"] == "bili" and entry["status"] == "processing" and entry["transcribe_job"]:
+                await _settle(ctx, entry, "failed", error=(
+                    "服务重启，上次转写后的处理已中断；可手动重试。"
+                    f"若中断前已写入摘要笔记，请先检查「{SUMMARY_DIR}」；"
+                    "已有摘要笔记不会被覆盖，本条目尚未关联笔记。"))
+
+    await ctx.startup(recover_interrupted_transcriptions, summary="recover interrupted transcriptions")
     ctx.schedule("resume-transcriptions", "* * * * *", lambda: _resume_transcriptions(ctx), catch_up=True)
 
     async def json_object(request):
@@ -1352,7 +1364,7 @@ async def setup(ctx):
         entry = await _entry_by_id(ctx.vault, entry_id)
         if entry is None:
             raise ValueError(f"no collect entry with id {entry_id}")
-        return {"entry": _public(entry)}
+        return {"entry": {key: entry[key] for key in STATUS_KEYS}}
 
     ctx.tools("status", status, description=(
         "Read one Collect entry by its id, including its current status and error. Read only; "
