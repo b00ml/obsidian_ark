@@ -29,8 +29,8 @@ through the `ark-bili` extension (`bili_meta`, then `bili_transcript`), and the 
 identity is `bili:<BV号>:p<N>` - an unspecified part is part one, so `p=2` is another
 record and another note. When no subtitle is usable, the optional local transcription is
 started through `bili_transcribe_start`: a started job outlives the request by minutes,
-so the entry waits in `pending` with the job id recorded for a later retry to poll
-(`bili_transcribe_status`) - this request never polls - and an unusable transcription
+so the entry waits in `pending` with the job id recorded for the service scheduler to
+check (`bili_transcribe_status`) - this request never polls - and an unusable transcription
 path fails the entry with the concrete reason. Nothing here ever writes a note without
 real text behind it.
 
@@ -149,6 +149,7 @@ BILI_HOSTS = ("bilibili.com", "b23.tv", "bili2233.cn")
 # Where summarize's link mode puts collected notes; the same convention, written through
 # the Core write boundary because it is outside this plugin's own data directory.
 SUMMARY_DIR = "收件箱/采集"
+_ENTRY_PIPELINE_LOCK = asyncio.Lock()
 
 # One system prompt for every template (issue 09): the template body - its skeleton and
 # the HTML-comment guidance inside it - is the per-template part of the prompt, so the
@@ -428,7 +429,7 @@ async def list_entries(vault):
     entries and never problems."""
     records, problems, duplicate = {}, [], set()
     for path in vault.paths():
-        if PurePosixPath(path).name == CATEGORIES_FILE:
+        if PurePosixPath(path).name in (CATEGORIES_FILE, "scheduler.md"):
             continue  # the reserved category definitions: never an entry, never a problem
         if vault.relative(path).startswith(f"{TEMPLATES_DIR}/"):
             continue  # the reserved note templates: same reserved-name treatment
@@ -833,17 +834,43 @@ async def _settle(ctx, entry, status, *, error=None, summary=None, note_path=Non
     return record  # the settled record; the submit pipeline pairs it with created=True
 
 
-async def retry_entry(ctx, entry_id):
-    """Retry one failed or pending entry: claim `processing`, re-run the source's own
-    pipeline, settle the same record; the answer is terminal, like the POST's.
+async def _resume_transcriptions(ctx):
+    """Observe waiting jobs outside the claim lock; only the original job may settle."""
+    for entry in (await list_entries(ctx.vault))["entries"]:
+        job = entry.get("transcribe_job")
+        if (entry["source"], entry["status"]) != ("bili", "pending") or not job:
+            continue
+        report, reason = await _bili_transcribe_status(ctx, job)
+        if report is not None and report["state"] == "running":
+            continue
+        if (current := await _claim_entry(ctx, entry)) is None:
+            continue
+        if _completed_transcript(report) is not None:
+            await _retry_bili(ctx, current, report, reason)
+        else:
+            failure = _transcription_failure(report, reason)
+            await _settle(ctx, current, "failed", error=f"本地转写失败：{failure}；可手动重试")
 
-    Refusals raise before any write: an unknown id, a record already successful (its
-    note exists - a retry could only build a second one), a record already claimed
-    `processing`, and an archived or discarded record (restoring is the explicit way
-    back, per the lifecycle's own rule). The `processing` claim is the concurrency gate:
-    the status check refuses a retry that read a claimed record, and the `set_props`
-    itself runs under the service's write lock, so a retry that raced past a stale
-    status loses the claim and its refusal surfaces instead of a second pipeline."""
+
+async def _claim_entry(ctx, observed):
+    """Serialize Collect claims and lifecycle changes, not extension calls or model work.
+
+    Core's operation lock protects writes in flight, but doesn't compare properties
+    after another operation commits. Compare the observed job and state under the same
+    lock as our claim so even a late failure can't overwrite a completed/new attempt.
+    """
+    async with _ENTRY_PIPELINE_LOCK:
+        current = await _entry_by_id(ctx.vault, observed["id"])
+        if (current is None or current["lifecycle"] != observed["lifecycle"]
+                or current["status"] != observed["status"]
+                or current["transcribe_job"] != observed["transcribe_job"]):
+            return None
+        await ctx.vault.set_props(f"{current['id']}.md", {"status": "processing"})
+        return current
+
+
+async def retry_entry(ctx, entry_id):
+    """Retry one failed or pending entry on its own record."""
     if not isinstance(entry_id, str) or not entry_id.strip():
         raise ValueError("id must be a collect entry ID")
     entry_id = entry_id.strip()
@@ -856,20 +883,23 @@ async def retry_entry(ctx, entry_id):
         raise ValueError("条目已成功采集，无需重试")
     if entry["status"] == "processing":
         raise ValueError("条目正在处理中，请等待本次处理完成再试")
-    if entry["source"] == "bili" and entry["status"] == "pending" and entry.get("transcribe_job"):
-        # the wait itself is the work: ask the job before claiming, so a still-running
-        # transcription costs zero writes instead of a claim it would have to undo
-        report, _ = await _bili_transcribe_status(ctx, entry["transcribe_job"])
-        if report is not None and report.get("state") == "running":
+    report, reason = None, None
+    if entry["source"] == "bili" and entry.get("transcribe_job"):
+        report, reason = await _bili_transcribe_status(ctx, entry["transcribe_job"])
+        if report is not None and report["state"] == "running":
             return {**entry, "_transcribing": True}
     try:
-        await ctx.vault.set_props(f"{entry_id}.md", {"status": "processing"})
+        current = await _claim_entry(ctx, entry)
     except ValueError as e:
-        # a concurrent retry claimed the record first; its pipeline owns the outcome
-        raise ValueError(f"条目正在处理中，重试未启动：{e}") from e
-    if entry["source"] == "bili":
-        return await _retry_bili(ctx, entry)
-    return await _retry_article(ctx, entry)
+        raise ValueError(f"重试未启动：{e}") from e
+    if current is None:
+        latest = await _entry_by_id(ctx.vault, entry_id)
+        if latest is not None and latest["status"] == "processing":
+            raise ValueError("条目正在处理中，请等待本次处理完成再试")
+        raise ValueError("条目状态已变化，请刷新后再试")
+    if current["source"] == "bili":
+        return await _retry_bili(ctx, current, report, reason)
+    return await _retry_article(ctx, current)
 
 
 async def _retry_article(ctx, entry):
@@ -896,17 +926,21 @@ async def _retry_article(ctx, entry):
     return await _finish_article(ctx, entry, fetched, canonical_identity, canonical, adopt)
 
 
-async def _retry_bili(ctx, entry):
-    """Re-run the bili pipeline for one failed or pending entry, on its own record.
+def _completed_transcript(report):
+    if report is not None and report["state"] == "done":
+        text = report.get("transcript")
+        if isinstance(text, str) and text.strip():
+            return text
+    return None
 
-    `bili_meta` re-answers first: the part check and the identity re-check mirror the
-    fresh submission, and the resolved canonical is adopted into the record. A pending
-    entry's recorded job is asked (`bili_transcribe_status`; the normal still-running
-    wait was answered before the claim with zero writes, so a running answer here means
-    the pre-claim ask could not speak and the wait is written back honestly): done text
-    flows into the shared summarize-and-write tail, and a failed, lost or unusable job
-    restarts the transcription - a started job stays pending with its new id, a refused
-    start fails with both reasons."""
+
+def _transcription_failure(report, reason):
+    failure = report.get("failure") if report is not None else None
+    return reason or failure or "任务没有返回可用文本"
+
+
+async def _retry_bili(ctx, entry, report, status_reason):
+    """Resolve video metadata and reuse the observed transcript, or restart on manual retry."""
     meta, reason = await _bili_meta(ctx, entry["url"])
     if meta is None:
         return await _settle(ctx, entry, "failed", error=reason)
@@ -930,30 +964,16 @@ async def _retry_bili(ctx, entry):
     canonical = video_url + (f"?p={page}" if page > 1 else "")
     adopt = (identity, canonical, _meta_text(meta, "title") or entry["title"])
 
-    job = entry.get("transcribe_job")
-    if job:
-        report, status_reason = await _bili_transcribe_status(ctx, job)
-        if report is not None and report.get("state") == "running":
-            # only reachable when the pre-claim ask could not answer (the normal running
-            # wait is answered before the claim, with zero writes): the claim stands, so
-            # write the wait back instead of leaving the processing state behind
-            return await _settle(ctx, entry, "pending",
-                                 error=f"本地转写仍在进行（任务 {job}），完成后重试生成摘要")
-        text = report.get("transcript") if isinstance(report, dict) else None
-        if isinstance(text, str) and text.strip():
+    if entry.get("transcribe_job"):
+        if (text := _completed_transcript(report)) is not None:
             return await _finish_video(ctx, entry, meta, text, identity, canonical, adopt)
-        failure = "任务没有返回可用文本"
-        if report is None:
-            failure = status_reason  # the job is gone (the extension restarted) or the tool broke
-        elif report.get("state") == "failed" and isinstance(report.get("failure"), str) \
-                and report["failure"].strip():
-            failure = report["failure"]
+        failure = _transcription_failure(report, status_reason)
         job, start_reason = await _bili_transcribe_start(ctx, video_url, page)
         if job is None:
             return await _settle(ctx, entry, "failed",
                                  error=f"本地转写失败：{failure}；重新启动转写失败：{start_reason}", adopt=adopt)
         return await _settle(ctx, entry, "pending", transcribe_job=job, adopt=adopt,
-                             error=f"上次转写未完成（{failure}）；已重新启动（任务 {job}），完成后重试生成摘要")
+                             error=f"上次转写未完成（{failure}）；已重新启动（任务 {job}），完成后自动生成摘要")
 
     text, reason = await _bili_transcript(ctx, video_url, page)
     if text is None:
@@ -962,11 +982,16 @@ async def _retry_bili(ctx, entry):
             return await _settle(ctx, entry, "failed",
                                  error=f"没有可用字幕：{reason}；{start_reason}", adopt=adopt)
         return await _settle(ctx, entry, "pending", transcribe_job=job, adopt=adopt,
-                             error=f"本地转写已启动（任务 {job}），完成后重试生成摘要")
+                             error=f"本地转写已启动（任务 {job}），完成后自动生成摘要")
     return await _finish_video(ctx, entry, meta, text, identity, canonical, adopt)
 
 
 async def set_lifecycle(vault, entry_id, action):
+    async with _ENTRY_PIPELINE_LOCK:
+        return await _set_lifecycle_locked(vault, entry_id, action)
+
+
+async def _set_lifecycle_locked(vault, entry_id, action):
     """Move one entry between lifecycle states, or answer the entry already in the target.
 
     The lifecycle is one frontmatter key and nothing else: the source, the processing
@@ -1280,12 +1305,14 @@ async def _submit_bili(ctx, url, parts, host, display, template=DEFAULT_TEMPLATE
             return await _settle(ctx, entry, "failed",
                                  error=f"没有可用字幕：{reason}；{start_reason}"), True
         return await _settle(ctx, entry, "pending", transcribe_job=job,
-                             error=f"本地转写已启动（任务 {job}），完成后重试生成摘要"), True
+                             error=f"本地转写已启动（任务 {job}），完成后自动生成摘要"), True
 
     return await _finish_video(ctx, entry, meta, text, identity, canonical), True
 
 
 async def setup(ctx):
+    ctx.schedule("resume-transcriptions", "* * * * *", lambda: _resume_transcriptions(ctx), catch_up=True)
+
     async def json_object(request):
         try:
             data = await request.json()
