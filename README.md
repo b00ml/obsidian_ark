@@ -122,9 +122,9 @@ uv run pytest
 
 ## 接入 AstrBot
 
-**状态：待验收。** 示例按 AstrBot v4.29.4 源码核对，没有在真实的 AstrBot 上跑过，验收清单见 [docs/acceptance-astrbot.md](docs/acceptance-astrbot.md)。通过前不标"支持"。
+**状态：待验收。** 示例按 AstrBot v4.29.4 源码核对，真实 QQ 尚未验收。先按[验收清单](docs/acceptance-astrbot.md)实测私聊隔离，失败或无法验证时保持 Ark 断开。
 
-示例在 [examples/astrbot/](examples/astrbot/)：`mcp_server.json` 是 MCP 配置（只有 `ark-core` 一个 server，用 `streamable_http` 加 `Authorization: Bearer`；采集工具由 Core 拉起扩展后一并发布），`persona.md` 是人格提示词。AstrBot 默认没有开 Computer Use，模型读不到 `SKILL.md`，所以人格提示词由 `ark-protocol`、`ask`、`summarize` 三个 Skill 的正文按固定顺序拼成；改了 Skill 后运行 `python examples/astrbot/build_persona.py` 重新生成，`test_host_examples.py` 在两边不一致时失败。部署前提（AstrBot 与 `ark serve` 同机、源码部署、不开 Computer Use）和配置步骤见 [examples/astrbot/README.md](examples/astrbot/README.md)。
+按 [AstrBot 接入示例](examples/astrbot/README.md)配置：同机 AstrBot 通过一个 Streamable HTTP MCP 连接直连 `ark-core`，在获准的 QQ 私聊使用笔记问答、Collect 和 Tasks。人格由共享 Skill 生成；单独发送文章或 B 站链接默认提交到 Collect。
 
 ## 接入 Obsidian（M2a）
 

@@ -95,7 +95,7 @@ def test_readme_manual_acceptance_lists_steps_and_release_prerequisite():
 
 
 ASTRBOT = ROOT / "examples" / "astrbot"
-SKILL_ORDER = ("ark-protocol", "ask", "summarize", "organize", "review-memory")
+SKILL_ORDER = ("ark-protocol", "ask", "collect", "summarize", "organize", "review-memory")
 
 
 def _astrbot_servers() -> dict[str, dict]:
@@ -109,7 +109,7 @@ def _skill_body(name: str) -> str:
     return match.group(1).strip()
 
 
-def test_astrbot_persona_is_the_three_skill_bodies_concatenated_in_order():
+def test_astrbot_persona_includes_the_shared_collect_workflow_in_skill_order():
     persona = (ASTRBOT / "persona.md").read_text(encoding="utf-8")
     assert persona == "\n\n".join(_skill_body(name) for name in SKILL_ORDER) + "\n"
     assert not persona.startswith("---"), "frontmatter must be stripped"
