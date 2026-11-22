@@ -1655,3 +1655,157 @@ it('tabs subdivide the status inside the archived and discarded views', async ()
   expect(container.querySelector('.ark-collect-side-link[data-view="discarded"]')!.getAttribute('aria-current')).toBe('true');
   h.views.dispose();
 });
+
+// --- transcription status polling: the wait shows what it is waiting on ---
+// The view polls the read-only status endpoint (`{"id", "job": {"state", "progress"?,
+// "failure"?}}`) with one 20s timer while a pending entry carries a recorded job; the
+// badge and the wait boxes relay the live state and never the transcript body (the
+// endpoint strips it). Timers are fake: the view starts polling at mount and each
+// advance of one period is exactly one ask.
+
+/** The status endpoint's answer for the transcribing fixture's entry. */
+const jobStatus = (job: unknown) =>
+  new Response(JSON.stringify({ id: transcribing.id, job }));
+
+const runningJob = { state: 'running', progress: { stage: '下载音频', fraction: 0.42 } };
+
+it('polls the transcription status and shows live progress in badge and wait boxes', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let polls = 0;
+  const h = harness(async url => {
+    if (url.includes('/transcribe-status')) {
+      polls += 1;
+      if (polls === 1) return jobStatus(runningJob);
+      if (polls === 2) return jobStatus({ state: 'running', progress: { stage: '排队中', fraction: null } });
+      return jobStatus({ state: 'done' });
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [transcribing], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  expect(polls).toBe(1); // the first answer lands without waiting a full period
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写中：下载音频 42%'));
+  const cardBadge = container.querySelector('.ark-collect-entry-status') as HTMLElement;
+  expect(cardBadge.textContent).toContain('转写中'); // the badge reads the polled state
+  expect(cardBadge.textContent).not.toContain('待处理');
+  expect(container.querySelector('.ark-collect-detail-pending')!.textContent).toBe('转写中：下载音频 42%');
+  expect(container.querySelector('.ark-collect-detail-summary')).toBeNull(); // no summary while it waits
+  expect(container.querySelector('.ark-collect-note-btn')).toBeNull(); // and no note to open yet
+  // one period = one ask for the whole view; a null fraction adds no percent
+  const afterFirst = polls;
+  vi.advanceTimersByTime(20000);
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写中：排队中'));
+  expect(polls).toBe(afterFirst + 1);
+  expect((container.querySelector('.ark-collect-entry-status') as HTMLElement).textContent)
+    .toContain('转写中'); // the re-rendered badge keeps the live state
+  // the finished job reads 待重试 on the badge and guides to the explicit retry, which
+  // the view never triggers on its own
+  const afterSecond = polls;
+  vi.advanceTimersByTime(20000);
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写已完成，点「重试」生成摘要'));
+  expect(polls).toBe(afterSecond + 1);
+  expect((container.querySelector('.ark-collect-entry-status') as HTMLElement).textContent)
+    .toContain('待重试');
+  expect(container.querySelector('.ark-collect-retry-btn')).not.toBeNull(); // the retry stays the explicit path
+  h.views.dispose();
+  expect(saveResult('collect-view-poll-progress', {
+    liveProgress: true, percentShown: true, doneGuidesRetry: true, singleTimer: true,
+  })).toEqual({ liveProgress: true, percentShown: true, doneGuidesRetry: true, singleTimer: true });
+});
+
+it('does not start the status timer when no pending entry carries a recorded job', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let statusCalls = 0;
+  const h = harness(async url => {
+    if (url.includes('/transcribe-status')) {
+      statusCalls += 1;
+      return jobStatus(runningJob);
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(library()));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  expect(container.textContent).toContain('待处理'); // pending entries render as before
+  vi.advanceTimersByTime(60000); // three periods: nothing polls, no timer was started
+  await Promise.resolve();
+  expect(statusCalls).toBe(0); // a pending entry without a recorded job has nothing to ask
+  h.views.dispose();
+});
+
+it('stops polling the transcription status after the view is disposed', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let statusCalls = 0;
+  const h = harness(async url => {
+    if (url.includes('/transcribe-status')) {
+      statusCalls += 1;
+      return jobStatus(runningJob);
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [transcribing], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写中：下载音频 42%')); // the first round has fully landed before the dispose
+  const afterFirst = statusCalls;
+  disposeMount?.();
+  disposeMount = null;
+  h.views.dispose();
+  vi.advanceTimersByTime(60000);
+  await Promise.resolve();
+  expect(statusCalls).toBe(afterFirst); // the timer is gone: no further ask
+});
+
+it('a failed or lost job reads as plain 待处理 again and says so in the wait box', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let polls = 0;
+  const h = harness(async url => {
+    if (url.includes('/transcribe-status')) {
+      polls += 1;
+      return jobStatus(polls === 1 ? { state: 'failed', failure: '替身转写失败' } : { state: 'lost' });
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [transcribing], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写失败：替身转写失败，可重试'));
+  expect((container.querySelector('.ark-collect-entry-status') as HTMLElement).textContent)
+    .toContain('待处理'); // a failed job is the data status again
+  vi.advanceTimersByTime(20000);
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写任务已丢失（服务重启过），点「重试」重新开始'));
+  expect((container.querySelector('.ark-collect-entry-status') as HTMLElement).textContent)
+    .toContain('待处理'); // and so is a lost one
+  expect(container.querySelector('.ark-collect-detail-pending')!.textContent)
+    .toBe('转写任务已丢失（服务重启过），点「重试」重新开始');
+  h.views.dispose();
+  expect(saveResult('collect-view-poll-failed-lost', { failedReason: true, lostHint: true }))
+    .toEqual({ failedReason: true, lostHint: true });
+});
+
+it('a failed poll keeps the last shown state and raises no error row', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let polls = 0;
+  const h = harness(async url => {
+    if (url.includes('/transcribe-status')) {
+      polls += 1;
+      return polls === 1 ? jobStatus(runningJob)
+        : new Response(JSON.stringify({ error: 'service restarted' }), { status: 500 });
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [transcribing], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写中：下载音频 42%'));
+  vi.advanceTimersByTime(20000);
+  await vi.waitFor(() => expect(polls).toBe(2)); // the failing round happened
+  expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写中：下载音频 42%'); // the last shown state stays
+  expect(container.querySelector('.ark-collect-problem')!.textContent).toBe(''); // no error row
+  expect(container.textContent).not.toContain('service restarted');
+  h.views.dispose();
+});

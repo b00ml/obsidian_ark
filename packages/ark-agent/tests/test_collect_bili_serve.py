@@ -15,6 +15,8 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 import httpx
@@ -26,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ark-bili" / "tests
 import fake_bilibili  # noqa: E402  the shared deterministic Bilibili upstream scenes
 
 ENTRIES = "/v1/plugins/collect/entries"
+STATUS = "/v1/plugins/collect/transcribe-status"
 COLLECT_DIR = "Ark 工作区/collect"
 NOTES_DIR = "收件箱/采集"
 
@@ -77,10 +80,15 @@ def upstream():
         yield fake
 
 
-def start_collect(start_serve, fake_model, upstream, *, transcriber=None, files=None):
+def start_collect(start_serve, fake_model, upstream, *, transcriber=None, files=None, stub=None):
     env = ENV + f"ARK_BILI_UPSTREAM={upstream.url}\n"
     extra = dict(files or {})
-    if transcriber is not None:
+    if stub is not None:
+        # a named stand-in the test shapes itself (gated, failing...): (module, source)
+        name, source = stub
+        extra[f"{name}.py"] = source
+        env += f"ARK_BILI_TRANSCRIBER={name}:transcribe\n"
+    elif transcriber is not None:
         extra["collect_transcriber_stub.py"] = TRANSCRIBER_STUB
         env += f"ARK_BILI_TRANSCRIBER={transcriber}\n"
     return start_serve(
@@ -236,6 +244,9 @@ def test_short_link_lands_on_the_resolved_bv_identity(start_serve, fake_model, u
     }
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("yt_dlp") is not None and importlib.util.find_spec("faster_whisper") is not None,
+    reason="the optional transcribe extra is installed here, so bili_transcribe_start would not fail")
 def test_no_subtitle_and_unusable_transcription_keep_a_failed_entry(start_serve, fake_model, upstream, save_manifest):
     fake_model.content = MODEL_REPLY  # must never be reached: there is no text to summarize
     server = start_collect(start_serve, fake_model, upstream)
@@ -407,3 +418,243 @@ def test_started_transcription_leaves_the_entry_pending_with_its_job(start_serve
         "summary": None, "note_path": None, "commit_delta": 1,
         "note_files": [], "model_calls": 0,
     }
+
+
+# --- issue: the read-only transcription status endpoint (the view's polling target) ---
+# `GET /transcribe-status?id=<entry id>` answers one pending entry's recorded job state
+# for the frontend's wait display: running with the extension's own stage and fraction,
+# done with the state alone (the transcript body stays for the retry pipeline), failed
+# with its reason, lost when the extension no longer knows the job. A pure read: it
+# writes nothing and commits nothing, however often it is asked.
+
+# Stand-ins shaped by the test: a gated transcription that keeps the job running with its
+# progress until the gate file appears, and one that always fails.
+GATED_MODULE = "collect_gated_transcriber"
+FAILING_MODULE = "collect_failing_transcriber"
+
+
+def gated_stub(gate):
+    return (
+        "import time\n"
+        "from pathlib import Path\n"
+        f"GATE = Path(r'{gate.as_posix()}')\n"
+        "def transcribe(request, progress):\n"
+        "    progress('转写中', 0.5)\n"
+        "    while not GATE.exists():\n"
+        "        time.sleep(0.05)\n"
+        "    return [{'from': 1.0, 'content': '替身转写的文本'}]\n"
+    )
+
+
+FAILING_STUB = (
+    "def transcribe(request, progress):\n"
+    "    raise RuntimeError('替身转写失败')\n"
+)
+
+
+def status(http, entry_id):
+    response = http.get(STATUS, params={"id": entry_id})
+    return response.status_code, response.json()
+
+
+def poll_status_until(http, entry_id, predicate, *, deadline_seconds=15):
+    """Ask the status endpoint until the answer matches `predicate`; the stand-in
+    transcriber thread runs alongside the test, so its states arrive within its own
+    ticks - the polling loop here is the test's, never the service's."""
+    deadline = time.monotonic() + deadline_seconds
+    while True:
+        code, answer = status(http, entry_id)
+        if predicate(answer):
+            return code, answer
+        if time.monotonic() > deadline:
+            raise AssertionError(f"the transcription status never matched: {answer}")
+        time.sleep(0.05)
+
+
+def manual_pending_entry(entry_id, job):
+    """A hand-written pending entry, for the shapes the pipeline cannot produce itself:
+    a pending record with no job key, and one with a job while no extension is enabled."""
+    props = {
+        "id": entry_id, "url": "https://www.bilibili.com/video/BV1manual001",
+        "title": "手动等待条目", "source": "bili", "status": "pending",
+        "created_at": "2026-11-22T09:00:00+08:00",
+        "summary": None, "note_path": None,
+        "error": "本地转写已启动（任务 manualjob01），完成后重试生成摘要",
+    }
+    if job is not None:
+        props["transcribe_job"] = job
+    props.update({"lifecycle": "active", "category": None, "tags": []})
+    return f"---\n{yaml.safe_dump(props, sort_keys=False, allow_unicode=True)}---\n"
+
+
+def test_transcribe_status_reports_running_progress_and_writes_nothing(
+        start_serve, fake_model, upstream, save_manifest):
+    fake_model.content = MODEL_REPLY  # must never be reached: a status ask is a pure read
+    with tempfile.TemporaryDirectory() as tmp:
+        gate = Path(tmp) / "gate"  # never opened: the job keeps running with its progress
+        server = start_collect(start_serve, fake_model, upstream,
+                               stub=(GATED_MODULE, gated_stub(gate)))
+        with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+            entry = http.post(
+                ENTRIES, json={"url": f"https://www.bilibili.com/video/{fake_bilibili.BV_NONE}"}).json()["entry"]
+            entry_id = entry["id"]
+            assert entry["status"] == "pending" and entry["transcribe_job"]
+            before = commit_count(server)
+            code, answer = poll_status_until(
+                http, entry_id,
+                lambda a: bool(a["job"]) and a["job"]["state"] == "running"
+                and a["job"]["progress"] and a["job"]["progress"]["stage"] == "转写中")
+            delta = commit_count(server) - before
+            again_code, again = status(http, entry_id)
+            delta_again = commit_count(server) - before - delta
+            listed = http.get(ENTRIES).json()["entries"]
+    assert code == 200 and again_code == 200
+    assert answer["id"] == entry_id and again["id"] == entry_id
+    job = answer["job"]
+    assert job["state"] == "running"
+    assert job["progress"] == {"stage": "转写中", "fraction": 0.5}  # the extension's own report, as-is
+    assert "transcript" not in job  # the body never rides the status answer
+    assert delta == 0 and delta_again == 0  # a pure read: no write, no snapshot, however often it polls
+    assert [item["id"] for item in listed] == [entry_id] and listed[0]["status"] == "pending"
+    assert notes(server) == [] and len(fake_model.requests) == 0
+    assert save_manifest({
+        "state": job["state"], "progress": job["progress"],
+        "transcript_stripped": "transcript" not in job,
+        "commit_delta": delta, "commit_delta_of_second_ask": delta_again,
+        "note_files": notes(server), "model_calls": len(fake_model.requests),
+    }) == {
+        "state": "running", "progress": {"stage": "转写中", "fraction": 0.5},
+        "transcript_stripped": True,
+        "commit_delta": 0, "commit_delta_of_second_ask": 0,
+        "note_files": [], "model_calls": 0,
+    }
+
+
+def test_transcribe_status_of_a_finished_job_answers_state_alone(
+        start_serve, fake_model, upstream, save_manifest):
+    fake_model.content = MODEL_REPLY  # must never be reached: the status ask is a pure read
+    with tempfile.TemporaryDirectory() as tmp:
+        gate = Path(tmp) / "gate"
+        server = start_collect(start_serve, fake_model, upstream,
+                               stub=(GATED_MODULE, gated_stub(gate)))
+        with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+            entry_id = http.post(
+                ENTRIES, json={"url": f"https://www.bilibili.com/video/{fake_bilibili.BV_NONE}"}).json()["entry"]["id"]
+            gate.write_text("open", encoding="utf-8")  # the stand-in finishes at last
+            before = commit_count(server)
+            code, answer = poll_status_until(
+                http, entry_id, lambda a: bool(a["job"]) and a["job"]["state"] == "done")
+            delta = commit_count(server) - before
+    assert code == 200
+    assert answer["job"] == {"state": "done"}  # the state alone: no transcript, no progress
+    assert delta == 0
+    assert notes(server) == [] and len(fake_model.requests) == 0  # the text stays for the retry pipeline
+    assert save_manifest({
+        "job": answer["job"], "commit_delta": delta,
+        "note_files": notes(server), "model_calls": len(fake_model.requests),
+    }) == {
+        "job": {"state": "done"}, "commit_delta": 0,
+        "note_files": [], "model_calls": 0,
+    }
+
+
+def test_transcribe_status_of_a_failed_job_carries_the_reason(
+        start_serve, fake_model, upstream, save_manifest):
+    fake_model.content = MODEL_REPLY  # must never be reached
+    server = start_collect(start_serve, fake_model, upstream,
+                           stub=(FAILING_MODULE, FAILING_STUB))
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        entry_id = http.post(
+            ENTRIES, json={"url": f"https://www.bilibili.com/video/{fake_bilibili.BV_NONE}"}).json()["entry"]["id"]
+        before = commit_count(server)
+        code, answer = poll_status_until(
+            http, entry_id, lambda a: bool(a["job"]) and a["job"]["state"] == "failed")
+        delta = commit_count(server) - before
+    assert code == 200
+    assert answer["job"] == {"state": "failed", "failure": "替身转写失败"}  # the tool's own reason
+    assert delta == 0
+    assert notes(server) == [] and len(fake_model.requests) == 0
+    assert save_manifest({
+        "job": answer["job"], "commit_delta": delta,
+        "note_files": notes(server), "model_calls": len(fake_model.requests),
+    }) == {
+        "job": {"state": "failed", "failure": "替身转写失败"}, "commit_delta": 0,
+        "note_files": [], "model_calls": 0,
+    }
+
+
+def test_transcribe_status_after_a_restart_reports_the_lost_job(
+        start_serve, fake_model, upstream, save_manifest):
+    fake_model.content = MODEL_REPLY
+    with tempfile.TemporaryDirectory() as tmp:
+        gate = Path(tmp) / "gate"  # never opened: the job is still running when the restart lands
+        server = start_collect(start_serve, fake_model, upstream,
+                               stub=(GATED_MODULE, gated_stub(gate)))
+        with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+            entry_id = http.post(
+                ENTRIES, json={"url": f"https://www.bilibili.com/video/{fake_bilibili.BV_NONE}"}).json()["entry"]["id"]
+            server.restart()  # the extension's in-memory jobs die with the old process
+            before = commit_count(server)
+            code, answer = status(http, entry_id)
+            delta = commit_count(server) - before
+    assert code == 200  # an unknown job is a state of the wait, never a 500
+    assert answer == {"id": entry_id, "job": {"state": "lost"}}
+    assert delta == 0
+    assert save_manifest({"job": answer["job"], "commit_delta": delta}) == {
+        "job": {"state": "lost"}, "commit_delta": 0}
+
+
+def test_transcribe_status_boundaries_answer_without_touching_the_vault(
+        start_serve, fake_model, upstream, save_manifest):
+    fake_model.content = MODEL_REPLY
+    server = start_collect(start_serve, fake_model, upstream, files={
+        f"{COLLECT_DIR}/c-pendingnojob01.md": manual_pending_entry("c-pendingnojob01", None)})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        failed = http.post(
+            ENTRIES, json={"url": f"https://www.bilibili.com/video/{fake_bilibili.BV_GONE}"}).json()["entry"]
+        assert failed["status"] == "failed" and failed["transcribe_job"] is None
+        before = commit_count(server)
+        failed_code, failed_answer = status(http, failed["id"])
+        nojob_code, nojob_answer = status(http, "c-pendingnojob01")
+        unknown_code, unknown = status(http, "c-doesnotexist0")
+        blank_code, blank = status(http, "   ")
+        missing_response = http.get(STATUS)  # no id query parameter at all
+        missing_code, missing = missing_response.status_code, missing_response.json()
+        delta = commit_count(server) - before
+        listed = {item["id"]: item["status"] for item in http.get(ENTRIES).json()["entries"]}
+    assert failed_code == 200 and failed_answer == {"id": failed["id"], "job": None}  # not a wait
+    assert nojob_code == 200 and nojob_answer == {"id": "c-pendingnojob01", "job": None}  # no job recorded
+    assert unknown_code == 400 and unknown["error"] == "no collect entry with id c-doesnotexist0"
+    assert blank_code == 400 and missing_code == 400
+    assert blank["error"] == missing["error"] == "id must be a collect entry ID"
+    assert delta == 0  # every boundary answer, refusals included, writes nothing
+    assert listed == {failed["id"]: "failed", "c-pendingnojob01": "pending"}
+    assert len(fake_model.requests) == 0
+    assert save_manifest({
+        "answers": {"failed": failed_answer, "no_job": nojob_answer,
+                    "unknown": unknown_code, "blank": blank_code, "missing": missing_code},
+        "commit_delta": delta, "states_kept": listed,
+    }) == {
+        "answers": {"failed": {"id": failed["id"], "job": None},
+                    "no_job": {"id": "c-pendingnojob01", "job": None},
+                    "unknown": 400, "blank": 400, "missing": 400},
+        "commit_delta": 0,
+        "states_kept": {failed["id"]: "failed", "c-pendingnojob01": "pending"},
+    }
+
+
+def test_transcribe_status_without_the_extension_answers_job_null(start_serve, fake_model, save_manifest):
+    fake_model.content = MODEL_REPLY
+    server = start_serve(
+        toml='[plugins]\nenabled = ["collect"]\n' + CORE_TOML.format(api_base=fake_model.api_base),
+        env=ENV,
+        files={f"{COLLECT_DIR}/c-pendingjob01.md": manual_pending_entry("c-pendingjob01", "manualjob01")})
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        before = commit_count(server)
+        code, answer = status(http, "c-pendingjob01")
+        delta = commit_count(server) - before
+    assert code == 200  # no ark-bili: there is no live source to ask, and that is not an error
+    assert answer == {"id": "c-pendingjob01", "job": None}
+    assert delta == 0
+    assert save_manifest({"job": answer["job"], "commit_delta": delta}) == {
+        "job": None, "commit_delta": 0}

@@ -44,6 +44,14 @@ filed them. A pending entry's recorded job is asked before anything else: done t
 flows into the shared summarize-and-write tail, a running job keeps the entry pending
 with zero writes, and a failed or lost job restarts the transcription.
 
+The wait also has a read-only side the view can show the user while it lasts:
+`GET /transcribe-status?id=<entry id>` answers one pending entry's recorded job state
+(`running` with the extension's own stage and fraction, `done` with the state alone -
+the transcript body stays for the retry pipeline - `failed` with its reason, `lost`
+when the extension no longer knows the job), or `job: null` when there is no live
+wait. It writes nothing and commits nothing; the extension's memory is the only state
+it touches.
+
 Issue 06 adds the organizing metadata, all Collect-local: the category definitions live
 in one reserved note (`categories.md`, a frontmatter-only list - skipped by list_entries
 like tasks' own reserved notes), and each entry references at most one category **by
@@ -1149,6 +1157,47 @@ async def setup(ctx):
     # hosts the one-key moves - the lifecycle actions, the issue-04 retry (whose pipeline
     # runs inside this request's own operation) and the issue-06 metadata edit.
     ctx.http("/entries", http_patch, method="PATCH")
+
+    async def http_transcribe_status(request):
+        entry_id = (request.query_params.get("id") or "").strip()
+        if not entry_id:
+            raise ValueError("id must be a collect entry ID")
+        entry = await _entry_by_id(ctx.vault, entry_id)
+        if entry is None:
+            raise ValueError(f"no collect entry with id {entry_id}")
+        job = entry.get("transcribe_job")
+        if entry["status"] != "pending" or not job:
+            # only a pending wait carries a live job; anything else has no state to ask
+            return {"id": entry_id, "job": None}
+        report, reason = await _bili_transcribe_status(ctx, job)
+        if report is None:
+            # the tool's stable unknown-tool shape means the extension is off - there is
+            # no live source to ask; any other failure is the tool's own error text, and
+            # a status ask can only fail that way when the job is gone (the extension
+            # restarted and lost its in-memory job), which the frontend reads as `lost`
+            # rather than a 500
+            if reason.startswith("视频采集扩展未启用"):
+                return {"id": entry_id, "job": None}
+            return {"id": entry_id, "job": {"state": "lost"}}
+        answer = {"id": entry_id, "job": {"state": report["state"]}}
+        if report["state"] == "running":
+            # progress rides as-is (stage + fraction); the transcript never does: a done
+            # answer carries the state alone and the text stays for the retry pipeline
+            progress = report.get("progress")
+            answer["job"]["progress"] = progress if isinstance(progress, dict) else None
+        elif report["state"] == "failed":
+            failure = report.get("failure")
+            if isinstance(failure, str) and failure.strip():
+                answer["job"]["failure"] = failure
+        return answer
+
+    # GET /transcribe-status is the read-only side of the transcription wait (id as a
+    # query parameter - the route layer matches literal paths, query strings never
+    # participate): the Obsidian view polls it while a pending entry's recorded job
+    # runs, so the wait shows its live stage and fraction. Pure read: it opens an
+    # operation like every request, but writes nothing and commits nothing, and the
+    # transcript body stays behind this endpoint for the retry pipeline to consume.
+    ctx.http("/transcribe-status", http_transcribe_status)
 
     async def http_categories(request):
         return {"categories": await load_categories(ctx.vault)}

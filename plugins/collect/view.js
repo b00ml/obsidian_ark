@@ -281,6 +281,11 @@ function option(label, value) {
 
 const STATUS_LABELS = { pending: '待处理', processing: '处理中', success: '成功', failed: '失败' };
 const SOURCE_LABELS = { article: '网页', bili: 'B 站' };
+/* the transcription wait's polled states: a pending entry's recorded job reads 转写中
+   while it runs and 待重试 once the text is in (the summary stays an explicit retry,
+   never an automatic one); failed and lost read as plain 待处理 again - the data status
+   stays `pending` for counts and filters either way */
+const JOB_BADGE_LABELS = { running: '转写中', done: '待重试' };
 // issue 07: the lifecycle is the entry's own frontmatter key, answered on every record;
 // the main list is the active view and archived/discarded get their own views
 const LIFECYCLE_LABELS = { active: '主列表', archived: '已归档', discarded: '已丢弃' };
@@ -511,6 +516,15 @@ export function setup(ctx) {
       // view's own (the PATCH answer is already terminal), and a second click while it
       // holds an id is a no-op instead of a second request
       let retryingId = null;
+      /* the transcription wait's polled side: one 20s timer for the whole view (never
+         per entry) asks the read-only status endpoint for every loaded pending entry
+         with a recorded job, and the answers land in `jobStates` (id -> {job, state,
+         stage, fraction, failure, at}). This is the frontend asking about a job the
+         user started, only while the view is mounted; the service itself never polls
+         in the background and no request ever waits on the job. */
+      let pollTimer = null;
+      let polling = false;
+      const jobStates = new Map();
       // issue 06: the category vocabulary the service keeps in its own reserved note, the
       // management panel's visibility, and the typed drafts a refused request must keep
       let categories = [];
@@ -781,9 +795,42 @@ export function setup(ctx) {
         return node;
       }
 
+      /* the recorded job's polled state, or null while nothing is known: only a pending
+         entry with a recorded job can have one, and a job id that changed (a retry
+         restarted the transcription) invalidates the polled state of the old job */
+      function transcribeState(entry) {
+        if (entry.status !== 'pending' || !entry.transcribe_job) return null;
+        const state = jobStates.get(entry.id);
+        return state && state.job === entry.transcribe_job ? state : null;
+      }
+
+      /* the status readout's label: a polled running job reads 转写中, a finished one
+         待重试; failed, lost and never-polled pending entries keep the data status */
+      function statusText(entry) {
+        const job = transcribeState(entry);
+        return (job && JOB_BADGE_LABELS[job.state]) || STATUS_LABELS[entry.status] || entry.status;
+      }
+
+      /* the wait box's text: the service's static message until the first poll answers,
+         then the live progress - running names the stage (plus a percent when the
+         extension reports a fraction), done guides to the explicit retry, failed and
+         lost explain and point at the same retry */
+      function waitText(entry) {
+        const job = transcribeState(entry);
+        if (!job) return entry.error;
+        if (job.state === 'running') {
+          const percent = typeof job.fraction === 'number' && Number.isFinite(job.fraction)
+            ? ` ${Math.round(job.fraction * 100)}%` : '';
+          return `转写中：${job.stage || '排队中'}${percent}`;
+        }
+        if (job.state === 'done') return '转写已完成，点「重试」生成摘要';
+        if (job.state === 'failed') return `转写失败：${job.failure || '原因未知'}，可重试`;
+        if (job.state === 'lost') return '转写任务已丢失（服务重启过），点「重试」重新开始';
+        return entry.error;
+      }
+
       function statusMark(entry) {
-        const node = el('span', `ark-collect-entry-status ${entry.status}`,
-          STATUS_LABELS[entry.status] || entry.status);
+        const node = el('span', `ark-collect-entry-status ${entry.status}`, statusText(entry));
         const dot = el('i', 'ark-collect-status-dot');
         dot.setAttribute('aria-hidden', 'true');
         node.prepend(dot);
@@ -897,10 +944,12 @@ export function setup(ctx) {
         if (entry.status === 'failed' && entry.error) {
           // the service's concrete reason, never a fabricated summary
           body.append(el('p', 'ark-collect-card-error', `失败原因：${entry.error}`));
-        } else if (entry.status === 'pending' && entry.error) {
+        } else if (entry.status === 'pending') {
           // an async wait (a started local transcription): the service's own message
-          // says what is going on; the card claims neither a summary nor a note
-          body.append(el('p', 'ark-collect-card-pending', entry.error));
+          // until the first poll answers, then the live progress; the card claims
+          // neither a summary nor a note while the wait lasts
+          const wait = waitText(entry);
+          if (wait) body.append(el('p', 'ark-collect-card-pending', wait));
         } else if (entry.status === 'success' && entry.summary) {
           body.append(el('p', 'ark-collect-card-summary', entry.summary));
         }
@@ -986,7 +1035,7 @@ export function setup(ctx) {
         sourceRowNode.append(sourceMark(entry), el('span', 'ark-collect-detail-host', host || entry.url));
 
         const meta = el('div', 'ark-collect-detail-meta');
-        meta.append(el('span', null, STATUS_LABELS[entry.status] || entry.status),
+        meta.append(el('span', null, statusText(entry)),
           el('span', null, '·'),
           el('span', null, SOURCE_LABELS[entry.source] || entry.source));
         if (lifecycleOf(entry) !== 'active') {
@@ -1001,9 +1050,11 @@ export function setup(ctx) {
         if (entry.status === 'failed' && entry.error) {
           // the service's concrete reason; a failed record never shows a summary here
           detail.append(el('p', 'ark-collect-detail-error', `失败原因：${entry.error}`));
-        } else if (entry.status === 'pending' && entry.error) {
-          // an async wait: the service's message verbatim, still no summary and no note
-          detail.append(el('p', 'ark-collect-detail-pending', entry.error));
+        } else if (entry.status === 'pending') {
+          // an async wait: the service's message until the first poll answers, then the
+          // live progress - still no summary and no note while the wait lasts
+          const wait = waitText(entry);
+          if (wait) detail.append(el('p', 'ark-collect-detail-pending', wait));
         } else if (entry.status === 'success') {
           detail.append(el('p', 'ark-collect-detail-summary-heading', '摘要笔记'));
           if (entry.summary) detail.append(el('p', 'ark-collect-detail-summary', entry.summary));
@@ -1340,6 +1391,71 @@ export function setup(ctx) {
         refocusSidebar();
       }
 
+      /* ---- transcription status polling: the wait must show what it is waiting on ----
+         One timer for the whole view asks the read-only status endpoint for every loaded
+         pending entry with a recorded job; each answer updates `jobStates` and one
+         render. A failed poll (network, a 400) keeps the last shown state and raises no
+         error row - this is enhancement data over the service's static wait message,
+         never load-bearing. `load()` re-estimates the timer after every successful read,
+         so it starts and stops with the entries actually loaded. */
+
+      const POLL_MS = 20000; // a transcription runs for minutes; seconds of lag are fine
+
+      function waitingEntries() {
+        return entries.filter(entry => entry.status === 'pending' && entry.transcribe_job);
+      }
+
+      async function pollTranscribe() {
+        if (disposed || polling) return; // one poll round at a time, never overlapping
+        const waiting = waitingEntries();
+        if (!waiting.length) return;
+        polling = true;
+        let changed = false;
+        try {
+          for (const entry of waiting) {
+            let result;
+            try {
+              result = await ctx.request(`/transcribe-status?id=${encodeURIComponent(entry.id)}`);
+            } catch (error) {
+              continue; // a failed poll keeps the last state; no error row, no noise
+            }
+            if (disposed) return;
+            const job = result && result.job;
+            if (!job || typeof job.state !== 'string') continue; // job:null: nothing new
+            const next = {
+              job: entry.transcribe_job,
+              state: job.state,
+              stage: job.progress && typeof job.progress.stage === 'string'
+                ? job.progress.stage : null,
+              fraction: job.progress && typeof job.progress.fraction === 'number'
+                ? job.progress.fraction : null,
+              failure: typeof job.failure === 'string' && job.failure ? job.failure : null,
+              at: Date.now(),
+            };
+            const previous = jobStates.get(entry.id);
+            if (previous && previous.job === next.job && previous.state === next.state
+              && previous.stage === next.stage && previous.fraction === next.fraction
+              && previous.failure === next.failure) continue; // unchanged: no re-render
+            jobStates.set(entry.id, next);
+            changed = true;
+          }
+        } finally {
+          polling = false;
+        }
+        if (changed && !disposed) render();
+      }
+
+      function syncPolling() {
+        const needed = !disposed && waitingEntries().length > 0;
+        if (needed && pollTimer === null) {
+          pollTimer = setInterval(() => { void pollTranscribe(); }, POLL_MS);
+          void pollTranscribe(); // the first answer lands without waiting a full period
+        } else if (!needed && pollTimer !== null) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+
       async function load() {
         let result;
         try {
@@ -1360,6 +1476,7 @@ export function setup(ctx) {
         loaded = true;
         problemsBox.replaceChildren(...(result.problems || []).map(issue => el('p', null, `${issue.path}：${issue.error}`)));
         render();
+        syncPolling(); // the wait timer follows the loaded entries, not the mount moment
       }
 
       async function submit() {
@@ -1517,6 +1634,10 @@ export function setup(ctx) {
       })();
       return () => {
         disposed = true;
+        if (pollTimer !== null) { // the wait timer never outlives the view
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
         // the layer flag is a class on the shell-owned container: the disposer reclaims it
         container.classList.remove('ark-collect-detail-open');
         submitBtn.onclick = null;
