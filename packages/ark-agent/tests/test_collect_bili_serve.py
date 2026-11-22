@@ -95,12 +95,18 @@ def start_collect(start_serve, fake_model, upstream, *, transcriber=None, files=
     elif transcriber is not None:
         extra["collect_transcriber_stub.py"] = TRANSCRIBER_STUB
         env += f"ARK_BILI_TRANSCRIBER={transcriber}\n"
-    return start_serve(
+    server = start_serve(
         toml='extensions = ["ark-bili"]\n[plugins]\nenabled = ["collect"]\n'
              + CORE_TOML.format(api_base=fake_model.api_base),
         env=env,
         files=extra,
     )
+    scheduler_note = server.vault / COLLECT_DIR / "scheduler.md"
+    deadline = time.monotonic() + 15
+    while not scheduler_note.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert scheduler_note.exists(), "Collect scheduler did not persist its startup cursor"
+    return server
 
 
 def commit_count(server):
@@ -400,7 +406,7 @@ def test_started_transcription_leaves_the_entry_pending_with_its_job(start_serve
         listed = http.get(ENTRIES).json()["entries"]
     assert result["created"] is True
     assert entry["status"] == "pending" and entry["id"] == entry_id
-    assert "本地转写已启动（任务 " in entry["error"] and "完成后重试生成摘要" in entry["error"]
+    assert "本地转写已启动（任务 " in entry["error"] and "完成后自动生成摘要" in entry["error"]
     job = entry["error"].split("任务 ", 1)[1].split("）", 1)[0]
     assert job and all(c in "0123456789abcdef" for c in job)  # the extension's hex job id is recorded
     assert entry["transcribe_job"] == job  # the job also rides its own frontmatter key (issue 04)
@@ -483,7 +489,7 @@ def manual_pending_entry(entry_id, job):
         "title": "手动等待条目", "source": "bili", "status": "pending",
         "created_at": "2026-11-22T09:00:00+08:00",
         "summary": None, "note_path": None,
-        "error": "本地转写已启动（任务 manualjob01），完成后重试生成摘要",
+        "error": "本地转写已启动（任务 manualjob01），完成后自动生成摘要",
     }
     if job is not None:
         props["transcribe_job"] = job

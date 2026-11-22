@@ -289,8 +289,7 @@ const SOURCE_LABELS = { article: '网页', bili: 'B 站' };
    summary generation on its own (one automatic retry per job id) and the entry reads
    正在生成摘要 until the terminal answer lands; failed and lost read as plain 待处理
    again - the data status stays `pending` for counts and filters either way */
-const JOB_BADGE_LABELS = { running: '转写中', done: '待重试' };
-const RESUMING_LABEL = '正在生成摘要';
+const JOB_BADGE_LABELS = { running: '转写中', done: '正在生成摘要' };
 /* issue 09: the capture bar's note-template default - what an entry generates with
    unless the user picks another template from the service's list */
 const DEFAULT_TEMPLATE = '简要摘要';
@@ -555,7 +554,6 @@ export function setup(ctx) {
          session (no auto loop), while reopening the page - the documented resume point
          for a wait that finished while the page was closed - starts a fresh set. */
       let templates = [];
-      const autoResumed = new Set();
       // the sidebar control a click came from; the list rebuilds on every render, so the
       // focus is handed back to the rebuilt counterpart (keyboard flow survives)
       let sidebarFocus = null;
@@ -834,7 +832,6 @@ export function setup(ctx) {
          and never-polled pending entries keep the data status */
       function statusText(entry) {
         const job = transcribeState(entry);
-        if (job && job.resuming) return RESUMING_LABEL;
         return (job && JOB_BADGE_LABELS[job.state]) || STATUS_LABELS[entry.status] || entry.status;
       }
 
@@ -850,8 +847,7 @@ export function setup(ctx) {
             ? ` ${Math.round(job.fraction * 100)}%` : '';
           return `转写中：${job.stage || '排队中'}${percent}`;
         }
-        if (job.resuming) return `${RESUMING_LABEL}…`;
-        if (job.state === 'done') return '转写已完成，正在自动生成摘要；若失败可点「重试」';
+        if (job.state === 'done') return '转写已完成，服务正在生成摘要';
         if (job.state === 'failed') return `转写失败：${job.failure || '原因未知'}，可重试`;
         if (job.state === 'lost') return '转写任务已丢失（服务重启过），点「重试」重新开始';
         return entry.error;
@@ -1458,28 +1454,8 @@ export function setup(ctx) {
       const POLL_MS = 20000; // a transcription runs for minutes; seconds of lag are fine
 
       function waitingEntries() {
-        return entries.filter(entry => entry.status === 'pending' && entry.transcribe_job);
-      }
-
-      /* issue 09: the automatic resume of a finished transcription. The poll seeing
-         state done fires exactly one PATCH retry per job id (`autoResumed`) through the
-         manual path's own request - the processing gate, the terminal answer and the
-         error display are all the manual retry's, so a failed summary lands on the
-         entry with its reason and the retry button stays; a refused or broken request
-         says so in the problem line like a manual one. A transcription restarted by a
-         lost job gets a new job id and its own legal resume later; the same job id is
-         never resumed twice by this mount (no done -> retry -> done loop - the retry's
-         summarize stage cannot re-enter the transcription wait). */
-      function resumeEntry(id, job) {
-        const finish = () => {
-          if (disposed) return;
-          const current = jobStates.get(id);
-          if (current && current.job === job && current.resuming) {
-            jobStates.set(id, { ...current, resuming: false });
-            render();
-          }
-        };
-        void retryEntry(id).finally(finish);
+        return entries.filter(entry => entry.transcribe_job
+          && (entry.status === 'pending' || entry.status === 'processing'));
       }
 
       async function pollTranscribe() {
@@ -1488,8 +1464,13 @@ export function setup(ctx) {
         if (!waiting.length) return;
         polling = true;
         let changed = false;
+        let refresh = false;
         try {
           for (const entry of waiting) {
+            if (entry.status === 'processing') {
+              refresh = true;
+              continue;
+            }
             let result;
             try {
               result = await ctx.request(`/transcribe-status?id=${encodeURIComponent(entry.id)}`);
@@ -1498,6 +1479,7 @@ export function setup(ctx) {
             }
             if (disposed) return;
             const job = result && result.job;
+            if (job === null || (job && job.state !== 'running')) refresh = true;
             if (!job || typeof job.state !== 'string') continue; // job:null: nothing new
             const previous = jobStates.get(entry.id);
             const next = {
@@ -1508,28 +1490,17 @@ export function setup(ctx) {
               fraction: job.progress && typeof job.progress.fraction === 'number'
                 ? job.progress.fraction : null,
               failure: typeof job.failure === 'string' && job.failure ? job.failure : null,
-              // the in-flight automatic resume rides across poll rounds (a refused or
-              // still-claimed PATCH leaves the entry pending until its answer lands)
-              resuming: Boolean(previous && previous.resuming && previous.job === next.job),
               at: Date.now(),
             };
-            if (next.state === 'done' && !next.resuming && !autoResumed.has(next.job)
-              && !retryingId) { // a manual retry in flight is the resume; never two pipelines
-              autoResumed.add(next.job);
-              next.resuming = true;
-              jobStates.set(entry.id, next);
-              changed = true;
-              resumeEntry(entry.id, next.job); // the PATCH and its load run on their own
-              continue;
-            }
             if (previous && previous.job === next.job && previous.state === next.state
               && previous.stage === next.stage && previous.fraction === next.fraction
-              && previous.failure === next.failure && previous.resuming === next.resuming) {
+              && previous.failure === next.failure) {
               continue; // unchanged: no re-render
             }
             jobStates.set(entry.id, next);
             changed = true;
           }
+          if (refresh && !disposed) await load();
         } finally {
           polling = false;
         }

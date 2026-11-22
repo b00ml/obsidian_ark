@@ -582,7 +582,7 @@ def test_bili_pending_retry_after_a_failed_job_restarts_and_stays_pending(start_
     assert record["status"] == "pending" and record["id"] == entry_id
     assert job_after and job_after != job_before  # a fresh job owns the wait now
     assert "上次转写未完成" in record["error"] and "替身转写失败" in record["error"]
-    assert f"任务 {job_after}" in record["error"] and "完成后重试生成摘要" in record["error"]
+    assert f"任务 {job_after}" in record["error"] and "完成后自动生成摘要" in record["error"]
     assert props["status"] == "pending" and props["transcribe_job"] == job_after
     assert delta == 1
     assert [item["id"] for item in listed] == [entry_id]
