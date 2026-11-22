@@ -33,6 +33,9 @@ const VIEW_CSS = `
 .ark-collect-url::placeholder{color:var(--ark-text-faint)}
 .ark-collect-input-title{width:170px;border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);color:var(--ark-text);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
 .ark-collect-input-title:focus{outline:none;border-color:var(--ark-accent)}
+/* issue 09: the note-template select rides the shared .ark-collect-select styling; only
+   its capture-bar width is local (layout exemption, one control width) */
+.ark-collect-template{max-width:170px}
 .ark-collect-btn{border:1px solid var(--ark-border);background:var(--ark-bg-sunken);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
 .ark-collect-btn:hover{border-color:var(--ark-text-faint)}
 .ark-collect-btn:disabled{opacity:.6;cursor:default}
@@ -281,11 +284,16 @@ function option(label, value) {
 
 const STATUS_LABELS = { pending: '待处理', processing: '处理中', success: '成功', failed: '失败' };
 const SOURCE_LABELS = { article: '网页', bili: 'B 站' };
-/* the transcription wait's polled states: a pending entry's recorded job reads 转写中
-   while it runs and 待重试 once the text is in (the summary stays an explicit retry,
-   never an automatic one); failed and lost read as plain 待处理 again - the data status
-   stays `pending` for counts and filters either way */
+/* issue 09: the transcription wait's polled states - a pending entry's recorded job
+   reads 转写中 while it runs; once the text is in (state done) the view resumes the
+   summary generation on its own (one automatic retry per job id) and the entry reads
+   正在生成摘要 until the terminal answer lands; failed and lost read as plain 待处理
+   again - the data status stays `pending` for counts and filters either way */
 const JOB_BADGE_LABELS = { running: '转写中', done: '待重试' };
+const RESUMING_LABEL = '正在生成摘要';
+/* issue 09: the capture bar's note-template default - what an entry generates with
+   unless the user picks another template from the service's list */
+const DEFAULT_TEMPLATE = '简要摘要';
 // issue 07: the lifecycle is the entry's own frontmatter key, answered on every record;
 // the main list is the active view and archived/discarded get their own views
 const LIFECYCLE_LABELS = { active: '主列表', archived: '已归档', discarded: '已丢弃' };
@@ -351,11 +359,17 @@ export function setup(ctx) {
       titleInput.className = 'ark-collect-input-title';
       titleInput.placeholder = '标题（可选）';
       titleInput.setAttribute('aria-label', '标题（可选，默认取自链接）');
+      /* issue 09: the note-template select - the service's template list (its own
+         Vault folder, user editable) lands here; the default is always offered first
+         so the control works even when the list read fails */
+      const templateSelect = document.createElement('select');
+      templateSelect.className = 'ark-collect-select ark-collect-template';
+      templateSelect.setAttribute('aria-label', '笔记模板');
       const submitBtn = el('button', 'ark-collect-btn ark-collect-btn-primary ark-collect-submit', '开始采集');
       submitBtn.type = 'button';
-      capture.append(captureWrap, titleInput, submitBtn);
+      capture.append(captureWrap, titleInput, templateSelect, submitBtn);
       const hint = el('p', 'ark-collect-hint',
-        '提交后立即采集：取回正文并生成一篇摘要笔记；网页文章与 B 站视频链接都可提交，B 站视频建议用 bilibili.com 直链（分 P 用 ?p= 指定，短链上的 ?p= 不生效）。');
+        '提交后立即采集：取回正文并按所选笔记模板生成一篇摘要笔记；网页文章与 B 站视频链接都可提交，B 站视频建议用 bilibili.com 直链（分 P 用 ?p= 指定，短链上的 ?p= 不生效）。模板存放在 Vault 的 collect 数据目录「模板/」里，可自行增改。');
 
       const problem = el('p', 'ark-collect-problem');
       const notice = el('p', 'ark-collect-notice');
@@ -534,6 +548,14 @@ export function setup(ctx) {
       let createDraft = '';
       let tagDraft = '';
       let tagDraftOwner = null;
+      /* issue 09: the service's note templates ({name, description} pairs from its own
+         模板/ folder) for the capture bar's select, and the job ids whose summary
+         generation this mount already resumed on its own. The set is per-mount on
+         purpose: a job the view resumed once must never be resumed again in the same
+         session (no auto loop), while reopening the page - the documented resume point
+         for a wait that finished while the page was closed - starts a fresh set. */
+      let templates = [];
+      const autoResumed = new Set();
       // the sidebar control a click came from; the list rebuilds on every render, so the
       // focus is handed back to the rebuilt counterpart (keyboard flow survives)
       let sidebarFocus = null;
@@ -797,7 +819,9 @@ export function setup(ctx) {
 
       /* the recorded job's polled state, or null while nothing is known: only a pending
          entry with a recorded job can have one, and a job id that changed (a retry
-         restarted the transcription) invalidates the polled state of the old job */
+         restarted the transcription) invalidates the polled state of the old job.
+         issue 09: the record may carry `resuming` - this mount has already fired the
+         one automatic summary generation for the job and its PATCH is in flight. */
       function transcribeState(entry) {
         if (entry.status !== 'pending' || !entry.transcribe_job) return null;
         const state = jobStates.get(entry.id);
@@ -805,16 +829,19 @@ export function setup(ctx) {
       }
 
       /* the status readout's label: a polled running job reads 转写中, a finished one
-         待重试; failed, lost and never-polled pending entries keep the data status */
+         whose summary this view is generating reads 正在生成摘要, a finished one still
+         waiting reads 待重试 (the manual retry stays for a failed resume); failed, lost
+         and never-polled pending entries keep the data status */
       function statusText(entry) {
         const job = transcribeState(entry);
+        if (job && job.resuming) return RESUMING_LABEL;
         return (job && JOB_BADGE_LABELS[job.state]) || STATUS_LABELS[entry.status] || entry.status;
       }
 
       /* the wait box's text: the service's static message until the first poll answers,
          then the live progress - running names the stage (plus a percent when the
-         extension reports a fraction), done guides to the explicit retry, failed and
-         lost explain and point at the same retry */
+         extension reports a fraction), done says the automatic summary generation is
+         coming (or shows it running), failed and lost explain and point at the retry */
       function waitText(entry) {
         const job = transcribeState(entry);
         if (!job) return entry.error;
@@ -823,7 +850,8 @@ export function setup(ctx) {
             ? ` ${Math.round(job.fraction * 100)}%` : '';
           return `转写中：${job.stage || '排队中'}${percent}`;
         }
-        if (job.state === 'done') return '转写已完成，点「重试」生成摘要';
+        if (job.resuming) return `${RESUMING_LABEL}…`;
+        if (job.state === 'done') return '转写已完成，正在自动生成摘要；若失败可点「重试」';
         if (job.state === 'failed') return `转写失败：${job.failure || '原因未知'}，可重试`;
         if (job.state === 'lost') return '转写任务已丢失（服务重启过），点「重试」重新开始';
         return entry.error;
@@ -1203,6 +1231,34 @@ export function setup(ctx) {
         }
       }
 
+      /* issue 09: the capture bar's template select. The options come from the service's
+         own 模板/ folder through GET /templates; the default (简要摘要) is always in the
+         list first so the control works even when the read fails, and the current
+         selection survives a re-render. The select is static DOM with no listener: the
+         submit reads its value, exactly like the two text inputs beside it. */
+      function renderTemplateSelect() {
+        const wanted = templateSelect.value || DEFAULT_TEMPLATE;
+        const names = templates.map(item => item.name);
+        const items = names.includes(wanted) ? templates : [{ name: wanted }];
+        templateSelect.replaceChildren(...items.map(item => option(item.name, item.name)));
+        templateSelect.value = wanted;
+      }
+
+      async function loadTemplates() {
+        let result;
+        try {
+          result = await ctx.request('/templates');
+        } catch (error) {
+          // a refused or failed read keeps the default-only dropdown; the reason stays
+          // visible while the entries go on rendering (same contract as the categories read)
+          if (!disposed) problem.textContent = `模板列表读取失败：${error.message}`;
+          return;
+        }
+        if (disposed) return;
+        templates = result.templates || [];
+        renderTemplateSelect();
+      }
+
       async function loadCategories() {
         let result;
         try {
@@ -1405,6 +1461,27 @@ export function setup(ctx) {
         return entries.filter(entry => entry.status === 'pending' && entry.transcribe_job);
       }
 
+      /* issue 09: the automatic resume of a finished transcription. The poll seeing
+         state done fires exactly one PATCH retry per job id (`autoResumed`) through the
+         manual path's own request - the processing gate, the terminal answer and the
+         error display are all the manual retry's, so a failed summary lands on the
+         entry with its reason and the retry button stays; a refused or broken request
+         says so in the problem line like a manual one. A transcription restarted by a
+         lost job gets a new job id and its own legal resume later; the same job id is
+         never resumed twice by this mount (no done -> retry -> done loop - the retry's
+         summarize stage cannot re-enter the transcription wait). */
+      function resumeEntry(id, job) {
+        const finish = () => {
+          if (disposed) return;
+          const current = jobStates.get(id);
+          if (current && current.job === job && current.resuming) {
+            jobStates.set(id, { ...current, resuming: false });
+            render();
+          }
+        };
+        void retryEntry(id).finally(finish);
+      }
+
       async function pollTranscribe() {
         if (disposed || polling) return; // one poll round at a time, never overlapping
         const waiting = waitingEntries();
@@ -1422,6 +1499,7 @@ export function setup(ctx) {
             if (disposed) return;
             const job = result && result.job;
             if (!job || typeof job.state !== 'string') continue; // job:null: nothing new
+            const previous = jobStates.get(entry.id);
             const next = {
               job: entry.transcribe_job,
               state: job.state,
@@ -1430,12 +1508,25 @@ export function setup(ctx) {
               fraction: job.progress && typeof job.progress.fraction === 'number'
                 ? job.progress.fraction : null,
               failure: typeof job.failure === 'string' && job.failure ? job.failure : null,
+              // the in-flight automatic resume rides across poll rounds (a refused or
+              // still-claimed PATCH leaves the entry pending until its answer lands)
+              resuming: Boolean(previous && previous.resuming && previous.job === next.job),
               at: Date.now(),
             };
-            const previous = jobStates.get(entry.id);
+            if (next.state === 'done' && !next.resuming && !autoResumed.has(next.job)
+              && !retryingId) { // a manual retry in flight is the resume; never two pipelines
+              autoResumed.add(next.job);
+              next.resuming = true;
+              jobStates.set(entry.id, next);
+              changed = true;
+              resumeEntry(entry.id, next.job); // the PATCH and its load run on their own
+              continue;
+            }
             if (previous && previous.job === next.job && previous.state === next.state
               && previous.stage === next.stage && previous.fraction === next.fraction
-              && previous.failure === next.failure) continue; // unchanged: no re-render
+              && previous.failure === next.failure && previous.resuming === next.resuming) {
+              continue; // unchanged: no re-render
+            }
             jobStates.set(entry.id, next);
             changed = true;
           }
@@ -1488,11 +1579,16 @@ export function setup(ctx) {
         submitBtn.disabled = true;
         submitBtn.textContent = '采集中…';
         try {
-          // every key always rides: null means "no title", like the tasks form
+          // every key always rides: null means "no title", like the tasks form; the
+          // template name rides too (issue 09), defaulting to 简要摘要
           const result = await ctx.request('/entries', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: urlInput.value, title: titleInput.value || null }),
+            body: JSON.stringify({
+              url: urlInput.value,
+              title: titleInput.value || null,
+              template: templateSelect.value || DEFAULT_TEMPLATE,
+            }),
           });
           if (disposed) return;
           urlInput.value = '';
@@ -1626,9 +1722,11 @@ export function setup(ctx) {
         render();
       };
 
-      // the vocabulary and the library load together; a failed categories read never
-      // blocks the entries from rendering (its reason shows in the problem line)
+      // the vocabulary and the library load together; a failed templates or categories
+      // read never blocks the entries from rendering (its reason shows in the problem line)
       void (async () => {
+        renderTemplateSelect(); // the default option exists before any answer lands
+        await loadTemplates();
         await loadCategories();
         await load();
       })();

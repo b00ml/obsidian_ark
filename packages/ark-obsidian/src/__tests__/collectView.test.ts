@@ -50,7 +50,7 @@ const initial = {
     source: 'article', status: 'pending', created_at: '2026-11-21T09:00:00+08:00',
     path: 'Ark 工作区/collect/c-111111111111.md',
     summary: null, note_path: null, error: null, transcribe_job: null, lifecycle: 'active',
-    category: null, tags: [],
+    category: null, tags: [], template: '简要摘要',
   }],
   problems: [],
 };
@@ -62,7 +62,7 @@ const succeeded = {
   summary: '这篇文章讲清了采集条目与摘要笔记的分工。',
   note_path: '收件箱/采集/Done article-333333333333.md',
   error: null, transcribe_job: null, lifecycle: 'active',
-  category: null, tags: [],
+  category: null, tags: [], template: '简要摘要',
 };
 
 const failed = {
@@ -72,7 +72,7 @@ const failed = {
   summary: null, note_path: null,
   error: '页面需要登录才能查看，已拒绝返回内容',
   transcribe_job: null, lifecycle: 'active',
-  category: null, tags: [],
+  category: null, tags: [], template: '简要摘要',
 };
 
 // A bili record exercises the second half of the source contract (backend SOURCES);
@@ -82,7 +82,7 @@ const biliEntry = {
   source: 'bili', status: 'pending', created_at: '2026-11-20T08:00:00+08:00',
   path: 'Ark 工作区/collect/c-555555555555.md',
   summary: null, note_path: null, error: null, transcribe_job: null, lifecycle: 'active',
-  category: null, tags: [],
+  category: null, tags: [], template: '简要摘要',
 };
 
 /** The whole library used by the filter/sort tests, served newest-last to prove front-end ordering. */
@@ -290,8 +290,10 @@ it('submits a link, clears the form and shows the created entry', async () => {
   await vi.waitFor(() => expect(container.querySelectorAll('.ark-collect-card').length).toBe(2));
   expect(created).not.toBeNull();
   expect(created!.method).toBe('POST');
-  // the title is optional: null rides along so the service derives one from the link
-  expect(JSON.parse(created!.body)).toEqual({ url: 'https://example.com/posts/new', title: null });
+  // the title is optional: null rides along so the service derives one from the link;
+  // the template choice rides too (issue 09), and the default is 简要摘要
+  expect(JSON.parse(created!.body))
+    .toEqual({ url: 'https://example.com/posts/new', title: null, template: '简要摘要' });
   expect((container.querySelector('input.ark-collect-url') as HTMLInputElement).value).toBe('');
   expect(container.textContent).not.toContain('提交失败');
   expect(container.textContent).not.toContain('已存在相同来源');
@@ -583,7 +585,7 @@ const transcribing = {
   path: 'Ark 工作区/collect/c-777777777777.md',
   summary: null, note_path: null,
   error: '本地转写已启动（任务 0a1b2c3d），完成后重试生成摘要',
-  transcribe_job: '0a1b2c3d', lifecycle: 'active',
+  transcribe_job: '0a1b2c3d', lifecycle: 'active', template: '简要摘要',
 };
 
 it('a pending bili entry shows the transcription wait, never a summary or a note', async () => {
@@ -1669,10 +1671,18 @@ const jobStatus = (job: unknown) =>
 
 const runningJob = { state: 'running', progress: { stage: '下载音频', fraction: 0.42 } };
 
-it('polls the transcription status and shows live progress in badge and wait boxes', async () => {
+it('polls the transcription status, shows live progress and resumes a done job once', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let polls = 0;
-  const h = harness(async url => {
+  let patches = 0;
+  let answerResume: null | ((value: Response) => void) = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patches += 1; // the automatic resume of the done job, through the manual path's request
+      return new Promise<Response>(resolve => {
+        answerResume = resolve; // held until the test lets it settle
+      });
+    }
     if (url.includes('/transcribe-status')) {
       polls += 1;
       if (polls === 1) return jobStatus(runningJob);
@@ -1700,20 +1710,34 @@ it('polls the transcription status and shows live progress in badge and wait box
   expect(polls).toBe(afterFirst + 1);
   expect((container.querySelector('.ark-collect-entry-status') as HTMLElement).textContent)
     .toContain('转写中'); // the re-rendered badge keeps the live state
-  // the finished job reads 待重试 on the badge and guides to the explicit retry, which
-  // the view never triggers on its own
+  // issue 09: the finished job resumes the summary generation on its own - exactly one
+  // PATCH retry per job id; while it runs the badge and the wait box say so
   const afterSecond = polls;
   vi.advanceTimersByTime(20000);
+  await vi.waitFor(() => expect(patches).toBe(1));
   await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
-    .toBe('转写已完成，点「重试」生成摘要'));
-  expect(polls).toBe(afterSecond + 1);
+    .toBe('正在生成摘要…'));
+  expect((container.querySelector('.ark-collect-entry-status') as HTMLElement).textContent)
+    .toContain('正在生成摘要');
+  // the held PATCH answers with the still-pending wait: the resuming flag clears and
+  // the done text takes over, pointing at the manual retry for a failed resume
+  answerResume!(new Response(JSON.stringify({ entry: transcribing })));
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-pending')!.textContent)
+    .toBe('转写已完成，正在自动生成摘要；若失败可点「重试」'));
   expect((container.querySelector('.ark-collect-entry-status') as HTMLElement).textContent)
     .toContain('待重试');
-  expect(container.querySelector('.ark-collect-retry-btn')).not.toBeNull(); // the retry stays the explicit path
+  expect(container.querySelector('.ark-collect-retry-btn')).not.toBeNull(); // the retry stays
+  // anti-loop: more periods keep polling the same done job and never resume it twice
+  // (async advance flushes the poll round's microtasks before the next period fires)
+  await vi.advanceTimersByTimeAsync(20000);
+  await vi.waitFor(() => expect(polls).toBe(afterSecond + 2));
+  await vi.advanceTimersByTimeAsync(20000);
+  await vi.waitFor(() => expect(polls).toBe(afterSecond + 3));
+  expect(patches).toBe(1);
   h.views.dispose();
   expect(saveResult('collect-view-poll-progress', {
-    liveProgress: true, percentShown: true, doneGuidesRetry: true, singleTimer: true,
-  })).toEqual({ liveProgress: true, percentShown: true, doneGuidesRetry: true, singleTimer: true });
+    liveProgress: true, percentShown: true, autoResumedOnce: patches === 1, singleTimer: true,
+  })).toEqual({ liveProgress: true, percentShown: true, autoResumedOnce: true, singleTimer: true });
 });
 
 it('does not start the status timer when no pending entry carries a recorded job', async () => {
@@ -1808,4 +1832,168 @@ it('a failed poll keeps the last shown state and raises no error row', async () 
   expect(container.querySelector('.ark-collect-problem')!.textContent).toBe(''); // no error row
   expect(container.textContent).not.toContain('service restarted');
   h.views.dispose();
+});
+
+// --- issue 09: the automatic resume lands the summary; templates ride the submission ---
+
+it('resumes a finished transcription on its own once and lands the summary', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let patches = 0;
+  let answerResume: null | ((value: Response) => void) = null;
+  const spent = { ...succeeded, transcribe_job: '0a1b2c3d' }; // the spent job stays as provenance
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patches += 1;
+      expect(JSON.parse(String(init.body))).toEqual({ id: transcribing.id, action: 'retry' });
+      return new Promise<Response>(resolve => {
+        answerResume = resolve; // held so the wait state stays inspectable
+      });
+    }
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({ entries: [patches ? spent : transcribing], problems: [] }));
+    }
+    if (url.includes('/transcribe-status')) return jobStatus({ state: 'done' });
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  // the mount-time poll races the first assertion: the wait box either still shows the
+  // service's message or already reads the automatic resume (whose PATCH is held here)
+  expect(['本地转写已启动（任务 0a1b2c3d），完成后重试生成摘要', '正在生成摘要…'])
+    .toContain(container.querySelector('.ark-collect-card-pending')!.textContent);
+  await vi.waitFor(() => expect(patches).toBe(1)); // the poll saw done and resumed by itself
+  answerResume!(new Response(JSON.stringify({ entry: spent })));
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-summary')!.textContent)
+    .toBe(spent.summary)); // the terminal answer is what the view shows
+  expect(container.querySelector('.ark-collect-card-pending')).toBeNull();
+  expect(container.querySelector('.ark-collect-retry-btn')).toBeNull(); // success needs no retry
+  expect(container.querySelector('.ark-collect-note-btn')!.textContent).toBe('打开笔记');
+  await vi.advanceTimersByTimeAsync(20000);
+  await vi.waitFor(() => expect(patches).toBe(1)); // one resume per job id: never a loop
+  await vi.advanceTimersByTimeAsync(20000);
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-summary')!.textContent)
+    .toBe(spent.summary));
+  h.views.dispose();
+  expect(saveResult('collect-view-auto-resume', { resumedOnce: patches === 1, summaryShown: true }))
+    .toEqual({ resumedOnce: true, summaryShown: true });
+});
+
+it('a failed automatic resume lands the reason and keeps the manual retry', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let patches = 0;
+  const broken = { ...transcribing, status: 'failed', summary: null, note_path: null,
+    error: '摘要生成失败：模型的摘要缺少按模板填写的笔记正文' };
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patches += 1;
+      return new Response(JSON.stringify({ entry: broken }));
+    }
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({ entries: [patches ? broken : transcribing], problems: [] }));
+    }
+    if (url.includes('/transcribe-status')) return jobStatus({ state: 'done' });
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-error')!.textContent)
+    .toBe(`失败原因：${broken.error}`)); // the terminal failed answer lands with its reason
+  expect(container.querySelector('.ark-collect-card-summary')).toBeNull();
+  const retry = container.querySelector('.ark-collect-retry-btn') as HTMLButtonElement;
+  expect(retry.textContent).toBe('重试'); // the explicit path stays available
+  retry.click();
+  await vi.waitFor(() => expect(patches).toBe(2)); // the user's own retry goes through as before
+  await vi.advanceTimersByTimeAsync(60000);
+  await vi.waitFor(() => expect(patches).toBe(2)); // the failed job id never auto-resumes again
+  h.views.dispose();
+  expect(saveResult('collect-view-auto-resume-failed', { reasonShown: true, manualRetryKept: true }))
+    .toEqual({ reasonShown: true, manualRetryKept: true });
+});
+
+it('a restarted transcription resumes again under its new job id', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let patches = 0;
+  // the first resume restarts the transcription (a new job id, still pending); the new
+  // job finishing is a legal second resume - the set is keyed by job id, not entry
+  const restarted = { ...transcribing, transcribe_job: 'd4e5f6a7b8c9',
+    error: '上次转写未完成（任务没有返回可用文本）；已重新启动（任务 d4e5f6a7b8c9），完成后重试生成摘要' };
+  const spent = { ...succeeded, transcribe_job: 'd4e5f6a7b8c9' };
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/entries') && init?.method === 'PATCH') {
+      patches += 1;
+      return new Response(JSON.stringify({ entry: patches === 1 ? restarted : spent }));
+    }
+    if (url.endsWith('/entries')) {
+      const entry = patches === 0 ? transcribing : (patches === 1 ? restarted : spent);
+      return new Response(JSON.stringify({ entries: [entry], problems: [] }));
+    }
+    if (url.includes('/transcribe-status')) return jobStatus({ state: 'done' });
+    throw Error(url);
+  });
+  const container = await mounted(h, '无字幕视频');
+  await vi.waitFor(() => expect(patches).toBe(1)); // the old job's done -> one resume
+  await vi.waitFor(() => expect(container.textContent).toContain('d4e5f6a7b8c9')); // the restart landed
+  vi.advanceTimersByTime(20000);
+  await vi.waitFor(() => expect(patches).toBe(2)); // the new job's done -> its own resume
+  await vi.waitFor(() => expect(container.querySelector('.ark-collect-card-summary')!.textContent)
+    .toBe(spent.summary));
+  h.views.dispose();
+  expect(saveResult('collect-view-auto-resume-restart', { resumedPerJob: patches === 2 }))
+    .toEqual({ resumedPerJob: true });
+});
+
+// --- issue 09: the capture bar's template select ---
+
+it('lists the service templates, defaults to 简要摘要 and sends the chosen one', async () => {
+  let posted: Record<string, unknown> | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/templates')) {
+      return new Response(JSON.stringify({ templates: [
+        { name: '简要摘要', description: '快速留档：一句话摘要、要点与追问' },
+        { name: '详细学习笔记', description: null }] }));
+    }
+    if (url.endsWith('/entries') && init?.method === 'POST') {
+      posted = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ entry: succeeded, created: true }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  const select = container.querySelector('select.ark-collect-template') as HTMLSelectElement;
+  expect([...select.options].map(item => item.value)).toEqual(['简要摘要', '详细学习笔记']);
+  expect(select.value).toBe('简要摘要'); // the documented default
+  type(container, 'https://example.com/posts/first').click();
+  await vi.waitFor(() => expect(posted).not.toBeNull());
+  expect(posted!.template).toBe('简要摘要'); // the default rides the POST
+  // the second submission waits for the first pipeline's button release, then the
+  // chosen template rides instead
+  await vi.waitFor(() => expect((container.querySelector('button.ark-collect-submit') as HTMLButtonElement)
+    .disabled).toBe(false));
+  select.value = '详细学习笔记';
+  type(container, 'https://example.com/posts/second').click();
+  await vi.waitFor(() => expect((posted as Record<string, unknown>).template).toBe('详细学习笔记'));
+  h.views.dispose();
+  expect(saveResult('collect-view-template-select', { listed: true, defaultFirst: true, payloadRides: true }))
+    .toEqual({ listed: true, defaultFirst: true, payloadRides: true });
+});
+
+it('a failed template read keeps the default dropdown and submissions keep working', async () => {
+  let posted: Record<string, unknown> | null = null;
+  const h = harness(async (url, init) => {
+    if (url.endsWith('/templates')) return new Response(JSON.stringify({ error: 'boom' }), { status: 500 });
+    if (url.endsWith('/entries') && init?.method === 'POST') {
+      posted = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ entry: succeeded, created: true }));
+    }
+    if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [succeeded], problems: [] }));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  const select = container.querySelector('select.ark-collect-template') as HTMLSelectElement;
+  expect([...select.options].map(item => item.value)).toEqual(['简要摘要']); // the fallback stays usable
+  type(container, 'https://example.com/posts/fallback').click();
+  await vi.waitFor(() => expect(posted).not.toBeNull());
+  expect(posted!.template).toBe('简要摘要'); // submissions keep working with the default
+  h.views.dispose();
+  expect(saveResult('collect-view-template-failure', { defaultKept: true, submissionsKept: true }))
+    .toEqual({ defaultKept: true, submissionsKept: true });
 });
