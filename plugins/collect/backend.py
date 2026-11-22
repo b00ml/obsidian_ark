@@ -64,6 +64,24 @@ value / null / key omitted, per the tasks `changes` convention) and a no-op writ
 nothing. All mutating category and meta operations serialize on one in-process lock so
 a read-modify-write can never interleave with another; the git snapshot per request
 stays the undo boundary, and a refused loser keeps what it read untouched.
+
+Issue 09 makes the summary note a template's product and the transcription wait
+self-resuming. Note templates live in one reserved folder inside the plugin's data
+directory (`模板/`, visible and editable in the Obsidian file tree; the whole subtree
+is skipped by list_entries like the categories.md precedent): a template file is
+frontmatter (optional `description`) plus a body of prompt guidance and a note
+skeleton, whose `{{source}}`/`{{title}}`/`{{author}}`/`{{published}}` placeholders the
+backend replaces mechanically at generation time. The folder is preset on demand - a
+missing or empty folder gets the two default templates written (idempotent: existing
+files are never overwritten, so user edits stand, and a no-write request lands no
+snapshot); the file name minus `.md` is the template name. `GET /templates` lists the
+usable ones; `POST /entries` takes an optional `template` (default 简要摘要) that is
+recorded on the entry's own frontmatter and rides every later retry; a template that
+is still missing at generation time - the folder holds other files, so the user's
+curation stands - fails the entry with the concrete reason instead of silently
+falling back. One budget-managed model call fills the chosen template and answers
+`{"summary", "note", "tags"}`: the one-line summary still lands on the entry, the
+filled note body becomes the summary note's body, the six frontmatter fields stay.
 """
 
 import asyncio
@@ -81,12 +99,19 @@ SOURCES = ("article", "bili")
 LIFECYCLES = ("active", "archived", "discarded")
 ENTRY_KEYS = ("id", "url", "title", "source", "status", "created_at",
               "summary", "note_path", "error", "transcribe_job", "lifecycle",
-              "category", "tags")
+              "category", "tags", "template")
 
 # The one reserved note holding the category definitions (a frontmatter-only list, in
 # creation order); list_entries skips it by name, like tasks skips its own reserved notes.
 CATEGORIES_FILE = "categories.md"
 CATEGORY_MAX_NAME = 80
+
+# The reserved note-template folder inside the plugin's data directory (issue 09): every
+# file under it is a template the user can see and edit in the Obsidian file tree, and
+# list_entries skips the whole subtree (the categories.md precedent, widened to a folder).
+# The file name minus `.md` is the template name; only top-level `.md` files are listed.
+TEMPLATES_DIR = "模板"
+DEFAULT_TEMPLATE = "简要摘要"
 
 # Category definitions and per-entry references are read-modify-write pairs (rename
 # rewrites definitions plus every referencing entry; set_meta validates against the
@@ -125,27 +150,72 @@ BILI_HOSTS = ("bilibili.com", "b23.tv", "bili2233.cn")
 # the Core write boundary because it is outside this plugin's own data directory.
 SUMMARY_DIR = "收件箱/采集"
 
-SUMMARY_SYSTEM = (
-    "你为 Collect 采集条目总结一篇网页文章。只依据给出的正文与元数据总结，"
-    "不加原文没有的内容，不编造作者、日期或事实。回答一个 JSON 对象，"
-    "不要输出 JSON 以外的文字，字段：\n"
+# One system prompt for every template (issue 09): the template body - its skeleton and
+# the HTML-comment guidance inside it - is the per-template part of the prompt, so the
+# old per-source prompts collapsed into this one. The answer keeps the three fields the
+# pipeline consumes: the entry's one-line summary, the note body the model filled into
+# the template, and the summary note's frontmatter tags.
+TEMPLATE_SYSTEM = (
+    "你为 Collect 采集条目按给定模板写一篇摘要笔记。只依据给出的素材（网页正文或视频字幕）"
+    "与元数据填写，不加素材没有的内容，不编造作者、日期或事实。模板正文里的 HTML 注释是"
+    "各小节的填写引导，按引导填写对应小节，成文里不要保留 HTML 注释；模板里的 {{...}} "
+    "占位符已被真实值替换，直接沿用。回答一个 JSON 对象，不要输出 JSON 以外的文字，字段：\n"
     "- summary：一句话摘要，不超过 50 字；\n"
-    "- points：要点，3 到 5 个字符串的数组，每条形如 \"- **关键词** — 一两句话说明\"，"
-    "保留作者原意，不夸大；\n"
-    "- questions：值得追问的问题，2 到 4 个字符串的数组，每条以 \"- \" 开头，是问题不是结论；\n"
+    "- note：完整笔记正文（Markdown），按模板的小节结构与 HTML 注释引导填写，忠于素材原意；\n"
     "- tags：2 到 5 个概括主题的短标签的数组，来自内容本身。"
 )
 
-VIDEO_SUMMARY_SYSTEM = (
-    "你为 Collect 采集条目总结一条 B 站视频。只依据给出的视频信息与字幕文本总结，"
-    "不加字幕里没有的内容，不编造作者、日期或事实。回答一个 JSON 对象，"
-    "不要输出 JSON 以外的文字，字段：\n"
-    "- summary：一句话摘要，不超过 50 字；\n"
-    "- points：要点，3 到 5 个字符串的数组，每条形如 \"- **关键词** — 一两句话说明\"，"
-    "可以带上字幕里真实出现的时间戳（如 \"[03:12]\"），保留原意，不夸大；\n"
-    "- questions：值得追问的问题，2 到 4 个字符串的数组，每条以 \"- \" 开头，是问题不是结论；\n"
-    "- tags：2 到 5 个概括主题的短标签的数组，来自内容本身。"
-)
+# The two preset templates (issue 09), written verbatim when the folder is missing or
+# empty. 简要摘要 is the historical default behavior - its skeleton keeps the fixed
+# three-section shape the first issues established, so entries made before templates
+# existed and entries made with the default read as one continuing form. 详细学习笔记
+# is the user-accepted detailed shape: the HTML comments inside each section are the
+# fill-in guidance the model is told to follow (and to drop from the finished note).
+_PRESET_SUMMARY_BODY = """\
+<!-- 面向快速留档的模板：正文按下面三节填写，忠于素材，不夸大。 -->
+
+## 一句话摘要
+<!-- 用一句话概括这条内容最核心的结论，不超过 50 字，保留作者原意。 -->
+
+## 要点
+<!-- 3 到 5 条，每条形如“- **关键词** — 一两句话说明”；视频素材可以带上字幕里真实出现的时间戳（如 [03:12]）。 -->
+
+## 值得追问的问题
+<!-- 2 到 4 个以“- ”开头的追问，是问题不是结论。 -->
+"""
+
+_PRESET_STUDY_BODY = """\
+链接 {{source}}
+
+# 一句话核心
+<!-- 用一句话提炼这条内容最核心的观点或结论，不照抄标题。 -->
+
+## 视频定位
+<!-- 先判断内容类型（知识讲解 / 教程技能 / 学习方法 / 观点评论 / 故事叙事 / 对话访谈 / 产品演示 / 经验分享），再用一两句话说明：它主要在做什么、讲给谁听。 -->
+
+## 内容
+<!-- 按内容类型选用写法，只写素材真正讲到的东西，没有的小节如实从略，不编造：
+- 知识/技术类：核心概念 → 原理机制 → 结构对比 → 关键数据或案例；
+- 教程/技能类：前置条件 → 分步操作 → 参数工具 → 常见坑 → 验证结果；
+- 学习方法类：整体框架 → 具体方法 → 量化标准与工具 → 实操练习 → 避坑；
+- 观点/评论类：立场 → 主要论据 → 反驳与回应 → 结论/建议；
+- 故事/叙事类：人物背景 → 冲突或转折 → 关键事件 → 结局与寓意；
+- 对话/访谈类：受访者 → 核心议题 → 金句观点 → 可执行要点。 -->
+
+## 核心内容
+<!-- 提炼这条内容真正的主干：它在讲什么、论证或演示了什么，按上面选定的结构展开。 -->
+
+## 关键细节 / 方法步骤
+<!-- 记下可操作的部分：具体步骤、参数、工具、数据或案例细节，保留素材里的原话术语与数字。 -->
+
+## 刻意记下来的好句子 / 结论
+<!-- 摘录值得原样记下的句子（注明是素材原文），以及作者给出的结论或建议。 -->
+"""
+
+PRESET_TEMPLATES = {
+    "简要摘要": "---\ndescription: 快速留档：一句话摘要、要点与追问\n---\n\n" + _PRESET_SUMMARY_BODY,
+    "详细学习笔记": "---\ndescription: 详细学习笔记：定位、内容拆解与值得记的句子\n---\n\n" + _PRESET_STUDY_BODY,
+}
 
 
 def _host_is(host, domain):
@@ -320,6 +390,14 @@ def parse_entry(text, path):
         tags = []
     elif not isinstance(tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in tags):
         raise ValueError("tags must be a list of nonempty strings or null")
+    # the note template this entry generates with (issue 09): entries written before the
+    # key existed read as the default, so a legacy retry keeps the historical shape
+    template = props.get("template")
+    if template is None:
+        template = DEFAULT_TEMPLATE
+    if not isinstance(template, str) or not template.strip():
+        raise ValueError("template must be nonempty text or null")
+    template = template.strip()
     if props["source"] == "bili":
         identity = bili_identity(props["url"])
     else:
@@ -329,7 +407,8 @@ def parse_entry(text, path):
             "created_at": created.isoformat(),
             "summary": props.get("summary"), "note_path": props.get("note_path"),
             "error": props.get("error"), "transcribe_job": job,
-            "lifecycle": lifecycle, "category": category, "tags": tags, "path": path,
+            "lifecycle": lifecycle, "category": category, "tags": tags,
+            "template": template, "path": path,
             "_identity": identity, "_created": created}
 
 
@@ -343,11 +422,16 @@ async def list_entries(vault):
 
     Newest first (the collection's natural reading order), ties by stable ID. Two notes
     claiming one normalized source hide each other and land in problems, like duplicate
-    task IDs: the conflict is the problem, not one of the two notes."""
+    task IDs: the conflict is the problem, not one of the two notes. The reserved
+    template folder (issue 09) is skipped as a whole subtree, the categories.md
+    precedent widened to a folder: templates are prompts the user curates, never
+    entries and never problems."""
     records, problems, duplicate = {}, [], set()
     for path in vault.paths():
         if PurePosixPath(path).name == CATEGORIES_FILE:
             continue  # the reserved category definitions: never an entry, never a problem
+        if vault.relative(path).startswith(f"{TEMPLATES_DIR}/"):
+            continue  # the reserved note templates: same reserved-name treatment
         try:
             entry = parse_entry(await vault.read(vault.relative(path)), path)
         except (ValueError, yaml.YAMLError, OSError) as e:
@@ -382,13 +466,14 @@ async def _entry_by_id(vault, entry_id):
                  if item["id"] == entry_id), None)
 
 
-def _record(identity, url, title, status, *, error=None, source="article"):
+def _record(identity, url, title, status, *, error=None, source="article",
+            template=DEFAULT_TEMPLATE):
     """One fresh in-memory record; the id and the file name carry the source identity."""
     return {"id": "c-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12],
             "url": url, "title": title, "source": source, "status": status,
             "created_at": datetime.now().astimezone().isoformat(),
             "summary": None, "note_path": None, "error": error, "transcribe_job": None,
-            "lifecycle": "active", "category": None, "tags": []}
+            "lifecycle": "active", "category": None, "tags": [], "template": template}
 
 
 async def _file_new_entry(vault, record, identity):
@@ -526,6 +611,95 @@ async def _bili_transcribe_status(ctx, job):
     return report, None
 
 
+async def ensure_templates(vault):
+    """Preset the template folder when it is missing or empty; the answer lists what was written.
+
+    The two default templates make the documented default behavior - the three-section
+    quick summary - available on a fresh vault without the view having run first. The
+    seeding is idempotent: any template file already inside the folder means the user's
+    curation stands (a preset they edited or trimmed is never re-written), so a request
+    that seeds nothing lands no snapshot."""
+    present = [vault.relative(path) for path in vault.paths()
+               if PurePosixPath(vault.relative(path)).parts[:1] == (TEMPLATES_DIR,)]
+    if present:
+        return []
+    written = []
+    for name, text in PRESET_TEMPLATES.items():
+        rel = f"{TEMPLATES_DIR}/{name}.md"
+        await vault.write(rel, text)
+        written.append(rel)
+    return written
+
+
+async def list_templates(vault):
+    """The usable templates as `{name, description}` pairs, name-sorted.
+
+    Only a top-level `.md` file directly inside the folder is a template (the file name
+    minus `.md` is the name; nothing recurses). Decision, kept honest on both sides: a
+    file that cannot be read, lacks frontmatter, or has no usable body is skipped
+    rather than reported - the list only offers what generation can actually consume,
+    and a half-written template the user is editing never surfaces as a fake option or
+    a problem row."""
+    found = []
+    for path in vault.paths():
+        rel = PurePosixPath(vault.relative(path))
+        if len(rel.parts) != 2 or rel.parts[0] != TEMPLATES_DIR or not rel.name.endswith(".md"):
+            continue
+        try:
+            props, body = _split(await vault.read(rel.as_posix()))
+        except (ValueError, yaml.YAMLError, OSError):
+            continue
+        if not body.strip():
+            continue
+        description = props.get("description")
+        found.append({"name": rel.name[:-3], "description":
+                      description.strip() if isinstance(description, str) and description.strip() else None})
+    return sorted(found, key=lambda item: item["name"])
+
+
+async def _load_template(ctx, name):
+    """One template's body by name, as (body, reason); exactly one side is None.
+
+    A failed read presets the folder once and retries: a fresh vault that never met the
+    view still finds the defaults on its first submission. A template that is still
+    missing after that - the folder holds other files, so the user's curation stands -
+    fails the entry with the concrete reason instead of silently falling back to a
+    default; the same honesty covers a broken or emptied template file."""
+    path = f"{TEMPLATES_DIR}/{name}.md"
+    text = None
+    try:
+        text = await ctx.vault.read(path)
+    except ValueError:
+        if path in await ensure_templates(ctx.vault):
+            text = await ctx.vault.read(path)
+    if text is None:
+        return None, f"笔记模板缺失：{path} 不存在，请在 Vault 的 collect 数据目录「{TEMPLATES_DIR}/」里创建它"
+    try:
+        _, body = _split(text)
+    except (ValueError, yaml.YAMLError):
+        return None, f"笔记模板格式损坏：{path} 需要 frontmatter 加正文的模板格式"
+    if not body.strip():
+        return None, f"笔记模板为空：{path} 没有可填写的骨架"
+    return body, None
+
+
+def _fill_placeholders(body, values):
+    """Mechanical `{{key}}` replacement over the template body; an unknown value reads （未知）."""
+    def replace(match):
+        return values.get(match.group(1)) or "（未知）"
+    return re.sub(r"\{\{\s*(source|title|author|published)\s*\}\}", replace, body)
+
+
+def _template_prompt(name, body, title, author, published, source, text, material_label):
+    filled = _fill_placeholders(body, {"source": source, "title": title,
+                                       "author": author, "published": published})
+    return (f"笔记模板「{name}」（{{...}} 占位符已替换为真实值）：\n{filled}\n\n"
+            f"标题：{title or '（未知）'}\n"
+            f"作者：{author or '（未知）'}\n"
+            f"发布时间：{published or '（未知）'}\n\n"
+            f"{material_label}：\n{text}")
+
+
 def _parse_summary(text):
     """The model's JSON answer, validated as a whole; anything malformed is refused."""
     try:
@@ -537,45 +711,24 @@ def _parse_summary(text):
     summary = data.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         raise ValueError("模型的摘要缺少一句话总结")
-    for field, label in (("points", "要点"), ("questions", "值得追问的问题")):
-        items = data.get(field)
-        if not isinstance(items, list) or not items \
-                or not all(isinstance(item, str) and item.strip() for item in items):
-            raise ValueError(f"模型的摘要缺少{label}")
+    note = data.get("note")
+    if not isinstance(note, str) or not note.strip():
+        raise ValueError("模型的摘要缺少按模板填写的笔记正文")
     tags = data.get("tags")
     if not isinstance(tags, list) or not 2 <= len(tags) <= 5 \
             or not all(isinstance(tag, str) and tag.strip() for tag in tags):
         raise ValueError("模型的摘要缺少 2 到 5 个主题标签")
-    return {"summary": summary.strip(), "points": [item.strip() for item in data["points"]],
-            "questions": [item.strip() for item in data["questions"]],
+    return {"summary": summary.strip(), "note": note.strip(),
             "tags": [tag.strip() for tag in data["tags"]]}
 
 
-def _article_prompt(fetched):
-    return (f"标题：{fetched.get('title') or '（未知）'}\n"
-            f"作者：{fetched.get('author') or '（未知）'}\n"
-            f"发布时间：{fetched.get('published') or '（未知）'}\n\n正文：\n{fetched['markdown']}")
-
-
-def _video_prompt(meta, transcript):
-    return (f"标题：{_meta_text(meta, 'title') or '（未知）'}\n"
-            f"UP 主：{_meta_text(meta, 'author') or '（未知）'}\n"
-            f"发布时间：{_meta_text(meta, 'published') or '（未知）'}\n\n字幕：\n{transcript}")
-
-
-async def _summarize(ctx, system, prompt):
-    """One budget-managed model call into the fixed three-section answer, as (data, reason)."""
+async def _summarize(ctx, prompt):
+    """One budget-managed model call into the template-filled answer, as (data, reason)."""
     try:
-        content = await ctx.llm.complete(system, prompt)
+        content = await ctx.llm.complete(TEMPLATE_SYSTEM, prompt)
         return _parse_summary(content), None
     except ValueError as e:
         return None, f"摘要生成失败：{e}"
-
-
-def _summary_body(data):
-    """The note body, assembled deterministically so the skill's three-section shape holds."""
-    return ("## 一句话摘要\n\n" + data["summary"] + "\n\n## 要点\n\n" + "\n".join(data["points"])
-            + "\n\n## 值得追问的问题\n\n" + "\n".join(data["questions"]) + "\n")
 
 
 def _note_name(title, identity, fallback):
@@ -587,14 +740,16 @@ def _note_name(title, identity, fallback):
 
 
 async def _write_summary_note(ctx, data, identity, canonical, *, kind, title, author, published, fallback):
-    """The summarize-format note through the Core write boundary, as (path, reason).
+    """The summary note through the Core write boundary, as (path, reason).
 
-    `kind` is the note type the skill's link mode records (`article` or `video`);
-    `host="plugin:collect"` attributes the write; `mode="create"` refuses an existing
-    file instead of overwriting a note collect does not own."""
+    The body is the model's template-filled note (issue 09); the six frontmatter fields
+    stay the summarize convention. `kind` is the note type the skill's link mode
+    records (`article` or `video`); `host="plugin:collect"` attributes the write;
+    `mode="create"` refuses an existing file instead of overwriting a note collect does
+    not own."""
     props = {"source": canonical, "type": kind, "author": author, "published": published,
              "collected": ctx.clock().astimezone().date().isoformat(), "tags": data["tags"]}
-    note = f"---\n{yaml.safe_dump(props, sort_keys=False, allow_unicode=True)}---\n\n{_summary_body(data)}"
+    note = f"---\n{yaml.safe_dump(props, sort_keys=False, allow_unicode=True)}---\n\n{data['note']}\n"
     path = f"{SUMMARY_DIR}/{_note_name(title, identity, fallback)}"
     try:
         await ctx.call_tool("write", {"path": path, "content": note, "mode": "create", "host": "plugin:collect"})
@@ -604,36 +759,52 @@ async def _write_summary_note(ctx, data, identity, canonical, *, kind, title, au
 
 
 async def _finish_article(ctx, entry, fetched, identity, canonical, adopt=None):
-    """The shared summarize-and-write tail of the article pipeline: one model call into
-    the fixed three-section answer, one summary note, the success settle.
+    """The shared summarize-and-write tail of the article pipeline: the entry's template
+    fills one model call, one summary note, the success settle.
 
     `adopt` rides every settle when given (the retry path's canonical), and stays None
     on the fresh-submission path, where the record was already filed under the canonical
     identity - the settled fields come out identical either way."""
-    data, reason = await _summarize(ctx, SUMMARY_SYSTEM, _article_prompt(fetched))
+    name = entry.get("template") or DEFAULT_TEMPLATE
+    body, reason = await _load_template(ctx, name)
+    if body is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    title = fetched.get("title") or ""
+    author = fetched.get("author") or ""
+    published = fetched.get("published") or ""
+    data, reason = await _summarize(ctx, _template_prompt(
+        name, body, title, author, published, canonical, fetched["markdown"], "正文"))
     if data is None:
         return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
     note_path, reason = await _write_summary_note(
-        ctx, data, identity, canonical, kind="article", title=fetched.get("title") or "",
-        author=fetched.get("author") or "", published=fetched.get("published") or "", fallback="article")
+        ctx, data, identity, canonical, kind="article", title=title,
+        author=author, published=published, fallback="article")
     if note_path is None:
         return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
     return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
 
 
 async def _finish_video(ctx, entry, meta, text, identity, canonical, adopt=None):
-    """The shared summarize-and-write tail of the bili pipeline: one model call into the
-    fixed three-section answer, one summary note, the success settle.
+    """The shared summarize-and-write tail of the bili pipeline: the entry's template
+    fills one model call, one summary note, the success settle.
 
     `adopt` rides every settle when given (the retry path's resolved canonical), and
     stays None on the fresh-submission path, where the record was already filed under
     the resolved identity."""
-    data, reason = await _summarize(ctx, VIDEO_SUMMARY_SYSTEM, _video_prompt(meta, text))
+    name = entry.get("template") or DEFAULT_TEMPLATE
+    body, reason = await _load_template(ctx, name)
+    if body is None:
+        return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
+    title = _meta_text(meta, "title")
+    author = _meta_text(meta, "author")
+    published = _meta_text(meta, "published")[:10]
+    data, reason = await _summarize(ctx, _template_prompt(
+        name, body, title, author, published, canonical, text, "字幕"))
     if data is None:
         return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
     note_path, reason = await _write_summary_note(
-        ctx, data, identity, canonical, kind="video", title=_meta_text(meta, "title"),
-        author=_meta_text(meta, "author"), published=_meta_text(meta, "published")[:10], fallback="video")
+        ctx, data, identity, canonical, kind="video", title=title,
+        author=author, published=published, fallback="video")
     if note_path is None:
         return await _settle(ctx, entry, "failed", error=reason, adopt=adopt)
     return await _settle(ctx, entry, "success", summary=data["summary"], note_path=note_path, adopt=adopt)
@@ -983,14 +1154,25 @@ async def set_meta(vault, entry_id, changes):
         return {**entry, **props}
 
 
-async def submit_entry(ctx, url, title=None):
+def parse_template_name(value):
+    """One note-template name from the POST body: absent/null means the default; a
+    non-string or blank name is refused like the other submission fields."""
+    if value is None:
+        return DEFAULT_TEMPLATE
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("template must be nonempty text or null")
+    return value.strip()
+
+
+async def submit_entry(ctx, url, title=None, template=None):
     """Create and fully process one entry for `url`, or return the entry the source
     already has (`created=False`); duplicates never re-fetch, re-summarize or re-write.
 
     The dedup sees every lifecycle: a source whose record is archived or discarded
     locates that original record - it is answered as-is, never restored, retried or
     given a second note. A bili link routes to `_submit_bili`; everything below is the
-    article pipeline.
+    article pipeline. The chosen note template (issue 09, default 简要摘要) is recorded
+    on the entry at creation and rides every later retry.
 
     Order: the submitted link's identity is checked first (the fast dedup), then the
     article is fetched - a fetch failure files the entry under the submitted link,
@@ -1006,8 +1188,9 @@ async def submit_entry(ctx, url, title=None):
     if not isinstance(display, str) or not display.strip():
         raise ValueError("title must be nonempty text or null")
     display = display.strip()
+    template = parse_template_name(template)
     if _is_bilibili(host):
-        return await _submit_bili(ctx, url, parts, host, display)
+        return await _submit_bili(ctx, url, parts, host, display, template)
     existing = await _find(ctx.vault, identity)
     if existing is not None:
         return existing, False
@@ -1029,7 +1212,8 @@ async def submit_entry(ctx, url, title=None):
             return existing, False  # the canonical source is already collected, in any lifecycle
 
     entry, created = await _file_new_entry(
-        ctx.vault, _record(canonical_identity, canonical, fetched.get("title") or display, "processing"),
+        ctx.vault, _record(canonical_identity, canonical, fetched.get("title") or display, "processing",
+                           template=template),
         canonical_identity)
     if not created:
         return entry, False  # a concurrent submission claimed this source; its request settles it
@@ -1037,7 +1221,7 @@ async def submit_entry(ctx, url, title=None):
     return await _finish_article(ctx, entry, fetched, canonical_identity, canonical), True
 
 
-async def _submit_bili(ctx, url, parts, host, display):
+async def _submit_bili(ctx, url, parts, host, display, template=DEFAULT_TEMPLATE):
     """Create and fully process one entry for a Bilibili link, the article pipeline's twin.
 
     The identity is `bili:<BV号>:p<N>` (no part means part one), so `p=2` is another
@@ -1047,7 +1231,8 @@ async def _submit_bili(ctx, url, parts, host, display):
     the shared summarize-and-write path; without one, the optional local transcription is
     started (`bili_transcribe_start`) and the entry waits as `pending` with the job id -
     this request never polls the job; a retry has to ask `bili_transcribe_status` first -
-    and a transcription that cannot even start fails the entry with both reasons."""
+    and a transcription that cannot even start fails the entry with both reasons. The
+    chosen note template rides the record like on the article side."""
     submitted = bili_identity(url)  # what the link itself says: the fast dedup
     existing = await _find(ctx.vault, submitted)
     if existing is not None:
@@ -1083,7 +1268,7 @@ async def _submit_bili(ctx, url, parts, host, display):
 
     entry, created = await _file_new_entry(
         ctx.vault, _record(identity, canonical, _meta_text(meta, "title") or display, "processing",
-                           source="bili"), identity)
+                           source="bili", template=template), identity)
     if not created:
         return entry, False  # a concurrent submission claimed this source; its request settles it
 
@@ -1119,10 +1304,18 @@ async def setup(ctx):
 
     async def http_create(request):
         data = await json_object(request)
-        record, created = await submit_entry(ctx, data.get("url"), data.get("title"))
+        record, created = await submit_entry(ctx, data.get("url"), data.get("title"), data.get("template"))
         return {"entry": _public(record), "created": created}
 
     ctx.http("/entries", http_create, method="POST")
+
+    async def http_templates(request):
+        # The list presets the folder first: a fresh vault answers with the two defaults
+        # it just wrote (one snapshot on that request), and every later read is pure.
+        await ensure_templates(ctx.vault)
+        return {"templates": await list_templates(ctx.vault)}
+
+    ctx.http("/templates", http_templates)
 
     async def http_patch(request):
         data = await json_object(request)

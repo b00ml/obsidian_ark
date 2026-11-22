@@ -40,8 +40,12 @@ CANONICAL = f"https://www.bilibili.com/video/{fake_bilibili.BV_CC}"
 SUMMARY = "这是一个 Python 入门视频，讲解安装与基本用法。"
 POINTS = ["- **安装** — [0:01] 先安装解释器。", "- **上手** — 演示了第一段程序。"]
 QUESTIONS = ["- 接下来应该学哪个主题？"]
+# Issue 09: the model answers {"summary", "note", "tags"} - the note is the template-filled
+# body, and this fake one keeps the default 简要摘要 template's three-section shape.
+NOTE_BODY = ("## 一句话摘要\n\n" + SUMMARY + "\n\n## 要点\n\n" + "\n".join(POINTS)
+             + "\n\n## 值得追问的问题\n\n" + "\n".join(QUESTIONS))
 MODEL_REPLY = json.dumps(
-    {"summary": SUMMARY, "points": POINTS, "questions": QUESTIONS, "tags": ["python", "入门"]},
+    {"summary": SUMMARY, "note": NOTE_BODY, "tags": ["python", "入门"]},
     ensure_ascii=False)
 
 # The documented identity string names the entry id and the note file; the test computes

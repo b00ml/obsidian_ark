@@ -34,8 +34,12 @@ SUMMARY = "虚拟环境把每个项目的依赖与系统解释器隔离开。"
 POINTS = ["- **隔离** — 每个项目一个虚拟环境，依赖互不污染。",
           "- **创建** — 按项目单独创建，不装进系统解释器。"]
 QUESTIONS = ["- 团队项目如何统一虚拟环境的工具链？", "- 容器与虚拟环境在依赖隔离上的边界在哪？"]
+# Issue 09: the model answers {"summary", "note", "tags"} - the note is the template-filled
+# body, and this fake one keeps the default 简要摘要 template's three-section shape.
+NOTE_BODY = ("## 一句话摘要\n\n" + SUMMARY + "\n\n## 要点\n\n" + "\n".join(POINTS)
+             + "\n\n## 值得追问的问题\n\n" + "\n".join(QUESTIONS))
 MODEL_REPLY = json.dumps(
-    {"summary": SUMMARY, "points": POINTS, "questions": QUESTIONS, "tags": ["python", "环境配置"]},
+    {"summary": SUMMARY, "note": NOTE_BODY, "tags": ["python", "环境配置"]},
     ensure_ascii=False)
 
 ARTICLE_HTML = """<!DOCTYPE html>
