@@ -168,7 +168,10 @@ def port_pid(port: int) -> int | None:
             if owner.isdigit():
                 return int(owner)
             # PowerShell failed or answered nothing: fall back to netstat before giving up.
-            result = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=20)
+            # netstat prints in the console codepage (GBK on zh-CN Windows), which explodes
+            # a UTF-8 text read mid-line and leaves stdout None - decode leniently instead.
+            result = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=20)
             for line in result.stdout.splitlines():
                 parts = line.split()
                 if len(parts) >= 5 and parts[3] == "LISTENING" and parts[1].endswith(f":{port}"):
