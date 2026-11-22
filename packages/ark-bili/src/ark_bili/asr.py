@@ -95,11 +95,31 @@ def _device() -> tuple[str, str]:
     try:
         import ctranslate2
 
-        if ctranslate2.get_cuda_device_count() > 0:
+        if ctranslate2.get_cuda_device_count() > 0 and _cublas_loadable():
             return "cuda", "float16"
     except Exception:  # no usable CUDA runtime: fall back to the CPU
         pass
     return "cpu", "int8"
+
+
+def _cublas_loadable():
+    """ctranslate2 does not bundle cuBLAS: a CUDA device alone is not enough, and the
+    missing DLL only surfaces as a job failure at the first inference, long after the
+    device probe. Load it up front, so a machine with a GPU but no usable cuBLAS
+    transcribes on the CPU instead of failing mid-run."""
+    import sys
+
+    if sys.platform != "win32":
+        return True  # non-Windows CUDA setups ship cuBLAS through the driver/toolkit
+    import ctypes
+
+    for name in ("cublas64_12.dll", "cublas64_11.dll"):
+        try:
+            ctypes.WinDLL(name)
+            return True
+        except OSError:
+            continue
+    return False
 
 
 def _segments(model, audio: Path, duration: int, progress: Progress, vad: bool) -> list[dict]:
