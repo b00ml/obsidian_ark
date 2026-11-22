@@ -284,12 +284,7 @@ function option(label, value) {
 
 const STATUS_LABELS = { pending: '待处理', processing: '处理中', success: '成功', failed: '失败' };
 const SOURCE_LABELS = { article: '网页', bili: 'B 站' };
-/* issue 09: the transcription wait's polled states - a pending entry's recorded job
-   reads 转写中 while it runs; once the text is in (state done) the view resumes the
-   summary generation on its own (one automatic retry per job id) and the entry reads
-   正在生成摘要 until the terminal answer lands; failed and lost read as plain 待处理
-   again - the data status stays `pending` for counts and filters either way */
-const JOB_BADGE_LABELS = { running: '转写中', done: '正在生成摘要' };
+const JOB_BADGE_LABELS = { running: '转写中', done: '等待摘要' };
 /* issue 09: the capture bar's note-template default - what an entry generates with
    unless the user picks another template from the service's list */
 const DEFAULT_TEMPLATE = '简要摘要';
@@ -529,12 +524,7 @@ export function setup(ctx) {
       // view's own (the PATCH answer is already terminal), and a second click while it
       // holds an id is a no-op instead of a second request
       let retryingId = null;
-      /* the transcription wait's polled side: one 20s timer for the whole view (never
-         per entry) asks the read-only status endpoint for every loaded pending entry
-         with a recorded job, and the answers land in `jobStates` (id -> {job, state,
-         stage, fraction, failure, at}). This is the frontend asking about a job the
-         user started, only while the view is mounted; the service itself never polls
-         in the background and no request ever waits on the job. */
+      // One read-only timer observes transcription progress and service-owned results.
       let pollTimer = null;
       let polling = false;
       const jobStates = new Map();
@@ -547,12 +537,6 @@ export function setup(ctx) {
       let createDraft = '';
       let tagDraft = '';
       let tagDraftOwner = null;
-      /* issue 09: the service's note templates ({name, description} pairs from its own
-         模板/ folder) for the capture bar's select, and the job ids whose summary
-         generation this mount already resumed on its own. The set is per-mount on
-         purpose: a job the view resumed once must never be resumed again in the same
-         session (no auto loop), while reopening the page - the documented resume point
-         for a wait that finished while the page was closed - starts a fresh set. */
       let templates = [];
       // the sidebar control a click came from; the list rebuilds on every render, so the
       // focus is handed back to the rebuilt counterpart (keyboard flow survives)
@@ -815,30 +799,18 @@ export function setup(ctx) {
         return node;
       }
 
-      /* the recorded job's polled state, or null while nothing is known: only a pending
-         entry with a recorded job can have one, and a job id that changed (a retry
-         restarted the transcription) invalidates the polled state of the old job.
-         issue 09: the record may carry `resuming` - this mount has already fired the
-         one automatic summary generation for the job and its PATCH is in flight. */
+      // A replacement job invalidates the old job's polled progress.
       function transcribeState(entry) {
         if (entry.status !== 'pending' || !entry.transcribe_job) return null;
         const state = jobStates.get(entry.id);
         return state && state.job === entry.transcribe_job ? state : null;
       }
 
-      /* the status readout's label: a polled running job reads 转写中, a finished one
-         whose summary this view is generating reads 正在生成摘要, a finished one still
-         waiting reads 待重试 (the manual retry stays for a failed resume); failed, lost
-         and never-polled pending entries keep the data status */
       function statusText(entry) {
         const job = transcribeState(entry);
         return (job && JOB_BADGE_LABELS[job.state]) || STATUS_LABELS[entry.status] || entry.status;
       }
 
-      /* the wait box's text: the service's static message until the first poll answers,
-         then the live progress - running names the stage (plus a percent when the
-         extension reports a fraction), done says the automatic summary generation is
-         coming (or shows it running), failed and lost explain and point at the retry */
       function waitText(entry) {
         const job = transcribeState(entry);
         if (!job) return entry.error;
@@ -847,7 +819,7 @@ export function setup(ctx) {
             ? ` ${Math.round(job.fraction * 100)}%` : '';
           return `转写中：${job.stage || '排队中'}${percent}`;
         }
-        if (job.state === 'done') return '转写已完成，服务正在生成摘要';
+        if (job.state === 'done') return '转写已完成，等待服务生成摘要';
         if (job.state === 'failed') return `转写失败：${job.failure || '原因未知'}，可重试`;
         if (job.state === 'lost') return '转写任务已丢失（服务重启过），点「重试」重新开始';
         return entry.error;
@@ -1170,7 +1142,7 @@ export function setup(ctx) {
           if (result && result.transcribing) {
             // the recorded transcription job is still running: nothing changed, the
             // answer says so, and the pending record stays exactly as the service keeps it
-            notice.textContent = '本地转写仍在进行，完成后再来重试生成摘要。';
+            notice.textContent = '本地转写仍在进行，完成后服务会自动生成摘要。';
           }
           await load(); // the service's terminal answer is what the view shows
         } catch (error) {
@@ -1443,13 +1415,7 @@ export function setup(ctx) {
         refocusSidebar();
       }
 
-      /* ---- transcription status polling: the wait must show what it is waiting on ----
-         One timer for the whole view asks the read-only status endpoint for every loaded
-         pending entry with a recorded job; each answer updates `jobStates` and one
-         render. A failed poll (network, a 400) keeps the last shown state and raises no
-         error row - this is enhancement data over the service's static wait message,
-         never load-bearing. `load()` re-estimates the timer after every successful read,
-         so it starts and stops with the entries actually loaded. */
+      // Until the entry settles, terminal job observations refresh the saved entry.
 
       const POLL_MS = 20000; // a transcription runs for minutes; seconds of lag are fine
 
@@ -1480,7 +1446,7 @@ export function setup(ctx) {
             if (disposed) return;
             const job = result && result.job;
             if (job === null || (job && job.state !== 'running')) refresh = true;
-            if (!job || typeof job.state !== 'string') continue; // job:null: nothing new
+            if (!job || typeof job.state !== 'string') continue;
             const previous = jobStates.get(entry.id);
             const next = {
               job: entry.transcribe_job,
@@ -1490,7 +1456,6 @@ export function setup(ctx) {
               fraction: job.progress && typeof job.progress.fraction === 'number'
                 ? job.progress.fraction : null,
               failure: typeof job.failure === 'string' && job.failure ? job.failure : null,
-              at: Date.now(),
             };
             if (previous && previous.job === next.job && previous.state === next.state
               && previous.stage === next.stage && previous.fraction === next.fraction

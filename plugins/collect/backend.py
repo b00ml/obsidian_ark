@@ -34,20 +34,20 @@ check (`bili_transcribe_status`) - this request never polls - and an unusable tr
 path fails the entry with the concrete reason. Nothing here ever writes a note without
 real text behind it.
 
-Issue 04 turns the wait and every failure into an explicit retry: `PATCH /entries` with
-`{"id", "action": "retry"}` claims `processing` first - that one-key write is the
-concurrency gate, so a concurrent or double-clicked retry is refused with 400 before any
-work - and then re-runs the source's own pipeline on the same record. The record never
+`PATCH /entries` with `{"id", "action": "retry"}` claims `processing` under the
+same lock as the scheduled scan, then re-runs the source's pipeline on the same record.
+A concurrent request cannot claim the same attempt twice. The record never
 moves: its file and id stay, while a pipeline answer that learns the canonical identity
 adopts the canonical url and title into it, exactly as a fresh submission would have
 filed them. A pending entry's recorded job is asked before anything else: done text
 flows into the shared summarize-and-write tail, a running job keeps the entry pending
-with zero writes, and a failed or lost job restarts the transcription.
+with zero writes, and a manual retry can restart a failed or lost job. The scheduled
+scan instead persists those failures for the user to retry.
 
 The wait also has a read-only side the view can show the user while it lasts:
 `GET /transcribe-status?id=<entry id>` answers one pending entry's recorded job state
 (`running` with the extension's own stage and fraction, `done` with the state alone -
-the transcript body stays for the retry pipeline - `failed` with its reason, `lost`
+the transcript stays in the processing pipeline - `failed` with its reason, `lost`
 when the extension no longer knows the job), or `job: null` when there is no live
 wait. It writes nothing and commits nothing; the extension's memory is the only state
 it touches.
@@ -65,8 +65,7 @@ nothing. All mutating category and meta operations serialize on one in-process l
 a read-modify-write can never interleave with another; the git snapshot per request
 stays the undo boundary, and a refused loser keeps what it read untouched.
 
-Issue 09 makes the summary note a template's product and the transcription wait
-self-resuming. Note templates live in one reserved folder inside the plugin's data
+Note templates live in one reserved folder inside the plugin's data
 directory (`模板/`, visible and editable in the Obsidian file tree; the whole subtree
 is skipped by list_entries like the categories.md precedent): a template file is
 frontmatter (optional `description`) plus a body of prompt guidance and a note
@@ -430,7 +429,7 @@ async def list_entries(vault):
     records, problems, duplicate = {}, [], set()
     for path in vault.paths():
         if PurePosixPath(path).name in (CATEGORIES_FILE, "scheduler.md"):
-            continue  # the reserved category definitions: never an entry, never a problem
+            continue  # category definitions and scheduler progress are not entries
         if vault.relative(path).startswith(f"{TEMPLATES_DIR}/"):
             continue  # the reserved note templates: same reserved-name treatment
         try:
@@ -1255,7 +1254,7 @@ async def _submit_bili(ctx, url, parts, host, display, template=DEFAULT_TEMPLATE
     is re-checked once `bili_meta` has answered. A usable subtitle goes straight through
     the shared summarize-and-write path; without one, the optional local transcription is
     started (`bili_transcribe_start`) and the entry waits as `pending` with the job id -
-    this request never polls the job; a retry has to ask `bili_transcribe_status` first -
+    the service scheduler polls the job outside this request -
     and a transcription that cannot even start fails the entry with both reasons. The
     chosen note template rides the record like on the article side."""
     submitted = bili_identity(url)  # what the link itself says: the fast dedup
@@ -1426,7 +1425,7 @@ async def setup(ctx):
         answer = {"id": entry_id, "job": {"state": report["state"]}}
         if report["state"] == "running":
             # progress rides as-is (stage + fraction); the transcript never does: a done
-            # answer carries the state alone and the text stays for the retry pipeline
+            # answer carries the state alone and keeps the text in the processing pipeline
             progress = report.get("progress")
             answer["job"]["progress"] = progress if isinstance(progress, dict) else None
         elif report["state"] == "failed":
@@ -1440,7 +1439,7 @@ async def setup(ctx):
     # participate): the Obsidian view polls it while a pending entry's recorded job
     # runs, so the wait shows its live stage and fraction. Pure read: it opens an
     # operation like every request, but writes nothing and commits nothing, and the
-    # transcript body stays behind this endpoint for the retry pipeline to consume.
+    # transcript body stays in the extension and the processing pipeline.
     ctx.http("/transcribe-status", http_transcribe_status)
 
     async def http_categories(request):

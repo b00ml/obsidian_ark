@@ -584,7 +584,7 @@ const transcribing = {
   source: 'bili', status: 'pending', created_at: '2026-11-22T13:00:00+08:00',
   path: 'Ark 工作区/collect/c-777777777777.md',
   summary: null, note_path: null,
-  error: '本地转写已启动（任务 0a1b2c3d），完成后重试生成摘要',
+  error: '本地转写已启动（任务 0a1b2c3d），完成后自动生成摘要',
   transcribe_job: '0a1b2c3d', lifecycle: 'active', template: '简要摘要',
 };
 
@@ -1852,11 +1852,11 @@ it('refreshes the service-owned result after transcription finishes without retr
     .toEqual({ clientPatches: 0, summaryShown: true });
 });
 
-it('a failed automatic resume lands the reason and keeps the manual retry', async () => {
+it('refreshes a failed job to the persisted reason and keeps manual retry', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let patches = 0;
   const broken = { ...transcribing, status: 'failed', summary: null, note_path: null,
-    error: '摘要生成失败：模型的摘要缺少按模板填写的笔记正文' };
+    error: '本地转写失败：无法读取音频；可手动重试' };
   let entryReads = 0;
   const h = harness(async (url, init) => {
     if (url.endsWith('/entries') && init?.method === 'PATCH') patches += 1;
