@@ -476,6 +476,8 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 | AstrBot | 已按 M1 实现接入（示例见 `examples/astrbot/`）：ark-core 用 `streamable_http`，`url` 指向 Core 的 `/mcp`，`headers` 带 `Authorization: Bearer <ARK_TOKEN>`（直接填在 AstrBot 配置里，不展开环境变量），AstrBot 只配这一个 server；`ark-bili`、`ark-article` 的工具由 Core 拉起扩展后一并发布，不需要 AstrBot 启动 stdio 进程。Skill 不走 AstrBot 的原生 Skill 加载：原生加载依赖 Computer Use（默认关闭），所以人格提示词 `examples/astrbot/persona.md` 由 `skills/ark-protocol`、`ask`、`summarize` 三份 `SKILL.md` 的正文（去掉 frontmatter）依次拼接而成，用 `examples/astrbot/build_persona.py` 生成，Skill 仍是唯一的内容来源，测试检查两者一致 | 待验收。示例对照 AstrBot v4.29.4 源码核对过，没有在真实 AstrBot 上跑过；实机验收和版本记录仍待进行（清单见 `docs/acceptance-astrbot.md`），通过前不标"已支持" |
 | 其他宿主 | 暂列接入方向；实施到对应阶段时核对官方文档及实际运行，不提前宣称支持 | 未验收 |
 
+**QQ 私聊入口后续工作（2026-11-22）**：保留 AstrBot 作为外部 MCP 宿主，和 dsh/Codex 一样直连 Ark Core；M1 方案尚未真实 QQ 验收，但未被证伪。后续补齐 Collect 的共享 MCP 工具、服务端转写完成续接，并按当前 AstrBot 版本完成个人私聊真机验收。无需另建 Ark Agent 消息桥或 QQ 专属业务路由。未采用的替代提议记录在 [ADR 0002](adr/0002-astrbot-as-ark-agent-channel.md)，实施范围见项目 tracker 的 `qqbot-private-agent-integration`。
+
 `.claude-plugin/plugin.json` 只写必填项：
 
 ```json
@@ -748,4 +750,6 @@ M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次�
    - 不下沉：外部宿主继续只留 `ark/feedback.jsonl` + commit 主体作为证据，接受"能证明做了什么，不能证明为什么"。
    
    **拍板的时机**：外部宿主真正常用起来（现在只有验收在用），或者出现一次"外部宿主答错、但现有证据无法归因"的实例。在那之前维持现状。
+
+5. **是否投入本地转写 GPU 加速？** 当前 B 站本地转写在缺少 cuBLAS 时自动回退 CPU，功能可用但耗时较长。候选方案是在部署环境提供 `nvidia-cublas-cu12`、`nvidia-cudnn-cu12`，并让 `ark-bili` 定位其 DLL；或继续保持 CPU fallback，不增加部署依赖。待根据实际转写频率、目标机器的 NVIDIA 环境和额外依赖维护成本决定；未决策前不把 GPU 依赖设为必需项。
 
