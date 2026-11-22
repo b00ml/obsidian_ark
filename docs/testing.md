@@ -11,7 +11,9 @@ python -m uv run --all-packages --group dev python -m pytest packages -q --no-he
 - 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。
 - 全量约 25 分钟（402 个用例）：每个用例都启动真实的 `ark serve` 子进程，并通过 MCP 客户端调用。Bash 工具 10 分钟就会把命令转入后台，所以直接放到后台运行，用输出文件查进度，不要等。
 - 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件。
-- Bash 工具每次调用都会重置工作目录，用绝对路径，或在同一条命令里先 `cd`。
+- 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。
+- pytest 若显示 `no tests ran in 0.00s` 并以退出码 4 结束，先核对测试文件路径；不要让管道或 `;` 后续命令掩盖 pytest 的退出码。
+- Bash 工具每次调用都会重置工作目录；组合命令中途失败后也不要依赖之前的 `cd`。跨工作树操作优先用绝对路径、`git -C <repo>` 或 `uv --project <repo>`，避免命令实际落到错误仓库。
 
 ### 执行注意
 

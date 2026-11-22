@@ -133,6 +133,14 @@ def deploy_dist(obsidian_dir: Path, vault: Path) -> int:
     return 0
 
 
+def parse_listen_port(listen: str) -> int | None:
+    """Return a valid TCP port parsed from an ark listen address."""
+    _, _, raw_port = listen.rpartition(":")
+    if not raw_port.isdecimal() or not 0 < int(raw_port) < 65536:
+        return None
+    return int(raw_port)
+
+
 def vault_port(vault: Path) -> int | None:
     """The port ark.toml serves on (`[core] listen`, default 127.0.0.1:8650)."""
     config = vault / "ark.toml"
@@ -145,11 +153,11 @@ def vault_port(vault: Path) -> int | None:
         out(f"错误：读取 {config} 失败：{error}")
         return None
     listen = str(data.get("core", {}).get("listen", f"127.0.0.1:{DEFAULT_PORT}"))
-    _, _, port = listen.rpartition(":")
-    if not port.isdecimal() or not 0 < int(port) < 65536:
+    port = parse_listen_port(listen)
+    if port is None:
         out(f"错误：{config} 的 [core] listen 无法解析出端口：{listen!r}")
         return None
-    return int(port)
+    return port
 
 
 def port_pid(port: int) -> int | None:
@@ -248,6 +256,12 @@ def startup_line_since(log_path: Path, offset: int) -> str | None:
     return lines[-1] if lines else None
 
 
+def startup_code(line: str) -> str | None:
+    """Extract the repository identity from a service startup line."""
+    match = CODE_RE.search(line)
+    return match.group(1) if match else None
+
+
 def restart_serve(vault: Path, repo_root: Path) -> int:
     port = vault_port(vault)
     if port is None:
@@ -302,11 +316,11 @@ def restart_serve(vault: Path, repo_root: Path) -> int:
     if line is None:
         out(f"错误：启动日志中找不到 plugins: 启动行，无法校验代码身份（日志：{log_path}）。")
         return EXIT_VERIFY
-    match = CODE_RE.search(line)
-    if match is None:
+    running = startup_code(line)
+    if running is None:
         out(f"错误：启动行未携带代码身份（应为 `code <hash>`），疑似旧版本代码。启动行：{line.strip()}")
         return EXIT_VERIFY
-    running, expected = match.group(1), git_head_hash(repo_root)
+    expected = git_head_hash(repo_root)
     if running == expected:
         out(f"代码身份校验通过：code {running} == 仓库 HEAD {expected}。")
     elif running == "unknown" and expected == "unknown":
