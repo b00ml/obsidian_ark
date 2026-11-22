@@ -1,47 +1,46 @@
-# AstrBot 验收清单
+# AstrBot 个人 QQ 私聊验收
 
-在 QQ + AstrBot 上手动验收 M1 的 AstrBot 接入，由人执行。**尚未验收**，没有人实际跑过之前，不要在 README 或 `docs/design.md` §10.2 里写"已支持"。结果记在 `.scratch/m1-continue-and-collect/issues/11-astrbot-integration.md` 的 Comments 末尾，不改票的 Status。
+**真实 QQ：待验收。** 仓库测试只检查生成的人格、无凭据的连接示例及 Ark MCP/持久化合同，不证明 AstrBot 的 QQ 身份隔离、模型选工具或审批行为。按 [AstrBot 接入示例](../examples/astrbot/README.md) 配置，用一次性验收 Vault 和受控 QQ 账号/测试群验证；不传真实个人数据。未跑、未能确认或失败都不算通过。
 
-## 规则
+## 入口拦截（先不接 Ark）
 
-- 对知识库的读写只能经 AstrBot 里的 `ark-core` 工具，不手动改验收知识库里的文件；`git log`、`git status`、`ls` 只读核对。
-- 某一步失败就如实记下现象和报错原文，继续做不依赖它的步骤，不要重试到成功。
-- 示例文件 `examples/astrbot/mcp_server.json` 只复制不改；填了 token 的配置只留在 AstrBot 里。
+- [ ] 确认 QQ 适配器所有会话实际使用专用 profile；白名单开启且非空，唯一值是获准用户由实际事件确认的完整 `FriendMessage` 会话 ID。没有群或裸账号条目，两种管理员例外都关闭。人格名称、提示词和 QQ 昵称都不是授权凭据。
+- [ ] WebUI 只在本机回环监听；未登录不能使用 WebChat 或工具接口，另一台设备无法连接 WebUI。WebChat 不受 QQ 白名单保护，默认档和非 QQ 入口不启用 Ark 能力。
+- [ ] 用能唤醒 Agent 的同一请求做对照：获准账号私聊实际进入 Agent；另一账号私聊、获准账号在测试群发言均被白名单拦截。用拦截日志核对事件类型、会话 ID 与生效档，不只看机器人有没有回复。
+- [ ] 实测管理员例外：让一个**不在白名单**的测试账号具备 AstrBot 管理员角色，确认其私聊及群内唤醒请求仍被拦截；恢复预期的管理员配置后复核专用档与两个开关。
 
-## 准备
+任何一项无法验证（包括无法登录 QQ）就保持 `ark-core` 断开。不要为排查清空白名单，空表会跳过检查。
 
-1. 验收知识库：`ark init`，`.env` 里按需放 B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）。有字幕和没有字幕的 B 站视频链接各一条，公众号文章链接一条，都准备好。
-2. 在普通终端里启动 Core 并保持运行：`ark serve --config <知识库>/ark.toml`。
-3. AstrBot 与 Core 在同一台机器、源码部署，Computer Use 保持关闭。按 [examples/astrbot/README.md](../examples/astrbot/README.md) 添加 `ark-core` 这一个 MCP server、新建人格并填入 `persona.md`。
-4. 记录版本：AstrBot 版本（WebUI 的关于页或源码的版本号）、模型、`uv --version`。
+## 连接一次性 Vault 后验证隔离
 
-## 预检
+- [ ] 核对 Core 启动日志、代码版本、Collect/Tasks 及两个采集扩展；AstrBot 显示唯一 `ark-core` 已连接，实际使用的人格已启用示例列出的工具。确认没有 shell 或文件工具、不经 Ark Agent 消息桥。
+- [ ] 用已授权私聊实际执行一次读和一次写作对照，确认可从 AstrBot 工具调用记录、Core 请求记录及 Vault 文件和 `git log` 核对结果。记录宿主的批准/拒绝行为：若出现确认，分别验证批准才执行、拒绝不执行；若没有确认，记下工具直接执行的事实。不要用 `ark trace` 缺失作为未调用的证明，直连 MCP 不经 Ark Agent 的回环。
+- [ ] 连接后重跑上面的所有负向 QQ 场景，请求中包含查验收笔记、提交唯一测试链接和创建带唯一标记的任务。每个场景都须有实际拦截证据、没有 Ark 工具调用、没有 Vault 副作用。区分后台调度或 MCP 握手/列工具与消息触发的工具调用。
+- [ ] 复查未登录 WebChat 无法访问；本机已登录 WebChat、默认档及其他已启用入口均未获得 Ark 工具，也不能用同样的读写请求触发调用。不要把 QQ 白名单当作 WebChat 的隔离措施。
 
-- [ ] `ark-core` 在 AstrBot 里显示已连接（`ark serve` 日志里两个采集扩展都已 started），工具列表含 `search`、`resume`、`checkpoint`、`bili_meta`、`bili_transcript`、`article_fetch`。HTTP 连不上时记下报错原文（`mcp` 客户端版本较旧，是核对过的风险点）。
-- [ ] 核对当时 AstrBot 版本的 MCP 配置字段（`transport`、`url`、`headers`）、`session_read_timeout` 和 `tool_call_timeout` 默认值、Skill 加载方式，与 `examples/astrbot/README.md` 的"核对记录"不同的，写进示例并记入 Comments。
-- [ ] `computer_use_runtime` 为默认的 `none`，机器人没有 shell 或文件读取工具。
+一旦未授权请求可进入 Ark、配置路由异常、或证据不足以确认隔离，立即关闭/断开 `ark-core`。只有隔离与后续功能验收都通过才考虑连接个人 Vault。改版本、适配器或权限配置后重跑隔离验收。
 
-## 步骤
+## 功能验收（获准 QQ 私聊）
 
-- [ ] A1 问答：在 QQ 里问一个笔记里有答案的问题，回答里每个结论带真实存在的笔记路径。
-- [ ] A2 采集 B 站链接：发一条有字幕的 B 站视频链接，生成 `收件箱/采集/` 下的一篇笔记，路径和提交号回到 QQ；`git log` 里提交信息为 `ark(astrbot): write 收件箱/采集/...`（`host` 为 `astrbot`）。
-- [ ] A3 采集公众号链接：发一条公众号文章链接，同样生成笔记，路径和提交号回到 QQ。
-- [ ] A4 恢复线程：先在 Claude Code 里保存一个线程（`checkpoint`），再在 QQ 里恢复它，看到的断点内容与保存的一致；在 QQ 里接着讨论后再保存一次（`checkpoint` 返回 `saved`），回到 Claude Code 能恢复到新的断点。
-- [ ] A5 没有字幕的视频（可选）：`bili_transcribe_start` 之后该次回复结束，没有在一次回复里等待；稍后问进度，调 `bili_transcribe_status`。
-- [ ] 结果与 AstrBot 版本、模型名已记入票 11 的 Comments。
+- [ ] **知识库。** 问一个验收笔记里有答案的问题，确认引用的笔记存在且真能支持回答。可用另一 MCP 宿主 `checkpoint` 后在 QQ `resume`，反向核对从 QQ 保存的线程也能读回。
+- [ ] **文章和有字幕视频。** 分别只发一条文章链接（可用公众号）和一个有字幕的 B 站链接。确认 AstrBot 调用 `collect_submit`，QQ 回执含标题、真实状态和条目 ID，成功时有 `note_path`；在 Obsidian 看到同 ID 的条目与对应摘要文件。带 `p=` 的链接应采集指定分 P。
+- [ ] **无字幕视频。** 关闭 Obsidian 后只发视频链接，QQ 返回 `pending` 和条目 ID，不等转写、不轮询。期间不打开 Obsidian；稍后从 QQ 以 ID 查询（只调用 `collect_status`），确认服务端已续接到 `success`。再打开 Obsidian，核对同一条目只关联一篇摘要笔记。
+- [ ] **去重与共享。** 在 QQ 再发相同链接，再用另一外部 MCP 宿主对同一 Vault 执行 `collect_submit`；都返回同一 ID 和 `created: false`。核对采集列表和笔记文件没有新增副本。
+- [ ] **边界与失败。** 用可读 URL 的 QQ 分享卡片测提交；若适配器未提供 URL，应请用户粘贴文字链接，不声称已采集。用不可读来源验证真实错误及重试提示；在可控的验收环境中验证 Core 不可用时不报成功、不改走独立总结。按 ID 查失败条目应返回保存的原因；在 Collect 视图重试，不用重新发链接当作重试。
+- [ ] **显式独立总结。** 用未采集过的可读链接，明确要求“独立总结成笔记，不加入 Collect”；验证写的是独立笔记，没有 `collect_submit` 或新采集条目。
+- [ ] **Tasks 查询和维护。** 从 QQ 查询全部、今日（`tasks_list_tasks`、`tasks_today`），与 Obsidian Tasks 对照。创建一个带唯一标记的任务，再按真实 ID 更新标题或状态；确认两端是同一条记录且返回值与持久化字段一致。
+- [ ] **Tasks 规划和拆分。** 请求按目标规划并创建任务，再按已有任务 ID 拆出子任务。核对 `tasks_plan_tasks`、`tasks_split_task` 的真实返回 ID、Obsidian 里的任务与父子关系，不接受只在聊天里列建议。
 
 ## 记录
 
-```markdown
-### <日期> AstrBot 验收
-- 版本：AstrBot <版本>，模型 <模型名>，uv <版本>
-- 预检：`ark-core` 连接 <通过/失败>，配置字段/超时/Skill 加载与示例 <一致/不一致：差异>
-- A1 带引用提问：<通过/失败>。<引用的路径>
-- A2 B 站链接：<通过/失败>。笔记 <路径>，提交 <提交号>
-- A3 公众号链接：<通过/失败>。笔记 <路径>，提交 <提交号>
-- A4 恢复并再保存线程：<通过/失败>。线程 <名称>，rev <保存前> -> <保存后>
-- A5 无字幕两步转写：<通过/失败/未做>
-- 失败或异常：<现象，报错原文，相关日志>
-```
+将逐项结果写到 `.scratch/qqbot-private-agent-integration/issues/03-astrbot-private-mcp-acceptance.md` 的 Comments，不改票状态。不记录 token、QQ 凭据、完整用户标识或个人 Vault 路径。建议格式：
 
-全部通过后，由人决定是否在 README 的"接入 AstrBot"和 `docs/design.md` §10.2 里把 AstrBot 标为已支持，并写上通过的版本；设计 §10.2 关于 AstrBot Skill 加载方式的说明也在此时回写。
+```markdown
+### <日期> AstrBot 真实 QQ 验收
+- 版本：AstrBot <版本>，QQ 适配器及桥接器 <版本>，Ark <提交>，MCP 客户端 <版本>，uv <版本>
+- 模型：AstrBot <模型/版本>；Ark 摘要及 Tasks <模型/版本>
+- 隔离：<逐项通过/失败/未做，脱敏的有效档、拦截日志、工具记录与 Vault 核对>
+- 功能：<逐项通过/失败/未做，条目/任务 ID、真实状态、笔记与另一 MCP 宿主结果>
+- 配置/运行差异：<MCP 字段及超时、人格能力、审批行为、适配器消息和分享卡片行为>
+- 结论：<通过 / 未通过；下一步>
+```

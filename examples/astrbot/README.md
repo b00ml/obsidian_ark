@@ -1,43 +1,38 @@
 # AstrBot 接入示例
 
-让 QQ 里的 AstrBot 机器人使用同一个 Ark 知识库：问笔记、恢复和保存话题线程、发链接生成笔记。**状态：待验收**，没有人在真实的 AstrBot 上跑过，验收清单见 [docs/acceptance-astrbot.md](../../docs/acceptance-astrbot.md)。
+在个人 QQ 私聊中查笔记、提交链接到 Collect、使用 Tasks。AstrBot 自己处理 QQ 消息，通过一个 Streamable HTTP MCP 连接直连 Ark Core；不经 Ark Agent 的 `/v1/chat/completions`，也不使用 `/v1/actions`。**状态：待验收**。仓库测试不代替[真实 QQ 验收](../../docs/acceptance-astrbot.md)。
 
-本目录有三个文件：
+## 先锁定 QQ 入口
 
-- `mcp_server.json`：AstrBot 的 MCP 配置，只有 `ark-core` 一个 server。
-- `persona.md`：人格提示词，由三个 Skill 的正文拼成。
-- `build_persona.py`：重新生成 `persona.md`。
+以下按 AstrBot **v4.29.4** 源码核对，以同机源码部署、QQ OneBot v11 (`aiocqhttp`) 为例。先保持 `ark-core` 未连接，直到真实 QQ 的拦截预检通过。
 
-## 部署前提
+1. 为 QQ 适配器建专用配置档（profile），把该适配器的**全部会话**路由到此档（配置路由可用 `<适配器实例 ID>::`，这不是白名单值）。确认没有更具体的路由把群或其他私聊送回默认档；默认档和其他入口不用 Ark 人格或工具。
+2. 在该档的「访问控制 → 白名单」启用检查（`platform_settings.enable_id_white_list: true`）及拦截日志（`id_whitelist_log: true`）。`id_whitelist` **只填一条** AstrBot 日志中核对过的获准私聊完整会话 ID，格式为 `<适配器实例 ID>:FriendMessage:<获准用户的 QQ 账号 ID>`。不要填裸 QQ 号、昵称、通配符或任何群 ID；不要允许任何群。`wl_ignore_admin_on_friend` 和 `wl_ignore_admin_on_group` **都设为 `false`**。
+3. `dashboard.host` 设为 `127.0.0.1`，检查 `DASHBOARD_HOST` / `ASTRBOT_DASHBOARD_HOST` 没有把实际监听改到外部地址。更换初始管理密码，保持登录认证，不启用 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH` 或旧同名开关 `DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH`。从宿主机外验证 WebUI 不可达，不用端口转发、隧道或反向代理暴露它。Core 和同机 QQ 适配器也不对外暴露。QQ 白名单**不保护 WebChat**；它不是这个接入的入口，保持 WebChat 不使用 Ark 人格或工具。
+4. 完成[验收清单的拦截预检](../../docs/acceptance-astrbot.md#入口拦截先不接-ark)。空白名单（包括只填空白）会跳过检查；QQ 登录不可用、会话身份不确定、群或非获准账号未实际拦截时，保持 Ark 断开。连上一次性验收 Vault 后还须重跑负向测试，有任何可疑行为立即断开；未验收前不接个人 Vault。更换适配器、路由或版本后重验，不能用人格提示词作为权限控制。
 
-- AstrBot 和 `ark serve` 在同一台机器上运行（同一台机器才能用 `127.0.0.1`）。
-- AstrBot 用源码部署。AstrBot 不再启动任何 stdio 进程：B 站、文章采集扩展由 `ark serve` 拉起，所以 `uv` 和扩展依赖只需要在运行 `ark serve` 的环境里有。
-- 不开 Computer Use（`computer_use_runtime` 保持默认的 `none`）。QQ 机器人不应该拿到 shell 或文件读写工具，所以 Ark 的 Skill 不走 AstrBot 的原生 Skill（原生 Skill 只把名称、描述和路径放进提示词，模型要靠文件读取工具或 shell 才能读到正文，默认配置下读不到），而是把三个 Skill 的正文拼成人格提示词。
+## 连接验收 Vault 并配置人格
 
-## 配置
+1. AstrBot 与 `ark serve` 在同一台机器运行。在一次性验收 Vault 执行 `ark init`；安装 Ark 工作区的 Python 包（含 `ark-agent`，以加载插件），在 `ark.toml` 的 `[plugins]` 配置 `enabled = ["collect", "tasks"]`，保留 `[core]` 下的 `extensions = ["ark-bili", "ark-article"]` 和回环监听。为生成摘要、规划和拆分配置 Ark 的模型；无字幕验收需要在 Ark 侧安装 B 站本地转写依赖。扩展由 Core 启动，AstrBot 不另配 stdio。
+2. 启动 `ark serve --config <验收 Vault>/ark.toml`。在本机 AstrBot WebUI 的 MCP 页面按 [`mcp_server.json`](mcp_server.json) 添加唯一的 `ark-core`，`transport` 为 `streamable_http`，地址为 `http://127.0.0.1:8650/mcp`。实际 Bearer token 仅在本机 AstrBot 配置中替换占位符（不会展开环境变量）。Ark 和采集凭据留在各自本地配置中，不进仓库、Vault 笔记或验收记录。
+3. 新建 Ark 人格，系统提示词首行写 `需要 host 参数的 Ark 工具调用，host 填 astrbot。`，接着粘贴 [`persona.md`](persona.md) 全文。让专用 QQ 配置档的本地 Agent 使用此人格，确认实际会话没有旧人格或 Runner 覆盖。Computer Use 保持 `none`，不启用 shell、文件工具或无关插件；共享 Skill 正文已内嵌，不依赖 AstrBot 原生 Skill 的文件读取方式。
+4. 在人格的工具能力里核对已启用下列 `ark-core` 工具，并在实际 QQ 会话中确认可调用。仅在 MCP 页面显示“已连接”不等于人格已获得工具。核对其他人格和入口不会获得这些能力。
 
-1. 在知识库里 `ark init`，再在普通终端里启动 `ark serve --config <知识库>/ark.toml` 并保持运行（见仓库 README 的"接入 Claude Code"第 1、2 步）。
-2. 在 AstrBot 的 MCP 服务器页面（WebUI）添加一个 server，内容取自 `mcp_server.json`：
-   - `ark-core`：`transport` 为 `streamable_http`，`url` 为 `http://127.0.0.1:8650/mcp`，`headers` 里 `Authorization` 填 `Bearer ` 加知识库 `.env` 里 `ARK_TOKEN` 的值。AstrBot 的配置不会展开环境变量，token 只能直接填在 AstrBot 自己的配置里，不要把填了 token 的文件提交到仓库。
-   - B 站登录态（`BILI_SESSDATA`、`BILI_JCT`、`BILI_BUVID3`）只写在知识库的 `.env`，由 Core 拉起扩展时读取，不要写进 AstrBot 配置。
-3. 新建一个人格，系统提示词填 `persona.md` 的全文，并在它前面另起一行写明宿主名：`你的宿主名（所有写类调用的 host 参数）是 astrbot。`——Skill 正文里的示例宿主名是 `claude-code`，这一行不属于 `persona.md`，因为 `persona.md` 必须和 Skill 正文逐字一致。把这个人格设为 QQ 会话使用的人格。
-4. 在 AstrBot 里确认 `ark-core` 已连接，工具列表里有 `ark-core` 的 `search`、`resume`、`checkpoint` 等，以及 `bili_meta`、`article_fetch` 等。
+| 用途 | MCP 工具 |
+| --- | --- |
+| 笔记问答与线程 | `search`, `read`, `links`, `recall`, `resume`, `checkpoint` |
+| Collect | `collect_submit`, `collect_status` |
+| Tasks | `tasks_list_tasks`, `tasks_today`, `tasks_create_task`, `tasks_update_task`, `tasks_plan_tasks`, `tasks_split_task` |
+| 明确要求独立总结 | `article_fetch`, `bili_meta`, `bili_transcript`, `bili_transcribe_start`, `bili_transcribe_status`，以及笔记写入工具 `write`, `patch`, `history`, `undo` |
+
+启用的写工具会触及此 Vault；以 AstrBot 的实际工具审批行为为准，不假设 Ark Agent 的确认弹窗会出现。只启用打算使用的能力；如额外使用 Organize 或记忆复查，再按对应 Skill 启用其 MCP 工具。
 
 ## 重新生成人格提示词
 
-`persona.md` 是派生物，Skill 是唯一的真源。改了 `skills/ark-protocol`、`skills/ask`、`skills/summarize` 中任何一个的 `SKILL.md` 之后：
+改动共享 Skill 后运行 `python examples/astrbot/build_persona.py`，再更新本机人格。生成器依次拼接 `ark-protocol`、`ask`、`collect`、`summarize`、`organize`、`review-memory` 的正文（去掉 frontmatter，正文之间空一行）；宿主名首行单独配置。`test_host_examples.py` 核对生成内容与已提交的 `persona.md` 是否一致。
 
-```
-python examples/astrbot/build_persona.py
-```
+## 版本核对依据
 
-拼接规则：按 `ark-protocol`、`ask`、`summarize` 的顺序，各取去掉 frontmatter 的正文，之间空一行。`packages/ark-core/tests/test_host_examples.py` 检查 `persona.md` 与三份正文的拼接相同，任何一边单独改动时测试失败。然后把新的 `persona.md` 重新填进 AstrBot 的人格。
-
-## 核对记录
-
-2026-11 按 AstrBot master v4.29.4 源码核对（官方文档站点当时无法访问），实机验收时以当时的版本为准，不同的写进这里：
-
-- MCP 客户端是 `mcp>=1.8,<2`，ark-core 是 `mcp>=2`；已实测用 `mcp` 1.x 的 `streamablehttp_client` 带 Bearer 头能连上 `ark serve`、列工具、调用 `search`。
-- HTTP 配置支持 `headers`、`timeout`、`sse_read_timeout`、`session_read_timeout`（默认 60 秒）；工具调用超时 `tool_call_timeout` 默认 120 秒。`checkpoint` 单次调用 30 秒内完成，在这两个默认值以内；没有字幕的视频只启动转写、不在一次回复里等待。
-- stdio 启动命令有白名单（python、uv、node 等）；现在用不到，因为 AstrBot 只连 `ark-core` 的 HTTP 地址。
-- Skill 的加载方式见上面"部署前提"。
+- v4.29.4：[会话白名单实现](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/pipeline/whitelist_check/stage.py)（空表、WebChat 和两种管理员例外）、[会话 ID](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/platform/message_session.py)、[OneBot v11 适配器](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/platform/sources/aiocqhttp/aiocqhttp_platform_adapter.py)（私聊使用发送者 ID）、[配置默认值](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/config/default.py)（WebUI 默认监听 `0.0.0.0`，需显式改本地）。
+- v4.29.4：[配置档路由](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/umop_config_router.py)、[WebUI 监听](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/dashboard/server.py)与[认证开关](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/dashboard/services/auth_service.py)。
+- v4.29.4：[MCP 客户端](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/agent/mcp_client.py)支持 `headers` 与 Streamable HTTP，`session_read_timeout` 默认 60 秒。实机记录实际 MCP 客户端版本、工具调用超时和工具审批行为。Collect 的转写是服务端异步续接，不靠延长会话超时或让 AstrBot 在一轮里等待。

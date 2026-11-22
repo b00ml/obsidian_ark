@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SKILLS = HERE.parents[1] / "skills"
-ORDER = ("ark-protocol", "ask", "summarize", "organize", "review-memory")
+ORDER = ("ark-protocol", "ask", "collect", "summarize", "organize", "review-memory")
 
 
 def skill_body(name: str) -> str:
