@@ -7,6 +7,47 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 
+_COLLECT_CLOCK_PATCH = '''
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from ark_agent import scheduling
+
+marker = Path(os.environ["COLLECT_TEST_CLOCK"])
+
+def clock():
+    return datetime(2026, 11, 23, 9, tzinfo=timezone.utc) + timedelta(minutes=marker.stat().st_size)
+
+async def sleep(delay):
+    target = clock() + timedelta(seconds=delay)
+    while clock() < target:
+        await asyncio.sleep(0.02)
+
+class FastScheduler(scheduling.Scheduler):
+    def __init__(self):
+        super().__init__(clock=clock, sleep=sleep)
+
+scheduling.Scheduler = FastScheduler
+'''
+
+
+@pytest.fixture
+def collect_scheduler_tick(tmp_path, monkeypatch):
+    """Freeze the serve scheduler's clock unless a scenario explicitly advances it."""
+    clock_file = tmp_path / "clock"
+    clock_file.touch()
+    (tmp_path / "sitecustomize.py").write_text(_COLLECT_CLOCK_PATCH, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("COLLECT_TEST_CLOCK", str(clock_file))
+
+    def advance():
+        with clock_file.open("ab") as stream:
+            stream.write(b".")
+
+    return advance
+
+
 @pytest.fixture(autouse=True)
 def fake_model_credentials(monkeypatch):
     """Give LiteLLM a key so it does not refuse the call before reaching FakeModel.

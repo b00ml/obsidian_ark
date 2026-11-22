@@ -109,6 +109,7 @@ def test_video_part_identity_is_shared_across_mcp_and_http(start_serve, fake_mod
     assert len(notes(server)) == len(fake_model.requests) == 2
 
 
+@pytest.mark.usefixtures("collect_scheduler_tick")
 def test_video_without_subtitles_returns_and_preserves_pending_status(start_serve, fake_model, article_upstream):
     fake_bilibili.install(article_upstream)
     server = start_bili_collect(start_serve, fake_model, article_upstream, transcriber=TRANSCRIBER)

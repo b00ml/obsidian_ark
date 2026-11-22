@@ -28,6 +28,8 @@ from ark_testkit import FakeUpstream, Response
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ark-bili" / "tests"))
 import fake_bilibili  # noqa: E402  the shared deterministic Bilibili upstream scenes
 
+pytestmark = pytest.mark.usefixtures("collect_scheduler_tick")
+
 ENTRIES = "/v1/plugins/collect/entries"
 COLLECT_DIR = "Ark 工作区/collect"
 NOTES_DIR = "收件箱/采集"

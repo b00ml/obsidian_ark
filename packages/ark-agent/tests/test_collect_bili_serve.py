@@ -27,6 +27,8 @@ from ark_testkit import FakeUpstream, Response
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ark-bili" / "tests"))
 import fake_bilibili  # noqa: E402  the shared deterministic Bilibili upstream scenes
 
+pytestmark = pytest.mark.usefixtures("collect_scheduler_tick")
+
 ENTRIES = "/v1/plugins/collect/entries"
 STATUS = "/v1/plugins/collect/transcribe-status"
 COLLECT_DIR = "Ark 工作区/collect"
@@ -101,12 +103,19 @@ def start_collect(start_serve, fake_model, upstream, *, transcriber=None, files=
         env=env,
         files=extra,
     )
-    scheduler_note = server.vault / COLLECT_DIR / "scheduler.md"
-    deadline = time.monotonic() + 15
-    while not scheduler_note.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert scheduler_note.exists(), "Collect scheduler did not persist its startup cursor"
+    wait_for_scheduler_anchor(server)
     return server
+
+
+def wait_for_scheduler_anchor(server):
+    # The file can be visible before its startup snapshot lands in Git.
+    note = f"HEAD:{COLLECT_DIR}/scheduler.md"
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if subprocess.run(["git", "cat-file", "-e", note], cwd=server.vault, capture_output=True).returncode == 0:
+            return
+        time.sleep(0.05)
+    raise AssertionError("Collect scheduler did not commit its startup cursor")
 
 
 def commit_count(server):
@@ -659,6 +668,7 @@ def test_transcribe_status_without_the_extension_answers_job_null(start_serve, f
         toml='[plugins]\nenabled = ["collect"]\n' + CORE_TOML.format(api_base=fake_model.api_base),
         env=ENV,
         files={f"{COLLECT_DIR}/c-pendingjob01.md": manual_pending_entry("c-pendingjob01", "manualjob01")})
+    wait_for_scheduler_anchor(server)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         before = commit_count(server)
         code, answer = status(http, "c-pendingjob01")

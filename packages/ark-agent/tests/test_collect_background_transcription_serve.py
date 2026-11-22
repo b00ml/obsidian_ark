@@ -18,32 +18,6 @@ def upstream_fixture():
         yield fake
 
 VIDEO = f"https://www.bilibili.com/video/{fake_bilibili.BV_NONE}"
-CLOCK_PATCH = '''
-import asyncio, os
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from ark_agent import scheduling
-marker = Path(os.environ["COLLECT_TEST_CLOCK"])
-def clock(): return datetime(2026, 11, 23, 9, tzinfo=timezone.utc) + timedelta(minutes=marker.stat().st_size)
-async def sleep(delay):
-    target = clock() + timedelta(seconds=delay)
-    while clock() < target: await asyncio.sleep(0.02)
-class FastScheduler(scheduling.Scheduler):
-    def __init__(self): super().__init__(clock=clock, sleep=sleep)
-scheduling.Scheduler = FastScheduler
-'''
-
-
-@pytest.fixture
-def tick(tmp_path, monkeypatch):
-    clock_file = tmp_path / "clock"
-    clock_file.touch()
-    (tmp_path / "sitecustomize.py").write_text(CLOCK_PATCH, encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    monkeypatch.setenv("COLLECT_TEST_CLOCK", str(clock_file))
-    def advance():
-        with clock_file.open("ab") as stream: stream.write(b".")
-    return advance
 
 
 def wait_entry(http, entry_id, status):
@@ -57,7 +31,8 @@ def wait_entry(http, entry_id, status):
     raise AssertionError(f"entry did not reach {status}")
 
 
-def test_scheduler_continues_done_job_once_without_a_page(start_serve, fake_model, upstream_fixture, tick, tmp_path):
+def test_scheduler_continues_done_job_once_without_a_page(
+        start_serve, fake_model, upstream_fixture, collect_scheduler_tick, tmp_path):
     fake_model.content = MODEL_REPLY
     gate = tmp_path / "gate"
     server = start_collect(start_serve, fake_model, upstream_fixture, stub=(GATED_MODULE, gated_stub(gate)))
@@ -66,24 +41,25 @@ def test_scheduler_continues_done_job_once_without_a_page(start_serve, fake_mode
         entry = response.json()["entry"]
         assert entry["status"] == "pending" and entry["transcribe_job"]
         poll_status_until(http, entry["id"], lambda r: (r.get("job") or {}).get("state") == "running")
-        tick()
+        collect_scheduler_tick()
         assert wait_entry(http, entry["id"], "pending")["summary"] is None
         assert not fake_model.requests and notes(server) == []
         gate.touch()
         poll_status_until(http, entry["id"], lambda r: (r.get("job") or {}).get("state") == "done")
-        tick()
+        collect_scheduler_tick()
         done = wait_entry(http, entry["id"], "success")
         assert done["summary"] == SUMMARY and done["transcribe_job"] == entry["transcribe_job"]
         assert http.get(ENTRIES).json()["problems"] == []
         assert "替身转写的文本" in str(fake_model.requests[0]["messages"])
         assert "详细学习笔记" in str(fake_model.requests[0]["messages"])
-        tick()
+        collect_scheduler_tick()
         assert wait_entry(http, entry["id"], "success") == done
         assert len(fake_model.requests) == 1 and len(notes(server)) == 1
 
 
 @pytest.mark.parametrize("lost", [False, True], ids=["failed-job", "restart-lost-job"])
-def test_scheduler_marks_failed_or_lost_job_retryable(start_serve, fake_model, upstream_fixture, tick, tmp_path, lost):
+def test_scheduler_marks_failed_or_lost_job_retryable(
+        start_serve, fake_model, upstream_fixture, collect_scheduler_tick, tmp_path, lost):
     stub = (GATED_MODULE, gated_stub(tmp_path / "never-opened")) if lost else (FAILING_MODULE, FAILING_STUB)
     server = start_collect(start_serve, fake_model, upstream_fixture, stub=stub)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=15) as http:
@@ -95,11 +71,10 @@ def test_scheduler_marks_failed_or_lost_job_retryable(start_serve, fake_model, u
         else:
             poll_status_until(http, entry["id"], lambda r: (r.get("job") or {}).get("state") == "failed")
             expected = "替身转写失败"
-        tick()
+        collect_scheduler_tick()
         failed = wait_entry(http, entry["id"], "failed")
         assert expected in failed["error"] and failed["summary"] is None and failed["note_path"] is None
         assert not notes(server) and not fake_model.requests
         retry = http.patch(ENTRIES, json={"id": entry["id"], "action": "retry"})
         retry.raise_for_status()
         assert retry.json()["entry"]["status"] == "pending"
-
