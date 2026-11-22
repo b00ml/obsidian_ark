@@ -413,7 +413,7 @@ def parse_entry(text, path):
 
 
 def _public(entry):
-    """The HTTP answer for one entry: the record fields, none of the internal keys."""
+    """The public answer for one entry: the record fields, none of the internal keys."""
     return {key: value for key, value in entry.items() if not key.startswith("_")}
 
 
@@ -1302,12 +1302,36 @@ async def setup(ctx):
 
     ctx.http("/entries", http_list)
 
-    async def http_create(request):
-        data = await json_object(request)
-        record, created = await submit_entry(ctx, data.get("url"), data.get("title"), data.get("template"))
+    async def submit(url: str, title: str | None = None, template: str | None = None) -> dict:
+        record, created = await submit_entry(ctx, url, title, template)
         return {"entry": _public(record), "created": created}
 
+    async def http_create(request):
+        data = await json_object(request)
+        return await submit(data.get("url"), data.get("title"), data.get("template"))
+
     ctx.http("/entries", http_create, method="POST")
+    ctx.tools("submit", submit, description=(
+        "Save a web article or Bilibili video URL to the Collect list, not as a standalone summary. "
+        "Optional title and Collect note template name; omit template to use the default. "
+        "Returns entry (id, title, status, note_path, error, etc.) and created. The same source "
+        "returns its existing entry with created=false without processing it again. Report success "
+        "only if entry.status is success; report entry.error on failure. For pending/processing, "
+        "use collect_status with entry.id to check later."))
+
+    async def status(id: str) -> dict:
+        entry_id = (id or "").strip()
+        if not entry_id:
+            raise ValueError("id must be a collect entry ID")
+        entry = await _entry_by_id(ctx.vault, entry_id)
+        if entry is None:
+            raise ValueError(f"no collect entry with id {entry_id}")
+        return {"entry": _public(entry)}
+
+    ctx.tools("status", status, description=(
+        "Read one Collect entry by its id, including its current status and error. Read only; "
+        "does not start or retry processing. Use after collect_submit returns pending or "
+        "processing, or when the user asks about a known entry."), readonly=True)
 
     async def http_templates(request):
         # The list presets the folder first: a fresh vault answers with the two defaults
