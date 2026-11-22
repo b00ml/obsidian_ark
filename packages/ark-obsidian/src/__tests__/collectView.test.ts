@@ -102,6 +102,45 @@ function search(container: HTMLElement, value: string): void {
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 }
 
+// The prototype's controls live in the sidebar and the tab row: the source and tag
+// filters are toggle chips, the category filter is the sidebar's category list, the
+// status filter is shared by the tabs and the sidebar's status views, and the old
+// lifecycle select became the sidebar's view group.
+function pickStatus(container: HTMLElement, value: string): void {
+  (container.querySelector(`.ark-collect-tab[data-status="${value}"]`) as HTMLButtonElement).click();
+}
+
+function pickSource(container: HTMLElement, value: string): void {
+  (container.querySelector(`.ark-collect-side-source[data-source="${value}"]`) as HTMLButtonElement).click();
+}
+
+function pickCat(container: HTMLElement, value: string): void {
+  (container.querySelector(`.ark-collect-side-cat[data-category="${value}"]`) as HTMLButtonElement).click();
+}
+
+function pickTag(container: HTMLElement, tag: string): void {
+  (container.querySelector(`.ark-collect-side-tag[data-tag="${tag}"]`) as HTMLButtonElement).click();
+}
+
+function pickView(container: HTMLElement, view: string): void {
+  // the main list is the sidebar's 全部条目 view; archived/discarded keep their names
+  const selector = view === 'active'
+    ? '.ark-collect-side-link[data-view="all"]'
+    : `.ark-collect-side-link[data-view="${view}"]`;
+  (container.querySelector(selector) as HTMLButtonElement).click();
+}
+
+function clearTags(container: HTMLElement): void {
+  for (const chip of [...container.querySelectorAll('.ark-collect-side-tag.active')]) {
+    (chip as HTMLElement).click();
+  }
+}
+
+function activeCat(container: HTMLElement): string | null {
+  const active = container.querySelector('.ark-collect-side-cat.active') as HTMLElement | null;
+  return active ? (active.dataset.category ?? '') : null;
+}
+
 function titles(container: HTMLElement): string[] {
   return [...container.querySelectorAll('.ark-collect-card-title')].map(node => node.textContent);
 }
@@ -184,6 +223,7 @@ it('shows the empty state when there are no entries', async () => {
   });
   const container = await mounted(h, '没有采集条目');
   expect(container.textContent).toContain('没有采集条目');
+  expect(container.textContent).toContain('粘贴一个网页文章或 B 站视频链接开始采集'); // both sources named
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(0);
   h.views.dispose();
 });
@@ -195,7 +235,7 @@ it('tells the truth about what the submit form accepts: articles and bili videos
   });
   const container = await mounted(h);
   const urlInput = container.querySelector('input.ark-collect-url') as HTMLInputElement;
-  expect(urlInput.placeholder).toBe('粘贴网页文章或 B 站视频链接');
+  expect(urlInput.placeholder).toBe('粘贴 B 站视频或网页文章链接');
   const hint = container.querySelector('.ark-collect-hint') as HTMLElement;
   expect(hint.textContent).toContain('网页文章与 B 站视频链接都可提交'); // both sources, not "coming soon"
   expect(hint.textContent).toContain('bilibili.com 直链'); // the documented part contract
@@ -297,7 +337,7 @@ it('keeps the entered link and shows the service reason when the submit fails', 
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(initial.entries.length); // no fake card
   const button = container.querySelector('button.ark-collect-submit') as HTMLButtonElement;
   expect(button.disabled).toBe(false); // and the form is usable again
-  expect(button.textContent).toBe('提交链接');
+  expect(button.textContent).toBe('开始采集');
   h.views.dispose();
   expect(saveResult('collect-view-create-error', { errorShown: true, inputKept: true, noFakeCard: true }))
     .toEqual({ errorShown: true, inputKept: true, noFakeCard: true });
@@ -400,23 +440,23 @@ it('combines source and status filters with the search as one AND', async () => 
     throw Error(url);
   });
   const container = await mounted(h, 'Done article');
-  pickFilter(container, 'select.ark-collect-filter-source', 'bili'); // source narrowing alone
+  pickSource(container, 'bili'); // source narrowing alone
   expect(titles(container)).toEqual(['B 站视频条目']);
-  pickFilter(container, 'select.ark-collect-filter-status', 'pending');
+  pickStatus(container, 'pending');
   expect(titles(container)).toEqual(['B 站视频条目']); // bili + pending still one
-  pickFilter(container, 'select.ark-collect-filter-status', 'failed');
+  pickStatus(container, 'failed');
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(0); // bili has no failed entry
   expect(container.textContent).toContain('没有匹配当前筛选条件的条目'); // no-query no-match wording
-  pickFilter(container, 'select.ark-collect-filter-source', 'article');
+  pickSource(container, 'article');
   expect(titles(container)).toEqual(['Broken article']); // article + failed
-  pickFilter(container, 'select.ark-collect-filter-status', 'all');
-  pickFilter(container, 'select.ark-collect-filter-source', 'all');
+  pickStatus(container, 'all');
+  pickSource(container, 'article'); // the active chip toggles back to 全部来源
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(4); // reset restores all
   search(container, 'done');
-  pickFilter(container, 'select.ark-collect-filter-status', 'pending'); // search AND status
+  pickStatus(container, 'pending'); // search AND status
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(0);
   search(container, 'existing');
-  pickFilter(container, 'select.ark-collect-filter-status', 'pending'); // existing + pending
+  pickStatus(container, 'pending'); // existing + pending
   expect(titles(container)).toEqual(['Existing article']);
   h.views.dispose();
 });
@@ -460,7 +500,7 @@ it('selects the first visible entry on load, follows card clicks and keeps a sti
   expect((container.querySelector('.ark-collect-detail-title') as HTMLElement).textContent)
     .toBe('B 站视频条目');
   // a filter that keeps the selection visible does not move it
-  pickFilter(container, 'select.ark-collect-filter-source', 'bili');
+  pickSource(container, 'bili');
   expect(selectedTitle(container)).toBe('B 站视频条目');
   expect((container.querySelector('.ark-collect-detail-title') as HTMLElement).textContent)
     .toBe('B 站视频条目');
@@ -680,12 +720,7 @@ it('searches titles, urls and sources case-insensitively and says when nothing m
 });
 
 // --- issue 07: lifecycle views (主列表/已归档/已丢弃), actions, locate, restore ---
-
-function pickLifecycle(container: HTMLElement, value: string): void {
-  const select = container.querySelector('select.ark-collect-lifecycle') as HTMLSelectElement;
-  select.value = value;
-  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-}
+// the lifecycle views are the sidebar's view group now (pickView, defined above)
 
 /** One entry per lifecycle; the archived one carries a full success outcome with its note. */
 const archivedEntry = {
@@ -709,7 +744,7 @@ it('splits the library into lifecycle views and keeps search working inside each
   // the main list shows only active entries; archived and discarded stay out of it
   expect(titles(container)).toEqual(['Broken article', 'Done article']);
   // the archived view shows only the archived entry, outcome and note button intact
-  pickLifecycle(container, 'archived');
+  pickView(container, 'archived');
   expect(titles(container)).toEqual(['Archived article']);
   expect(container.querySelector('.ark-collect-card-summary')!.textContent).toBe(archivedEntry.summary);
   expect(container.querySelector('.ark-collect-note-btn')).not.toBeNull();
@@ -721,11 +756,11 @@ it('splits the library into lifecycle views and keeps search working inside each
   expect(titles(container)).toEqual(['Archived article']);
   search(container, '');
   // the discarded view shows the discarded entry, its failure reason untouched
-  pickLifecycle(container, 'discarded');
+  pickView(container, 'discarded');
   expect(titles(container)).toEqual(['Discarded article']);
   expect(container.textContent).toContain('页面需要登录才能查看');
   // back to the main list restores the daily reading order
-  pickLifecycle(container, 'active');
+  pickView(container, 'active');
   expect(titles(container)).toEqual(['Broken article', 'Done article']);
   h.views.dispose();
   expect(saveResult('collect-view-lifecycle-views', {
@@ -752,7 +787,7 @@ it('offers no retry for a failed or waiting entry outside the active lifecycle, 
   });
   const container = await mounted(h, '主列表没有'); // neither record is in the main list
   expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0);
-  pickLifecycle(container, 'archived');
+  pickView(container, 'archived');
   expect(titles(container)).toEqual(['Archived broken']); // the failed record, reason intact
   expect(container.textContent).toContain('页面需要登录才能查看');
   expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0); // card keeps quiet
@@ -763,7 +798,7 @@ it('offers no retry for a failed or waiting entry outside the active lifecycle, 
   expect(rowTitles(container)).toEqual(['Archived broken']);
   expect(rows(container)[0].querySelector('.ark-collect-retry-btn')).toBeNull(); // no row retry either
   pickMode(container, 'button.ark-collect-mode-cards');
-  pickLifecycle(container, 'discarded');
+  pickView(container, 'discarded');
   expect(titles(container)).toEqual(['Discarded wait']); // a waiting record gets no retry too
   expect(container.querySelectorAll('.ark-collect-retry-btn').length).toBe(0);
   expect(container.querySelector('.ark-collect-detail .ark-collect-action-restore')).not.toBeNull();
@@ -797,7 +832,7 @@ it('archives the selected entry from the detail and restores it back to the main
   expect(JSON.parse(patched!.body)).toEqual({ id: succeeded.id, action: 'archive' });
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(0);
   // the archived view now holds the entry with its outcome; restore is the offered action
-  pickLifecycle(container, 'archived');
+  pickView(container, 'archived');
   expect(titles(container)).toEqual(['Done article']);
   expect(container.querySelector('.ark-collect-card-summary')).not.toBeNull();
   const restoreBtn = container.querySelector('.ark-collect-action-restore') as HTMLButtonElement;
@@ -805,7 +840,7 @@ it('archives the selected entry from the detail and restores it back to the main
   restoreBtn.click();
   await vi.waitFor(() => expect(container.textContent).toContain('没有已归档的采集条目'));
   expect(JSON.parse(patched!.body)).toEqual({ id: succeeded.id, action: 'restore' });
-  pickLifecycle(container, 'active');
+  pickView(container, 'active');
   expect(titles(container)).toEqual(['Done article']); // back in the main list without re-collecting
   h.views.dispose();
   expect(saveResult('collect-view-archive-restore', {
@@ -834,7 +869,7 @@ it('discards an entry, keeps its summary and note link, and restores it from the
   const container = await mounted(h, 'Done article');
   (container.querySelector('.ark-collect-action-discard') as HTMLButtonElement).click();
   await vi.waitFor(() => expect(container.textContent).toContain('主列表没有')); // out of the daily list
-  pickLifecycle(container, 'discarded');
+  pickView(container, 'discarded');
   expect(titles(container)).toEqual(['Done article']); // the entry survives, only its view changed
   expect(container.querySelector('.ark-collect-card-summary')!.textContent).toBe(succeeded.summary);
   const noteBtn = container.querySelector('.ark-collect-note-btn') as HTMLButtonElement;
@@ -845,7 +880,7 @@ it('discards an entry, keeps its summary and note link, and restores it from the
   expect(link.href).toBe(succeeded.url); // the original source is kept reachable
   (container.querySelector('.ark-collect-action-restore') as HTMLButtonElement).click();
   await vi.waitFor(() => expect(container.textContent).toContain('没有已丢弃的采集条目'));
-  pickLifecycle(container, 'active');
+  pickView(container, 'active');
   expect(titles(container)).toEqual(['Done article']);
   h.views.dispose();
   expect(saveResult('collect-view-discard-restore', {
@@ -1079,20 +1114,15 @@ function categoriesOf(names: string[]): (url: string) => Response {
   return _url => new Response(JSON.stringify({ categories: names }));
 }
 
-/** Types into the tag filter input; the view filters as the user types. */
-function tagFilter(container: HTMLElement, value: string): void {
-  const input = container.querySelector('input.ark-collect-filter-tag') as HTMLInputElement;
-  input.value = value;
-  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-}
-
 it('combines the category and tag filters with the search as one AND, and all is a category of its own', async () => {
   const allCategory = {
     ...succeeded, id: 'c-888888888888', url: 'https://example.com/posts/all-cat',
     title: 'All-category article', created_at: '2026-11-22T14:00:00+08:00',
     path: 'Ark 工作区/collect/c-888888888888.md', category: 'all', tags: ['video'],
   };
-  const studyOne = { ...failed, category: '学习', tags: ['python'] };
+  // one tag keeps its mixed-case spelling: chips filter case-insensitively, exactly
+  // like the old typed input did (a chip writes the same comma-separated filter)
+  const studyOne = { ...failed, category: '学习', tags: ['Python'] };
   const studyTwo = { ...initial.entries[0], category: '学习', tags: ['python', '机器学习'] };
   const h = harness(async url => {
     if (url.endsWith('/categories')) return categoriesOf(['学习', 'all'])(url);
@@ -1105,25 +1135,26 @@ it('combines the category and tag filters with the search as one AND, and all is
   });
   const container = await mounted(h, 'Done article');
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(4); // 所有分类 = no filter
-  pickFilter(container, 'select.ark-collect-filter-category', '学习');
+  pickCat(container, '学习');
   expect(titles(container)).toEqual(['Broken article', 'Existing article']); // newest first
-  pickFilter(container, 'select.ark-collect-filter-category', 'all');
+  pickCat(container, 'all');
   expect(titles(container)).toEqual(['All-category article']); // the named category, not the empty state
-  pickFilter(container, 'select.ark-collect-filter-category', '');
+  pickCat(container, '');
   expect(container.querySelectorAll('.ark-collect-card').length).toBe(4); // back to no filter
-  tagFilter(container, 'python');
-  expect(titles(container)).toEqual(['Broken article', 'Existing article']); // tag filter alone
-  pickFilter(container, 'select.ark-collect-filter-category', '学习'); // AND with the category
+  pickTag(container, 'python');
+  expect(titles(container)).toEqual(['Broken article', 'Existing article']); // tag chip alone
+  pickCat(container, '学习'); // AND with the category
   expect(titles(container)).toEqual(['Broken article', 'Existing article']);
-  tagFilter(container, 'python,机器学习'); // every typed tag must be on the entry
+  pickTag(container, '机器学习'); // every active chip must be on the entry
   expect(titles(container)).toEqual(['Existing article']);
-  tagFilter(container, 'PYTHON'); // tag matching is case-insensitive
+  clearTags(container);
+  pickTag(container, 'Python'); // the mixed-case chip matches the same entries
   expect(titles(container)).toEqual(['Broken article', 'Existing article']);
-  tagFilter(container, '');
+  clearTags(container);
   search(container, '机器学习'); // tag text is searchable too (spec story 9)
   expect(titles(container)).toEqual(['Existing article']);
   search(container, 'video'); // a tag on the all-category entry
-  pickFilter(container, 'select.ark-collect-filter-category', 'all');
+  pickCat(container, 'all');
   expect(titles(container)).toEqual(['All-category article']);
   h.views.dispose();
 });
@@ -1150,7 +1181,7 @@ it('edits the category and tags from the detail and sends exactly the changed ke
   // the card shows the metadata it carries
   expect(container.querySelector('.ark-collect-badge-category')!.textContent).toBe('学习');
   expect([...container.querySelectorAll('.ark-collect-badge-tag')].map(node => node.textContent))
-    .toEqual(['#python', '#环境配置']);
+    .toEqual(['python', '环境配置']);
   const detail = container.querySelector('.ark-collect-detail') as HTMLElement;
   const select = detail.querySelector('select.ark-collect-detail-category') as HTMLSelectElement;
   expect(select.value).toBe('学习');
@@ -1251,7 +1282,7 @@ it('manages categories from the filter row: create, rename with entries and filt
     throw Error(url);
   });
   const container = await mounted(h, 'Broken article');
-  pickFilter(container, 'select.ark-collect-filter-category', '学习');
+  pickCat(container, '学习');
   expect(titles(container)).toEqual(['Broken article', 'Existing article']);
   (container.querySelector('button.ark-collect-manage-btn') as HTMLButtonElement).click();
   const manage = container.querySelector('.ark-collect-category-manage') as HTMLElement;
@@ -1272,9 +1303,7 @@ it('manages categories from the filter row: create, rename with entries and filt
   (manage.querySelector('button.ark-collect-category-save') as HTMLButtonElement).click();
   await vi.waitFor(() => expect(manage.textContent).toContain('研究'));
   expect(lastPayload).toEqual({ method: 'PATCH', body: { from: '学习', to: '研究' } });
-  await vi.waitFor(() =>
-    expect((container.querySelector('select.ark-collect-filter-category') as HTMLSelectElement).value)
-      .toBe('研究')); // the filter still points at the same category
+  await vi.waitFor(() => expect(activeCat(container)).toBe('研究')); // the filter still points at the same category
   expect(titles(container)).toEqual(['Broken article', 'Existing article']); // entries followed
   expect(container.querySelector('.ark-collect-badge-category')!.textContent).toBe('研究');
   // delete: entries fall back to uncategorized and the filter resets to 所有分类
@@ -1284,7 +1313,7 @@ it('manages categories from the filter row: create, rename with entries and filt
   await vi.waitFor(() => expect(container.textContent).toContain('已删除分类'));
   expect(container.textContent).toContain('未分类');
   expect(lastPayload).toEqual({ method: 'DELETE', body: { name: '研究' } });
-  expect((container.querySelector('select.ark-collect-filter-category') as HTMLSelectElement).value).toBe('');
+  expect(activeCat(container)).toBe(''); // 所有分类 (the empty value) is active again
   expect(titles(container)).toEqual(['Broken article', 'Existing article']); // entries survive
   expect(container.querySelector('.ark-collect-badge-category')).toBeNull(); // no category badge
   h.views.dispose();
@@ -1328,7 +1357,7 @@ it('switches list and card renderers while keeping the same data, sort, filters 
   expect(rowTitles(container)).toEqual(['Broken article', 'Done article', 'Existing article', 'B 站视频条目']); // same sort
   expect(container.querySelector('.ark-collect-card-selected')).toBe(rows(container)[3]); // shared highlight class
   // filters keep working while the list renderer is up: narrowing stays live
-  pickFilter(container, 'select.ark-collect-filter-status', 'pending');
+  pickStatus(container, 'pending');
   expect(rowTitles(container)).toEqual(['Existing article', 'B 站视频条目']);
   expect(container.querySelector('.ark-collect-card-selected')).toBe(rows(container)[1]); // bili stays selected
   pickMode(container, 'button.ark-collect-mode-cards');
@@ -1341,7 +1370,7 @@ it('switches list and card renderers while keeping the same data, sort, filters 
   h.views.dispose();
 });
 
-it('renders one dense row per entry with title, status, source, time, badges and the retry affordance', async () => {
+it('renders one dense row per entry with title, status, source, time, chips and the retry affordance', async () => {
   const h = harness(async url => {
     if (url.endsWith('/entries')) return new Response(JSON.stringify({ entries: [categorized, failed], problems: [] }));
     throw Error(url);
@@ -1350,14 +1379,19 @@ it('renders one dense row per entry with title, status, source, time, badges and
   pickMode(container, 'button.ark-collect-mode-list');
   expect(rowTitles(container)).toEqual(['Tagged article', 'Broken article']); // newest first
   const [okRow, failedRow] = rows(container);
-  expect(okRow.querySelector('.ark-collect-badge-success')).not.toBeNull(); // status badge
-  expect(okRow.textContent).toContain('网页'); // source badge label
+  expect(okRow.querySelector('.ark-collect-entry-status.success')).not.toBeNull(); // status dot + label
+  expect(okRow.textContent).toContain('成功');
+  const mark = okRow.querySelector('.ark-collect-source-article') as HTMLElement;
+  expect(mark).not.toBeNull(); // the source mark leads the row
+  expect(mark.textContent).toBe('WEB');
+  expect(mark.getAttribute('aria-label')).toBe('网页'); // the full source as the accessible name
   expect(okRow.querySelector('.ark-collect-badge-category')!.textContent).toBe('学习');
   expect([...okRow.querySelectorAll('.ark-collect-badge-tag')].map(node => node.textContent))
-    .toEqual(['#python', '#环境配置']);
+    .toEqual(['python', '环境配置']); // plain tag chips, prototype form
   expect((okRow.querySelector('.ark-collect-row-time') as HTMLElement).textContent).toBeTruthy();
   expect(okRow.querySelector('.ark-collect-retry-btn')).toBeNull(); // success needs no retry
-  expect(failedRow.querySelector('.ark-collect-badge-failed')).not.toBeNull();
+  expect(failedRow.querySelector('.ark-collect-entry-status.failed')).not.toBeNull();
+  expect(failedRow.textContent).toContain('失败');
   expect(failedRow.querySelector('.ark-collect-retry-btn')).not.toBeNull(); // failed keeps its affordance
   h.views.dispose();
 });
@@ -1492,7 +1526,7 @@ it('keeps the typed draft and the current filter when a category change fails', 
     throw Error(url);
   });
   const container = await mounted(h, 'Broken article');
-  pickFilter(container, 'select.ark-collect-filter-category', '学习');
+  pickCat(container, '学习');
   expect(titles(container)).toEqual(['Broken article']);
   (container.querySelector('button.ark-collect-manage-btn') as HTMLButtonElement).click();
   const manage = container.querySelector('.ark-collect-category-manage') as HTMLElement;
@@ -1514,10 +1548,110 @@ it('keeps the typed draft and the current filter when a category change fails', 
   await vi.waitFor(() => expect(container.textContent).toContain('分类改名失败'));
   expect((manage.querySelector('input.ark-collect-category-rename-input') as HTMLInputElement).value)
     .toBe('研究');
-  expect((container.querySelector('select.ark-collect-filter-category') as HTMLSelectElement).value)
-    .toBe('学习'); // the filter is untouched
+  expect(activeCat(container)).toBe('学习'); // the filter is untouched
   expect(titles(container)).toEqual(['Broken article']);
   h.views.dispose();
   expect(saveResult('collect-view-category-error', { draftKept: true, filterUntouched: true, reasonShown: true }))
     .toEqual({ draftKept: true, filterUntouched: true, reasonShown: true });
+});
+
+// ---- prototype realignment: sidebar view group with counts, tab mirror sync ----
+
+/** The sidebar's count readout for one view id. */
+function sideCount(container: HTMLElement, view: string): string {
+  return (container.querySelector(`.ark-collect-side-link[data-view="${view}"] .ark-collect-side-count`) as HTMLElement)
+    .textContent!;
+}
+
+const archivedDone = {
+  ...succeeded, id: 'c-121212121212', title: 'Archived done', url: 'https://example.com/posts/arc-done',
+  created_at: '2026-11-18T09:00:00+08:00', path: 'Ark 工作区/collect/c-121212121212.md',
+  lifecycle: 'archived',
+};
+const archivedBroken = { ...failed, id: 'c-131313131313', title: 'Archived broken',
+  url: 'https://example.com/posts/arc-broken', created_at: '2026-11-17T09:00:00+08:00',
+  path: 'Ark 工作区/collect/c-131313131313.md', lifecycle: 'archived' };
+
+it('shows the sidebar view group with counts computed from the loaded entries', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/categories')) return categoriesOf(['学习'])(url);
+    if (url.endsWith('/entries')) {
+      const study = { ...succeeded, category: '学习', tags: ['知识管理'] };
+      return new Response(JSON.stringify({
+        entries: [archivedEntry, discardedEntry, study, failed], problems: [],
+      }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Broken article');
+  // active slice: study (success) + failed; archived and discarded counted whole
+  expect(sideCount(container, 'all')).toBe('2');
+  expect(sideCount(container, 'pending')).toBe('0');
+  expect(sideCount(container, 'processing')).toBe('0');
+  expect(sideCount(container, 'success')).toBe('1');
+  expect(sideCount(container, 'failed')).toBe('1');
+  expect(sideCount(container, 'archived')).toBe('1');
+  expect(sideCount(container, 'discarded')).toBe('1');
+  // the main list is the highlighted view on load; the tab row mirrors it
+  expect(container.querySelector('.ark-collect-side-link[data-view="all"]')!.getAttribute('aria-current')).toBe('true');
+  expect((container.querySelector('.ark-collect-tab[data-status="all"]') as HTMLElement).classList.contains('active')).toBe(true);
+  // the category group lists the vocabulary with active-entry counts
+  const catItem = container.querySelector('.ark-collect-side-cat[data-category="学习"]') as HTMLElement;
+  expect(catItem).not.toBeNull();
+  expect((catItem.querySelector('.ark-collect-side-count') as HTMLElement).textContent).toBe('1');
+  // the tag cloud aggregates the loaded entries' tags
+  const tagChip = container.querySelector('.ark-collect-side-tag[data-tag="知识管理"]') as HTMLElement;
+  expect(tagChip).not.toBeNull();
+  expect(container.querySelector('.ark-collect-side-source[data-source="bili"]')).not.toBeNull();
+  expect(container.querySelector('.ark-collect-side-source[data-source="article"]')).not.toBeNull();
+  h.views.dispose();
+});
+
+it('syncs the sidebar status views and the tab row in both directions', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) return new Response(JSON.stringify(mixedLibrary()));
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  // sidebar 待处理: empty status slice gets its own view copy, tab 待处理 lights up
+  pickView(container, 'pending');
+  expect((container.querySelector('.ark-collect-tab[data-status="pending"]') as HTMLElement).classList.contains('active')).toBe(true);
+  expect(container.querySelector('.ark-collect-side-link[data-view="pending"]')!.getAttribute('aria-current')).toBe('true');
+  expect(container.querySelector('.ark-collect-side-link[data-view="all"]')!.getAttribute('aria-current')).toBe('false');
+  expect(container.textContent).toContain('没有待处理的采集条目');
+  // tab 失败: the same filter written from the tabs, sidebar 失败 highlights in return
+  pickStatus(container, 'failed');
+  expect(container.querySelector('.ark-collect-side-link[data-view="failed"]')!.getAttribute('aria-current')).toBe('true');
+  expect((container.querySelector('.ark-collect-tab[data-status="pending"]') as HTMLElement).classList.contains('active')).toBe(false);
+  expect(titles(container)).toEqual(['Broken article']);
+  // tab 全部 returns to the main list's own empty status
+  pickStatus(container, 'all');
+  expect(container.querySelector('.ark-collect-side-link[data-view="all"]')!.getAttribute('aria-current')).toBe('true');
+  expect(titles(container)).toEqual(['Broken article', 'Done article']);
+  h.views.dispose();
+});
+
+it('tabs subdivide the status inside the archived and discarded views', async () => {
+  const h = harness(async url => {
+    if (url.endsWith('/entries')) {
+      return new Response(JSON.stringify({ entries: [archivedDone, archivedBroken, succeeded], problems: [] }));
+    }
+    throw Error(url);
+  });
+  const container = await mounted(h, 'Done article');
+  pickView(container, 'archived');
+  expect(titles(container)).toEqual(['Archived done', 'Archived broken']); // the whole lifecycle at 全部状态
+  expect(container.querySelector('.ark-collect-side-link[data-view="archived"]')!.getAttribute('aria-current')).toBe('true');
+  expect((container.querySelector('.ark-collect-tab-lifecycle[data-view="archived"]') as HTMLElement).classList.contains('active')).toBe(true);
+  // the status tabs keep operating inside the archived view
+  pickStatus(container, 'failed');
+  expect(titles(container)).toEqual(['Archived broken']); // only the failed archived entry
+  pickStatus(container, 'success');
+  expect(titles(container)).toEqual(['Archived done']);
+  pickStatus(container, 'all');
+  expect(titles(container)).toEqual(['Archived done', 'Archived broken']);
+  // and the discarded view works the same way
+  pickView(container, 'discarded');
+  expect(container.querySelector('.ark-collect-side-link[data-view="discarded"]')!.getAttribute('aria-current')).toBe('true');
+  h.views.dispose();
 });

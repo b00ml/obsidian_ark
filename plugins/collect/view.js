@@ -2,42 +2,100 @@
 // Every color, font, radius and spacing value comes from the Ark shell tokens
 // (--ark-*) so the page follows the user's Obsidian theme; no collect rules live
 // in the shell's styles.css (same contract as plugins/tasks/view.js).
+//
+// Layout follows the accepted prototype (three regions): a navigation sidebar
+// (views / categories / tag cloud / sources), the central list region (capture
+// bar above, page head, toolbar, status tabs, rows or cards) and the detail
+// panel on the right. All behavior contracts (filters, selection, lifecycle,
+// retry, metadata edits) are unchanged - only the DOM shape moved.
 
 const VIEW_CSS = `
-.ark-collect-view{display:flex;flex-direction:column;gap:var(--ark-space-4);color:var(--ark-text);font-size:var(--ark-text-base)}
+/* Token discipline: colors, radii, spacing, fonts and motion all come from --ark-*.
+   The px values below are layout dimensions only (grid tracks, control widths, icon
+   boxes, breakpoints) - the documented layout exemption, commented where they cluster. */
+.ark-collect-view{display:flex;flex-direction:column;gap:var(--ark-space-3);color:var(--ark-text);font-size:var(--ark-text-base)}
 /* issue 08: the view is its own query container - an Obsidian panel is not the window,
-   so the narrow breakpoint keys off the panel's real width, not a media query */
+   so the narrow breakpoints key off the panel's real width, not a media query */
 .ark-collect-view{container-type:inline-size}
 .ark-collect-view :focus-visible{outline:2px solid var(--ark-accent)}
+/* the empty-shell fix: author display values beat the UA [hidden] rule, so the
+   closed manage panel used to render as a visible empty box - this restores it */
+.ark-collect-view [hidden]{display:none!important}
 
-.ark-collect-toolbar{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-title{font-size:var(--ark-text-md);font-weight:600;margin:0}
-
-/* submit form: one link plus an optional title; Enter submits like the tasks form */
-.ark-collect-form{display:flex;flex-direction:column;gap:var(--ark-space-2);border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-4)}
-.ark-collect-form-row{display:flex;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-url{flex:1;min-width:240px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-2);font:inherit;font-family:var(--ark-font-mono);font-size:var(--ark-text-sm)}
-.ark-collect-input-title{width:220px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
-.ark-collect-url:focus,.ark-collect-input-title:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
-.ark-collect-actions{display:flex;justify-content:flex-end;gap:var(--ark-space-2)}
+/* ------- capture bar (submit flow) ------- */
+.ark-collect-capture{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-2) var(--ark-space-3)}
+.ark-collect-capture-label{color:var(--ark-text-muted);font-size:var(--ark-text-xs);white-space:nowrap}
+.ark-collect-capture-wrap{display:flex;align-items:center;gap:var(--ark-space-2);flex:1;min-width:200px;border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);padding:var(--ark-space-1) var(--ark-space-2)}
+.ark-collect-capture-wrap:focus-within{border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
+.ark-collect-capture-wrap :focus-visible{outline:none}
+.ark-collect-capture-mark{color:var(--ark-accent)}
+.ark-collect-url{flex:1;min-width:120px;border:0;outline:none;background:transparent;color:var(--ark-text);font-family:var(--ark-font-mono);font-size:var(--ark-text-sm)}
+.ark-collect-url::placeholder{color:var(--ark-text-faint)}
+.ark-collect-input-title{width:170px;border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);color:var(--ark-text);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-collect-input-title:focus{outline:none;border-color:var(--ark-accent)}
 .ark-collect-btn{border:1px solid var(--ark-border);background:var(--ark-bg-sunken);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
 .ark-collect-btn:hover{border-color:var(--ark-text-faint)}
 .ark-collect-btn:disabled{opacity:.6;cursor:default}
 .ark-collect-btn:disabled:hover{border-color:var(--ark-border)}
-.ark-collect-btn-primary{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600}
+.ark-collect-btn-primary{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600;white-space:nowrap}
 .ark-collect-btn-primary:hover{background:color-mix(in srgb,var(--ark-accent) 85%,var(--ark-text))}
 .ark-collect-hint{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 
 /* feedback lines: problem (red) and notice (located record) are mutually exclusive */
 .ark-collect-problem{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm)}
 .ark-collect-notice{margin:0;color:var(--ark-ok);font-size:var(--ark-text-sm)}
-.ark-collect-problem:empty,.ark-collect-notice:empty{display:none}
+.ark-collect-problem:empty,.ark-collect-notice:empty,.ark-collect-problems:empty{display:none}
+.ark-collect-problems{display:flex;flex-direction:column;gap:var(--ark-space-1);margin:0}
+.ark-collect-problems p{margin:0;color:var(--ark-warn);font-size:var(--ark-text-xs)}
 
-/* filter row: search plus the select filters share one wrapping row; selects dress
-   like buttons so the toolbar reads as one control group */
-.ark-collect-filters{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-search{flex:1;min-width:180px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
-.ark-collect-search:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 25%,transparent)}
+/* ------- three-region workspace: sidebar | main | detail ------- */
+/* layout exemption: the three grid tracks (nav column / fluid list / detail column)
+   are explicit widths, like the tasks board's grid tracks */
+.ark-collect-workspace{display:grid;grid-template-columns:minmax(180px,210px) minmax(0,1fr) minmax(280px,340px);gap:var(--ark-space-3);align-items:start}
+
+/* sidebar */
+.ark-collect-sidebar{display:flex;flex-direction:column;gap:var(--ark-space-4);min-width:0;border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-3)}
+.ark-collect-side-group{display:flex;flex-direction:column;gap:var(--ark-space-1);min-width:0}
+.ark-collect-side-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-1);color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-weight:600;padding:0 var(--ark-space-2);margin-bottom:var(--ark-space-1)}
+.ark-collect-side-link{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;min-height:30px;border:0;background:none;color:var(--ark-text-muted);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font-size:var(--ark-text-sm);font-family:var(--ark-font);cursor:pointer;text-align:left}
+.ark-collect-side-link:hover{background:var(--ark-bg);color:var(--ark-text)}
+.ark-collect-side-link.active{background:color-mix(in srgb,var(--ark-accent) 14%,transparent);color:var(--ark-accent);font-weight:600}
+.ark-collect-side-icon{width:1.1em;flex:none;text-align:center;color:var(--ark-text-faint)}
+.ark-collect-side-link.active .ark-collect-side-icon{color:var(--ark-accent)}
+.ark-collect-side-count{margin-left:auto;color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-weight:400}
+.ark-collect-manage-btn{border:0;background:none;color:var(--ark-accent);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;padding:var(--ark-space-1) var(--ark-space-2)}
+.ark-collect-manage-btn:hover{text-decoration:underline}
+.ark-collect-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ark-text-faint)}
+.ark-collect-dot-a{background:var(--ark-accent)}
+.ark-collect-dot-b{background:var(--ark-ok)}
+.ark-collect-dot-c{background:var(--ark-warn)}
+.ark-collect-dot-d{background:var(--ark-danger)}
+.ark-collect-side-chip-row{display:flex;flex-wrap:wrap;gap:var(--ark-space-1);padding:0 var(--ark-space-2)}
+.ark-collect-side-chip{border:1px solid var(--ark-border);border-radius:var(--ark-radius-sm);background:var(--ark-bg);color:var(--ark-text-muted);padding:2px var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer}
+.ark-collect-side-chip:hover{border-color:var(--ark-text-faint);color:var(--ark-text)}
+.ark-collect-side-chip.active{border-color:color-mix(in srgb,var(--ark-accent) 55%,transparent);background:color-mix(in srgb,var(--ark-accent) 12%,transparent);color:var(--ark-accent)}
+
+/* issue 06 category management: an inline panel inside the sidebar's category group
+   (no overlay - position:fixed inside the view container is a jsdom blind spot) */
+.ark-collect-category-manage{display:flex;flex-direction:column;gap:var(--ark-space-2);border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);padding:var(--ark-space-2);margin-top:var(--ark-space-1)}
+.ark-collect-category-rows{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-collect-category-row{display:flex;align-items:center;gap:var(--ark-space-1)}
+.ark-collect-category-name{flex:1;overflow-wrap:anywhere;font-size:var(--ark-text-sm)}
+.ark-collect-new-category{display:flex;gap:var(--ark-space-1)}
+.ark-collect-category-new-input,.ark-collect-category-rename-input{flex:1;min-width:90px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-collect-category-new-input:focus,.ark-collect-category-rename-input:focus{outline:none;border-color:var(--ark-accent)}
+
+/* central list region */
+.ark-collect-main{display:flex;flex-direction:column;gap:var(--ark-space-3);min-width:0}
+.ark-collect-title-line{display:flex;align-items:baseline;gap:var(--ark-space-2)}
+.ark-collect-page-title{font-size:var(--ark-text-md);font-weight:600;margin:0;min-width:0}
+.ark-collect-page-subtitle{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-collect-result-total{margin-left:auto;color:var(--ark-text-muted);font-size:var(--ark-text-xs);white-space:nowrap}
+.ark-collect-toolbar{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-search-wrap{display:flex;align-items:center;gap:var(--ark-space-1);flex:1;min-width:150px;border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);padding:var(--ark-space-1) var(--ark-space-2);color:var(--ark-text-faint)}
+.ark-collect-search-wrap:focus-within{border-color:var(--ark-accent)}
+.ark-collect-search-wrap :focus-visible{outline:none}
+.ark-collect-search{flex:1;min-width:60px;border:0;outline:none;background:transparent;color:var(--ark-text);font:inherit;font-size:var(--ark-text-sm)}
 .ark-collect-select{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm);cursor:pointer}
 
 /* issue 08: the list/cards switch - a two-button segmented group beside the sort select */
@@ -46,101 +104,149 @@ const VIEW_CSS = `
 .ark-collect-view-toggle .ark-collect-btn + .ark-collect-btn{border-left:1px solid var(--ark-border)}
 .ark-collect-btn-mode-active{background:var(--ark-bg-sunken);color:var(--ark-accent);font-weight:600}
 
-/* issue 08 list mode: one dense row per entry - title, status, source, time and the
-   organizing badges. The selection highlight is the same .ark-collect-card-selected
-   class the cards use, so the selection reads identically in both modes. */
-.ark-collect-row{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3);background:var(--ark-bg);cursor:pointer;min-width:0}
-.ark-collect-row:focus-visible{outline:2px solid var(--ark-accent)}
-.ark-collect-row-title{font-weight:600;font-size:var(--ark-text-sm);margin:0;min-width:0;flex:1 1 auto;overflow-wrap:anywhere}
-.ark-collect-row-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
+/* status tabs mirror the sidebar's view group (the status five); the two lifecycle
+   anchors ride the same row only where the sidebar is hidden (container query below) */
+.ark-collect-tabs{display:flex;align-items:center;gap:var(--ark-space-3);border-bottom:1px solid var(--ark-border);overflow-x:auto;min-height:34px}
+.ark-collect-tab{position:relative;border:0;background:none;color:var(--ark-text-muted);font-size:var(--ark-text-sm);font-family:var(--ark-font);padding:var(--ark-space-2) 2px;cursor:pointer;white-space:nowrap}
+.ark-collect-tab:hover{color:var(--ark-text)}
+.ark-collect-tab.active{color:var(--ark-accent);font-weight:600}
+.ark-collect-tab.active::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--ark-accent)}
+.ark-collect-tab-lifecycle{display:none}
 
-/* issue 06 category management: an inline panel under the filter row (no overlay -
-   position:fixed inside the view container is a jsdom blind spot), one row per category */
-.ark-collect-category-manage{display:flex;flex-direction:column;gap:var(--ark-space-2);border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);padding:var(--ark-space-3)}
-.ark-collect-category-rows{display:flex;flex-direction:column;gap:var(--ark-space-1)}
-.ark-collect-category-row{display:flex;align-items:center;gap:var(--ark-space-2)}
-.ark-collect-category-name{flex:1;overflow-wrap:anywhere}
-.ark-collect-new-category{display:flex;gap:var(--ark-space-2)}
-.ark-collect-category-new-input,.ark-collect-category-rename-input{flex:1;min-width:120px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
-.ark-collect-category-new-input:focus,.ark-collect-category-rename-input:focus{outline:none;border-color:var(--ark-accent)}
+/* entry list */
+.ark-collect-list{display:flex;flex-direction:column;gap:var(--ark-space-1);min-width:0}
+/* layout exemption: the card grid track (prototype auto-fill min width) */
+.ark-collect-list.ark-collect-list-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:var(--ark-space-2)}
+.ark-collect-empty,.ark-collect-loading{margin:0;color:var(--ark-text-faint);padding:var(--ark-space-4) var(--ark-space-2)}
+.ark-collect-nomatch{margin:0;color:var(--ark-warn);padding:var(--ark-space-4) var(--ark-space-2)}
+
+/* issue 08 list mode: one dense row per entry - source mark, title, meta line, the
+   organizing chips, the status dot and the row actions. The selection highlight is
+   the same .ark-collect-card-selected class the cards use. */
+.ark-collect-row{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,34%) auto auto;gap:var(--ark-space-2);align-items:center;border-bottom:1px solid var(--ark-border-soft);padding:var(--ark-space-2) var(--ark-space-1);cursor:pointer;min-width:0}
+.ark-collect-row:focus-visible{outline:2px solid var(--ark-accent);outline-offset:-2px}
+.ark-collect-row-main{display:flex;align-items:flex-start;gap:var(--ark-space-2);min-width:0}
+.ark-collect-source-mark{width:26px;height:26px;flex:none;display:grid;place-items:center;border-radius:var(--ark-radius);font-size:var(--ark-text-xs);font-weight:700}
+.ark-collect-source-bili{background:color-mix(in srgb,var(--ark-danger) 14%,transparent);color:var(--ark-danger)}
+.ark-collect-source-article{background:color-mix(in srgb,var(--ark-accent) 12%,transparent);color:var(--ark-accent)}
+.ark-collect-row-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ark-collect-row-title{font-weight:600;font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-collect-row-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-collect-row-cat,.ark-collect-row-status{min-width:0}
+.ark-collect-row-tags{display:flex;gap:var(--ark-space-1);flex-wrap:wrap;overflow:hidden;max-height:32px;min-width:0}
+.ark-collect-row-actions{display:flex;justify-content:flex-end;gap:var(--ark-space-1)}
+.ark-collect-row-action{border:1px solid var(--ark-border);border-radius:var(--ark-radius-sm);background:var(--ark-bg);color:var(--ark-text-muted);padding:2px var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;white-space:nowrap;flex:none}
+.ark-collect-row-action:hover{border-color:var(--ark-text-faint);color:var(--ark-text)}
+.ark-collect-row-action:disabled{opacity:.6;cursor:default}
+
+/* status readout: colored dot + label (prototype form, replaces status badges) */
+.ark-collect-entry-status{display:inline-flex;align-items:center;gap:var(--ark-space-1);font-size:var(--ark-text-xs);white-space:nowrap;color:var(--ark-text-muted)}
+.ark-collect-status-dot{width:6px;height:6px;border-radius:50%;background:var(--ark-text-faint);flex:none}
+.ark-collect-entry-status.pending{color:var(--ark-warn)}
+.ark-collect-entry-status.pending .ark-collect-status-dot{background:var(--ark-warn)}
+.ark-collect-entry-status.processing{color:var(--ark-accent)}
+.ark-collect-entry-status.processing .ark-collect-status-dot{background:var(--ark-accent)}
+.ark-collect-entry-status.success{color:var(--ark-ok)}
+.ark-collect-entry-status.success .ark-collect-status-dot{background:var(--ark-ok)}
+.ark-collect-entry-status.failed{color:var(--ark-danger)}
+.ark-collect-entry-status.failed .ark-collect-status-dot{background:var(--ark-danger)}
+
+/* organizing chips: category (accent tint) and plain tags */
+.ark-collect-badge{display:inline-flex;align-items:center;max-width:100%;overflow:hidden;border:0;border-radius:var(--ark-radius-sm);padding:1px var(--ark-space-2);font-size:var(--ark-text-xs);background:var(--ark-bg);color:var(--ark-text-muted);white-space:nowrap;text-overflow:ellipsis}
+.ark-collect-badge-category{background:color-mix(in srgb,var(--ark-accent) 12%,transparent);color:var(--ark-accent);font-weight:600}
+.ark-collect-badge-uncategorized{background:var(--ark-bg-sunken);color:var(--ark-text-faint)}
+
+/* cards mode: header (source mark + title + meta), body excerpt, footer chips,
+   controls bottom-right (prototype cards form) */
+.ark-collect-card{border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);display:flex;flex-direction:column;min-width:0;cursor:pointer;overflow:hidden}
+.ark-collect-card:focus-visible{outline:2px solid var(--ark-accent);outline-offset:-2px}
+.ark-collect-card-head{display:flex;align-items:flex-start;gap:var(--ark-space-2);padding:var(--ark-space-2);border-bottom:1px solid var(--ark-border-soft);background:var(--ark-bg-sunken);min-width:0}
+.ark-collect-card-headcopy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.ark-collect-card-title{font-weight:600;font-size:var(--ark-text-sm);margin:0;min-width:0;overflow-wrap:anywhere}
+.ark-collect-card-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-collect-card-body{display:flex;flex-direction:column;gap:var(--ark-space-2);padding:var(--ark-space-2);flex:1;min-width:0}
+.ark-collect-card-summary{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+.ark-collect-card-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
+.ark-collect-card-pending{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm);word-break:break-word}
+.ark-collect-card-footer{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
+.ark-collect-card-footer .ark-collect-entry-status{margin-left:auto}
+.ark-collect-card-actions{display:flex;justify-content:flex-end;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap;padding:0 var(--ark-space-2) var(--ark-space-2)}
+.ark-collect-card-link{color:var(--ark-accent);font-size:var(--ark-text-xs);white-space:nowrap}
+.ark-collect-card-missing{color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+
+/* the shared selection highlight: tinted ground plus an inset accent bar on rows,
+   an accent border on cards (one class, both renderers) */
+.ark-collect-card-selected{border-color:var(--ark-accent);background:color-mix(in srgb,var(--ark-accent) 7%,transparent);box-shadow:inset 2px 0 0 var(--ark-accent)}
+
+/* ------- detail panel ------- */
+.ark-collect-detail{position:sticky;top:0;border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg);padding:var(--ark-space-3);display:flex;flex-direction:column;gap:var(--ark-space-2);min-width:0}
+.ark-collect-detail-empty{margin:0;color:var(--ark-text-faint)}
+/* the narrow detail layer's close affordance: display:none in the multi-column
+   layout, where the detail is a permanent column with nothing to close (flipped by
+   the container query below) */
+.ark-collect-detail-close{display:none}
+.ark-collect-detail-head{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-detail-when{color:var(--ark-text-muted);font-size:var(--ark-text-xs)}
+.ark-collect-detail-grow{flex:1}
+.ark-collect-detail-action{border:1px solid var(--ark-border);border-radius:var(--ark-radius-sm);background:var(--ark-bg);color:var(--ark-text-muted);padding:var(--ark-space-1) var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;white-space:nowrap}
+.ark-collect-detail-action:hover{border-color:var(--ark-text-faint);color:var(--ark-text)}
+.ark-collect-detail-action.ark-collect-action-discard{color:var(--ark-danger)}
+.ark-collect-detail-action:disabled{opacity:.6;cursor:default}
+.ark-collect-detail-source{display:flex;align-items:center;gap:var(--ark-space-2);min-width:0;color:var(--ark-text-muted);font-size:var(--ark-text-xs)}
+.ark-collect-detail-source .ark-collect-source-mark{width:23px;height:23px}
+.ark-collect-detail-host{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-collect-detail-title{font-size:var(--ark-text-md);font-weight:600;margin:0;overflow-wrap:anywhere}
+.ark-collect-detail-url{color:var(--ark-accent);font-size:var(--ark-text-xs);overflow-wrap:anywhere}
+.ark-collect-detail-meta{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;padding-bottom:var(--ark-space-2);border-bottom:1px solid var(--ark-border-soft);color:var(--ark-text-muted);font-size:var(--ark-text-xs)}
+.ark-collect-detail-summary-heading{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm);font-weight:600}
+.ark-collect-detail-summary{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm)}
+/* the failed/waiting readouts are tinted boxes like the prototype's error/processing boxes */
+.ark-collect-detail-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word;border:1px solid color-mix(in srgb,var(--ark-danger) 30%,transparent);background:color-mix(in srgb,var(--ark-danger) 7%,transparent);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3)}
+.ark-collect-detail-pending{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm);word-break:break-word;border:1px solid color-mix(in srgb,var(--ark-warn) 30%,transparent);background:color-mix(in srgb,var(--ark-warn) 7%,transparent);border-radius:var(--ark-radius);padding:var(--ark-space-2) var(--ark-space-3)}
+.ark-collect-detail-note{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-collect-detail-note-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);word-break:break-all}
 
 /* issue 06 organizing editor in the detail panel: one category select, tag chips with
    per-tag remove buttons and an add-input; bound at creation time like every other row */
-.ark-collect-detail-organize{display:flex;flex-direction:column;gap:var(--ark-space-2);border-top:1px solid var(--ark-border);padding-top:var(--ark-space-2)}
+.ark-collect-detail-organize{display:flex;flex-direction:column;gap:var(--ark-space-2);border-top:1px solid var(--ark-border-soft);padding-top:var(--ark-space-2)}
 .ark-collect-detail-category-row,.ark-collect-detail-tags-row{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-detail-field-label{color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-collect-detail-field-label{color:var(--ark-text-faint);font-size:var(--ark-text-xs);flex:none;width:3em}
 .ark-collect-detail-tags{display:flex;gap:var(--ark-space-1);flex-wrap:wrap;flex:1;min-width:0}
-.ark-collect-detail-tag{display:inline-flex;align-items:center;gap:2px;border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);color:var(--ark-text-muted)}
+.ark-collect-detail-tag{display:inline-flex;align-items:center;gap:2px;border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);color:var(--ark-text-muted);background:var(--ark-bg-sunken);white-space:nowrap}
 .ark-collect-tag-remove{border:0;background:none;color:var(--ark-text-faint);cursor:pointer;padding:0;font-size:var(--ark-text-sm);line-height:1}
 .ark-collect-tag-remove:hover{color:var(--ark-danger)}
 .ark-collect-tag-input{width:110px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
 .ark-collect-tag-input:focus{outline:none;border-color:var(--ark-accent)}
 
-/* entry list */
-.ark-collect-list{display:flex;flex-direction:column;gap:var(--ark-space-2)}
-.ark-collect-empty,.ark-collect-loading{margin:0;color:var(--ark-text-faint)}
-.ark-collect-nomatch{margin:0;color:var(--ark-warn)}
-
-/* two-column workspace: list (with its filters) left, detail right. Column widths are
-   an explicit layout exemption, like the tasks board's grid tracks. The detail sticks
-   to the scroll container's top so it stays readable while the list scrolls. */
-.ark-collect-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,380px);gap:var(--ark-space-4);align-items:start}
-.ark-collect-main{display:flex;flex-direction:column;gap:var(--ark-space-3);min-width:0}
-.ark-collect-detail{position:sticky;top:0;border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-4);display:flex;flex-direction:column;gap:var(--ark-space-2);min-width:0}
-.ark-collect-detail-empty{margin:0;color:var(--ark-text-faint)}
-/* the narrow detail layer's close affordance: display:none in the two-column layout,
-   where the detail is a permanent column with nothing to close (flipped by the
-   container query below) */
-.ark-collect-detail-close{display:none}
-.ark-collect-detail-meta{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-detail-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
-.ark-collect-detail-title{font-size:var(--ark-text-md);font-weight:600;margin:0;overflow-wrap:anywhere}
-.ark-collect-detail-url{color:var(--ark-accent);font-size:var(--ark-text-sm);overflow-wrap:anywhere}
-.ark-collect-detail-summary-heading{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
-.ark-collect-detail-summary{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm)}
-.ark-collect-detail-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
-.ark-collect-detail-pending{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm);word-break:break-word}
-.ark-collect-detail-note{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-detail-note-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);word-break:break-all}
-.ark-collect-card{border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-3);background:var(--ark-bg);display:flex;flex-direction:column;gap:var(--ark-space-2);cursor:pointer}
-.ark-collect-card:focus-visible{outline:2px solid var(--ark-accent)}
-.ark-collect-card-selected{border-color:var(--ark-accent);box-shadow:0 0 0 1px var(--ark-accent)}
-.ark-collect-card-head{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-card-title{font-weight:600;font-size:var(--ark-text-base);margin:0}
-.ark-collect-card-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin-left:auto}
-.ark-collect-badge{font-size:var(--ark-text-xs);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);border:1px solid var(--ark-border);color:var(--ark-text-muted);display:inline-flex;align-items:center;overflow-wrap:anywhere}
-.ark-collect-badge-pending{color:var(--ark-warn);border-color:color-mix(in srgb,var(--ark-warn) 45%,transparent);background:color-mix(in srgb,var(--ark-warn) 12%,transparent)}
-.ark-collect-badge-processing{color:var(--ark-accent);border-color:color-mix(in srgb,var(--ark-accent) 45%,transparent)}
-.ark-collect-badge-success{color:var(--ark-ok);border-color:color-mix(in srgb,var(--ark-ok) 45%,transparent)}
-.ark-collect-badge-failed{color:var(--ark-danger);border-color:color-mix(in srgb,var(--ark-danger) 45%,transparent)}
-.ark-collect-card-url{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);word-break:break-all;margin:0}
-.ark-collect-card-summary{margin:0;color:var(--ark-text);font-size:var(--ark-text-sm)}
-.ark-collect-card-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
-.ark-collect-card-pending{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm);word-break:break-word}
-.ark-collect-card-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-collect-card-link{color:var(--ark-accent);font-size:var(--ark-text-sm)}
-.ark-collect-card-missing{color:var(--ark-text-faint);font-size:var(--ark-text-sm)}
-/* lifecycle actions close the detail panel, mirroring the card action row */
-.ark-collect-detail-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap;border-top:1px solid var(--ark-border);padding-top:var(--ark-space-2)}
-.ark-collect-problems{display:flex;flex-direction:column;gap:var(--ark-space-1)}
-.ark-collect-problems p{margin:0;color:var(--ark-warn);font-size:var(--ark-text-xs)}
-
 /* ------- narrow container (issue 08) ------- */
-/* The two-column body collapses to one column when the view container itself is
-   narrow - an Obsidian panel can be narrow inside a wide window, so the breakpoint
-   keys off the container's real width, not a media query. The detail column becomes
-   a closeable layer over the list region: the flag class on the view root (set by
-   user selection, cleared by the close button or Escape) swaps the list region and
-   the detail in place. The layer stays in flow on purpose - no position:fixed, so
-   no transform-ancestor or overflow-clip blind spot. jsdom computes neither
-   container queries nor layout: tests assert classes and structure, the visual
-   breakpoints are verified on a real host (spec Testing Decisions). */
-@container (max-width:719px){
-  .ark-collect-body{grid-template-columns:minmax(0,1fr)}
+/* The regions collapse on container queries - an Obsidian panel can be narrow inside
+   a wide window, so breakpoints key off the container's real width, not media queries.
+   Below 900px the sidebar hides and the tab row carries view switching (the two
+   lifecycle anchors join the tabs there). Below 640px the body is one column and the
+   detail becomes a closeable layer over the list region: the flag class on the view
+   root (set by user selection, cleared by the close button or Escape) swaps the list
+   region and the detail in place. The layer stays in flow on purpose - no
+   position:fixed, so no transform-ancestor or overflow-clip blind spot. jsdom
+   computes neither container queries nor layout: tests assert classes and structure,
+   the visual breakpoints are verified on a real host (spec Testing Decisions). */
+@container (max-width:900px){
+  .ark-collect-workspace{grid-template-columns:minmax(0,1fr) minmax(240px,300px)}
+  .ark-collect-sidebar{display:none}
+  .ark-collect-tab-lifecycle{display:inline-flex}
+}
+@container (max-width:640px){
+  .ark-collect-workspace{grid-template-columns:minmax(0,1fr)}
   .ark-collect-detail{display:none}
   .ark-collect-detail-open .ark-collect-detail{display:flex}
   .ark-collect-detail-open .ark-collect-main{display:none}
   .ark-collect-detail-close{display:inline-flex}
+  /* prototype mobile form: the row regroups instead of scattering */
+  .ark-collect-row{grid-template-columns:minmax(0,1fr) auto}
+  .ark-collect-row-main{grid-column:1;grid-row:1/3}
+  .ark-collect-row-cat{grid-column:2;grid-row:1;justify-self:end}
+  .ark-collect-row-status{grid-column:2;grid-row:2;justify-self:end}
+  .ark-collect-row-tags{display:none}
+  .ark-collect-row-actions{grid-column:1/3;grid-row:3}
 }
 `;
 
@@ -175,10 +281,42 @@ const SOURCE_LABELS = { article: '网页', bili: 'B 站' };
 // issue 07: the lifecycle is the entry's own frontmatter key, answered on every record;
 // the main list is the active view and archived/discarded get their own views
 const LIFECYCLE_LABELS = { active: '主列表', archived: '已归档', discarded: '已丢弃' };
+/* the sidebar's view group: one choice = one lifecycle+status view. The main list is
+   every active entry; the middle four are active with one status; archived/discarded
+   are the whole lifecycle. Counts are computed from the loaded entries. */
+const VIEW_ITEMS = [
+  ['all', '全部条目', '▤'],
+  ['pending', '待处理', '○'],
+  ['processing', '处理中', '◷'],
+  ['success', '成功', '✓'],
+  ['failed', '失败', '!'],
+  ['archived', '已归档', '⌑'],
+  ['discarded', '已丢弃', '⌫'],
+];
+const DOT_CLASSES = ['ark-collect-dot-a', 'ark-collect-dot-b', 'ark-collect-dot-c', 'ark-collect-dot-d'];
 
 function formatTime(value) {
   const moment = new Date(value);
   return Number.isNaN(moment.getTime()) ? String(value) : moment.toLocaleString();
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch (error) {
+    return '';
+  }
+}
+
+function dotClass(name) {
+  let hash = 0;
+  for (const ch of String(name)) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return DOT_CLASSES[hash % DOT_CLASSES.length];
+}
+
+// attribute-selector escaping without reaching for window.CSS (module globals contract)
+function attrSel(value) {
+  return String(value).replace(/["\\]/g, '\\$1');
 }
 
 export function setup(ctx) {
@@ -189,74 +327,108 @@ export function setup(ctx) {
       style.textContent = VIEW_CSS;
       container.classList.add('ark-collect-view');
 
-      const toolbar = el('div', 'ark-collect-toolbar');
-      toolbar.append(el('h2', 'ark-collect-title', '采集列表'));
-
-      /* submit form: the link is the only required input; a title is optional and the
-         service derives one from the link when it is left blank */
-      const form = el('div', 'ark-collect-form');
-      const formRow = el('div', 'ark-collect-form-row');
+      /* ------- capture bar: label + one big link input + the accent submit button;
+         the optional title rides along as a small inline input ------- */
+      const capture = el('div', 'ark-collect-capture');
+      capture.append(el('span', 'ark-collect-capture-label', '粘贴链接'));
+      const captureWrap = el('div', 'ark-collect-capture-wrap');
+      captureWrap.append(el('span', 'ark-collect-capture-mark', '↗'));
       const urlInput = document.createElement('input');
       urlInput.className = 'ark-collect-url';
-      urlInput.placeholder = '粘贴网页文章或 B 站视频链接';
+      urlInput.placeholder = '粘贴 B 站视频或网页文章链接';
       urlInput.type = 'url';
+      urlInput.setAttribute('aria-label', '采集链接');
+      captureWrap.append(urlInput);
       const titleInput = document.createElement('input');
       titleInput.className = 'ark-collect-input-title';
-      titleInput.placeholder = '标题（可选，默认取自链接）';
-      formRow.append(urlInput, titleInput);
-      const actions = el('div', 'ark-collect-actions');
-      const submitBtn = el('button', 'ark-collect-btn ark-collect-btn-primary ark-collect-submit', '提交链接');
+      titleInput.placeholder = '标题（可选）';
+      titleInput.setAttribute('aria-label', '标题（可选，默认取自链接）');
+      const submitBtn = el('button', 'ark-collect-btn ark-collect-btn-primary ark-collect-submit', '开始采集');
       submitBtn.type = 'button';
-      actions.append(submitBtn);
-      form.append(formRow, actions, el('p', 'ark-collect-hint',
-        '提交后立即采集：取回正文并生成一篇摘要笔记；网页文章与 B 站视频链接都可提交，B 站视频建议用 bilibili.com 直链（分 P 用 ?p= 指定，短链上的 ?p= 不生效）。'));
+      capture.append(captureWrap, titleInput, submitBtn);
+      const hint = el('p', 'ark-collect-hint',
+        '提交后立即采集：取回正文并生成一篇摘要笔记；网页文章与 B 站视频链接都可提交，B 站视频建议用 bilibili.com 直链（分 P 用 ?p= 指定，短链上的 ?p= 不生效）。');
 
       const problem = el('p', 'ark-collect-problem');
       const notice = el('p', 'ark-collect-notice');
       const problemsBox = el('div', 'ark-collect-problems');
 
-      /* filter row: the lifecycle select leads as the view switch (spec story 8 puts
-         已归档/已丢弃 in the same breath as 所有条目 - views, not filter values), the query
-         matches title/url/source, the selects narrow source and status, all combinable
-         (AND); sorting switches between collection time and title */
-      const filterRow = el('div', 'ark-collect-filters');
-      const lifecycleSelect = document.createElement('select');
-      lifecycleSelect.className = 'ark-collect-select ark-collect-lifecycle';
-      lifecycleSelect.setAttribute('aria-label', '切换生命周期视图');
-      for (const [value, label] of Object.entries(LIFECYCLE_LABELS)) {
-        lifecycleSelect.append(option(label, value));
+      /* ------- sidebar: view group / categories / tag cloud / sources ------- */
+      const sidebar = el('aside', 'ark-collect-sidebar');
+      sidebar.setAttribute('aria-label', '采集导航');
+
+      const viewGroup = el('div', 'ark-collect-side-group');
+      viewGroup.append(el('div', 'ark-collect-side-heading', '采集'));
+      const viewButtons = {};
+      const viewCountEls = {};
+      for (const [id, label, icon] of VIEW_ITEMS) {
+        const item = btn('ark-collect-side-link');
+        item.dataset.view = id;
+        item.append(el('span', 'ark-collect-side-icon', icon), el('span', 'ark-collect-side-label', label));
+        const count = el('span', 'ark-collect-side-count', '0');
+        item.append(count);
+        viewButtons[id] = item;
+        viewCountEls[id] = count;
+        viewGroup.append(item);
       }
+
+      const catGroup = el('div', 'ark-collect-side-group');
+      const catHeading = el('div', 'ark-collect-side-heading');
+      catHeading.append(el('span', null, '分类'));
+      const manageBtn = btn('ark-collect-manage-btn', '管理');
+      manageBtn.setAttribute('aria-label', '管理分类');
+      catHeading.append(manageBtn);
+      const allCatBtn = btn('ark-collect-side-link ark-collect-side-cat', '所有分类');
+      allCatBtn.dataset.category = '';
+      allCatBtn.setAttribute('aria-pressed', 'false');
+      const catHost = el('div', 'ark-collect-side-group');
+      // the inline management panel for the category vocabulary itself (closed by default;
+      // [hidden]{display:none!important} keeps the closed state from rendering a box)
+      const managePanel = el('div', 'ark-collect-category-manage');
+      managePanel.hidden = true;
+      catGroup.append(catHeading, allCatBtn, catHost, managePanel);
+
+      const tagGroup = el('div', 'ark-collect-side-group');
+      tagGroup.append(el('div', 'ark-collect-side-heading', '常用标签'));
+      const tagHost = el('div', 'ark-collect-side-chip-row');
+
+      const sourceGroup = el('div', 'ark-collect-side-group');
+      sourceGroup.append(el('div', 'ark-collect-side-heading', '来源'));
+      const sourceRow = el('div', 'ark-collect-side-chip-row');
+      const sourceButtons = {};
+      for (const [value, label] of [['bili', 'B 站'], ['article', '网页']]) {
+        const chip = btn('ark-collect-side-chip ark-collect-side-source', label);
+        chip.dataset.source = value;
+        chip.setAttribute('aria-pressed', 'false');
+        sourceButtons[value] = chip;
+        sourceRow.append(chip);
+      }
+      tagGroup.append(tagHost);
+      sourceGroup.append(sourceRow);
+      sidebar.append(viewGroup, catGroup, tagGroup, sourceGroup);
+
+      /* ------- central list region ------- */
+      const main = el('div', 'ark-collect-main');
+      const head = el('div', 'ark-collect-main-head');
+      const titleLine = el('div', 'ark-collect-title-line');
+      const pageTitle = el('h1', 'ark-collect-page-title', '全部条目');
+      const resultTotal = el('span', 'ark-collect-result-total', '');
+      titleLine.append(pageTitle, resultTotal);
+      head.append(titleLine, el('p', 'ark-collect-page-subtitle', '视频和网页内容集中查看与整理'));
+
+      /* toolbar: search + sort + the list/cards switch - the source/status/category/tag
+         controls moved into the sidebar, so the row stays one clean group */
+      const toolbar = el('div', 'ark-collect-toolbar');
+      const searchWrap = el('label', 'ark-collect-search-wrap');
+      searchWrap.append(el('span', null, '⌕'));
       const searchInput = document.createElement('input');
       searchInput.className = 'ark-collect-search';
       searchInput.type = 'search';
-      searchInput.placeholder = '搜索标题、来源或链接';
+      searchInput.placeholder = '搜索标题、来源或标签';
       searchInput.setAttribute('aria-label', '搜索采集条目');
-      const sourceSelect = document.createElement('select');
-      sourceSelect.className = 'ark-collect-select ark-collect-filter-source';
-      sourceSelect.setAttribute('aria-label', '按来源筛选');
-      for (const [value, label] of [['all', '全部来源'], ['article', '网页'], ['bili', 'B 站']]) {
-        sourceSelect.append(option(label, value));
-      }
-      const statusSelect = document.createElement('select');
-      statusSelect.className = 'ark-collect-select ark-collect-filter-status';
-      statusSelect.setAttribute('aria-label', '按处理状态筛选');
-      for (const [value, label] of [['all', '全部状态'], ...Object.entries(STATUS_LABELS)]) {
-        statusSelect.append(option(label, value));
-      }
-      // issue 06: the category filter's no-filter value is the empty string - the value
-      // space must not collide with a real category name, because `all` itself is a
-      // legal category: picking it filters to that category, 「所有分类」 filters to none
-      const categorySelect = document.createElement('select');
-      categorySelect.className = 'ark-collect-select ark-collect-filter-category';
-      categorySelect.setAttribute('aria-label', '按分类筛选');
-      categorySelect.append(option('所有分类', ''));
-      const tagInput = document.createElement('input');
-      tagInput.className = 'ark-collect-search ark-collect-filter-tag';
-      tagInput.type = 'search';
-      tagInput.placeholder = '按标签筛选（逗号分隔）';
-      tagInput.setAttribute('aria-label', '按标签筛选采集条目');
+      searchWrap.append(searchInput);
       const sortSelect = document.createElement('select');
-      sortSelect.className = 'ark-collect-select ark-collect-sort';
+      sortSelect.className = 'ark-collect-sort';
       sortSelect.setAttribute('aria-label', '排序方式');
       sortSelect.append(option('最新采集在前', 'newest'), option('按标题', 'title'));
       /* issue 08: the list/cards presentation switch. Both renderers read the same
@@ -270,33 +442,51 @@ export function setup(ctx) {
       const cardsModeBtn = btn('ark-collect-btn ark-collect-mode-cards', '卡片');
       cardsModeBtn.setAttribute('aria-pressed', 'true');
       modeGroup.append(listModeBtn, cardsModeBtn);
-      const manageBtn = btn('ark-collect-btn ark-collect-manage-btn', '管理分类');
-      filterRow.append(lifecycleSelect, searchInput, sourceSelect, statusSelect, categorySelect,
-        tagInput, sortSelect, modeGroup, manageBtn);
+      toolbar.append(searchWrap, sortSelect, modeGroup);
 
-      // the inline management panel for the category vocabulary itself
-      const managePanel = el('div', 'ark-collect-category-manage');
-      managePanel.hidden = true;
+      /* status tabs: the status five mirror the sidebar's status views; the two
+         lifecycle anchors join the row where the sidebar is hidden (container query) */
+      const tabs = el('nav', 'ark-collect-tabs');
+      tabs.setAttribute('aria-label', '处理状态');
+      const statusTabButtons = {};
+      for (const [value, label] of [['all', '全部'], ...Object.entries(STATUS_LABELS)]) {
+        const tab = btn('ark-collect-tab', label);
+        tab.dataset.status = value;
+        tab.setAttribute('aria-pressed', 'false');
+        statusTabButtons[value] = tab;
+        tabs.append(tab);
+      }
+      const lifecycleTabButtons = {};
+      for (const id of ['archived', 'discarded']) {
+        const tab = btn('ark-collect-tab ark-collect-tab-lifecycle', LIFECYCLE_LABELS[id]);
+        tab.dataset.view = id;
+        tab.setAttribute('aria-pressed', 'false');
+        lifecycleTabButtons[id] = tab;
+        tabs.append(tab);
+      }
 
       const list = el('div', 'ark-collect-list');
       list.replaceChildren(el('p', 'ark-collect-loading', '正在读取采集列表…'));
-      const main = el('div', 'ark-collect-main');
-      main.append(filterRow, managePanel, list);
+      main.append(head, toolbar, tabs, list);
+
+      /* ------- detail panel ------- */
       const detail = el('aside', 'ark-collect-detail');
       detail.setAttribute('aria-label', '条目详情');
       // tabindex=-1: the detail region is a script-focus target (user selections hand
       // focus to it), not a Tab-stop; in the narrow layout, closing the layer sets
       // display:none on this aside, which makes the same focus call a safe no-op
       detail.tabIndex = -1;
-      const body = el('div', 'ark-collect-body');
-      body.append(main, detail);
 
-      container.append(style, toolbar, form, problem, notice, problemsBox, body);
+      const workspace = el('div', 'ark-collect-workspace');
+      workspace.append(sidebar, main, detail);
+      container.append(style, capture, hint, problem, notice, problemsBox, workspace);
 
       let disposed = false;
       let entries = [];
       // the single source of truth for what the user sees: presentation modes (issue 08's
-      // list/cards switch) read the same filters and selection instead of owning copies
+      // list/cards switch) read the same filters and selection instead of owning copies.
+      // The status filter is shared by the sidebar's status views and the tab row: both
+      // write it, both mirror it (whichever the user operates, the other highlights).
       const filters = { query: '', source: 'all', status: 'all', category: '', tag: '', sort: 'newest' };
       // issue 08: which renderer the list uses - a presentation fact, not a filter, so
       // switching never touches filters or selectedId (cards keep the pre-08 behavior)
@@ -327,9 +517,12 @@ export function setup(ctx) {
       let createDraft = '';
       let tagDraft = '';
       let tagDraftOwner = null;
+      // the sidebar control a click came from; the list rebuilds on every render, so the
+      // focus is handed back to the rebuilt counterpart (keyboard flow survives)
+      let sidebarFocus = null;
 
-      // every typed tag (comma separated) must be on the entry, case-insensitively;
-      // tags are a free-form vocabulary, so the input filters live with the search
+      // every active tag chip (AND, case-insensitive) must be on the entry; the chips
+      // write the same comma-separated filter the old text input owned
       const wantedTags = () => filters.tag.split(/[,，]/)
         .map(tag => tag.trim().toLowerCase()).filter(Boolean);
 
@@ -373,10 +566,152 @@ export function setup(ctx) {
         return list.sort((a, b) => stamp(b) - stamp(a) || String(a.id).localeCompare(String(b.id)));
       }
 
+      /* ------- sidebar rendering: counts are recomputed from the loaded entries on
+         every render; the view buttons and source chips are static DOM whose pressed
+         state syncs in place, while categories and tags rebuild (they track the
+         vocabulary and the entries) ------- */
+      function viewActive(id) {
+        if (id === 'archived' || id === 'discarded') return lifecycleView === id;
+        if (lifecycleView !== 'active') return false;
+        return filters.status === (id === 'all' ? 'all' : id);
+      }
+
+      function viewCounts() {
+        const active = entries.filter(entry => lifecycleOf(entry) === 'active');
+        const withStatus = status => active.filter(entry => entry.status === status).length;
+        return {
+          all: active.length,
+          pending: withStatus('pending'),
+          processing: withStatus('processing'),
+          success: withStatus('success'),
+          failed: withStatus('failed'),
+          archived: entries.filter(entry => lifecycleOf(entry) === 'archived').length,
+          discarded: entries.filter(entry => lifecycleOf(entry) === 'discarded').length,
+        };
+      }
+
+      // the cloud aggregates every loaded entry's tags by frequency (ties alphabetical),
+      // capped like the prototype so the group stays scannable
+      function tagCloud() {
+        const freq = new Map();
+        for (const entry of entries) {
+          for (const tag of entry.tags || []) freq.set(tag, (freq.get(tag) || 0) + 1);
+        }
+        return [...freq.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .slice(0, 9)
+          .map(([tag]) => tag);
+      }
+
+      function tagActive(tag) {
+        return wantedTags().includes(String(tag).toLowerCase());
+      }
+
+      function toggleTag(tag) {
+        const key = String(tag).toLowerCase();
+        const wanted = wantedTags();
+        filters.tag = (wanted.includes(key)
+          ? wanted.filter(item => item !== key)
+          : [...wanted, key]).join(',');
+      }
+
+      function updateSidebar() {
+        const counts = viewCounts();
+        for (const [id] of VIEW_ITEMS) {
+          const active = viewActive(id);
+          viewButtons[id].classList.toggle('active', active);
+          viewButtons[id].setAttribute('aria-current', active ? 'true' : 'false');
+          viewCountEls[id].textContent = String(counts[id]);
+        }
+        allCatBtn.classList.toggle('active', filters.category === '');
+        allCatBtn.setAttribute('aria-pressed', String(filters.category === ''));
+        catHost.replaceChildren(...categories.map(name => {
+          const item = btn('ark-collect-side-link ark-collect-side-cat');
+          item.dataset.category = name;
+          const dot = el('i', `ark-collect-dot ${dotClass(name)}`);
+          dot.setAttribute('aria-hidden', 'true');
+          item.append(dot, el('span', 'ark-collect-side-label', name));
+          const n = entries.filter(entry => lifecycleOf(entry) === 'active'
+            && entry.category === name).length;
+          item.append(el('span', 'ark-collect-side-count', String(n)));
+          const catActive = filters.category === name;
+          item.classList.toggle('active', catActive);
+          item.setAttribute('aria-pressed', String(catActive));
+          item.onclick = () => {
+            sidebarFocus = { kind: 'cat', key: name };
+            filters.category = name;
+            render();
+          };
+          return item;
+        }));
+        tagHost.replaceChildren(...tagCloud().map(tag => {
+          const active = tagActive(tag);
+          const chip = btn('ark-collect-side-chip ark-collect-side-tag', tag);
+          chip.dataset.tag = tag;
+          chip.setAttribute('aria-pressed', String(active));
+          chip.classList.toggle('active', active);
+          chip.onclick = () => {
+            sidebarFocus = { kind: 'tag', key: tag };
+            toggleTag(tag);
+            render();
+          };
+          return chip;
+        }));
+        for (const [value, chip] of Object.entries(sourceButtons)) {
+          const active = filters.source === value;
+          chip.classList.toggle('active', active);
+          chip.setAttribute('aria-pressed', String(active));
+        }
+        renderManage();
+      }
+
+      function refocusSidebar() {
+        if (!sidebarFocus) return;
+        const { kind, key } = sidebarFocus;
+        sidebarFocus = null;
+        const selector = kind === 'cat'
+          ? `.ark-collect-side-cat[data-category="${attrSel(key)}"]`
+          : `.ark-collect-side-tag[data-tag="${attrSel(key)}"]`;
+        const node = sidebar.querySelector(selector);
+        if (node && typeof node.focus === 'function') node.focus();
+      }
+
+      /* ------- tabs: mirror the status dimension (and carry the two lifecycle views
+         where the sidebar is hidden); neither rebuilds, so focus survives ------- */
+      function updateTabs() {
+        for (const [value, tab] of Object.entries(statusTabButtons)) {
+          // 全部 highlights only on the main list: in the archived/discarded views the
+          // lifecycle tab carries the highlight instead (never two at once)
+          const active = value === 'all'
+            ? filters.status === 'all' && lifecycleView === 'active'
+            : filters.status === value;
+          tab.classList.toggle('active', active);
+          tab.setAttribute('aria-pressed', String(active));
+        }
+        for (const [id, tab] of Object.entries(lifecycleTabButtons)) {
+          const active = lifecycleView === id && filters.status === 'all';
+          tab.classList.toggle('active', active);
+          tab.setAttribute('aria-pressed', String(active));
+        }
+      }
+
+      function viewTitle() {
+        if (lifecycleView === 'archived' || lifecycleView === 'discarded') {
+          return LIFECYCLE_LABELS[lifecycleView];
+        }
+        return filters.status === 'all' ? '全部条目' : (STATUS_LABELS[filters.status] || filters.status);
+      }
+
+      function updatePageHead(visible) {
+        pageTitle.textContent = viewTitle();
+        resultTotal.textContent = `${visible.length} 条`;
+      }
+
       function renderList(visible) {
+        list.classList.toggle('ark-collect-list-cards', viewMode === 'cards');
         if (!entries.length) {
           // the empty library: the service answered and simply has nothing yet
-          list.replaceChildren(el('p', 'ark-collect-empty', '没有采集条目。粘贴一个网页文章链接开始采集。'));
+          list.replaceChildren(el('p', 'ark-collect-empty', '没有采集条目。粘贴一个网页文章或 B 站视频链接开始采集。'));
           return;
         }
         if (!entries.some(entry => lifecycleOf(entry) === lifecycleView)) {
@@ -386,6 +721,14 @@ export function setup(ctx) {
             ? '主列表没有待整理的采集条目，已归档或已丢弃的条目可在对应视图找回。'
             : `没有${LIFECYCLE_LABELS[lifecycleView]}的采集条目。`;
           list.replaceChildren(el('p', 'ark-collect-empty', copy));
+          return;
+        }
+        if (lifecycleView === 'active' && filters.status !== 'all'
+          && !entries.some(entry => lifecycleOf(entry) === 'active'
+            && entry.status === filters.status)) {
+          // a status view (待处理/处理中/成功/失败) whose slice of the main list is empty:
+          // a view state, distinct from the empty library above and from no-match below
+          list.replaceChildren(el('p', 'ark-collect-empty', `没有${STATUS_LABELS[filters.status]}的采集条目。`));
           return;
         }
         if (!visible.length) {
@@ -426,15 +769,33 @@ export function setup(ctx) {
         return node;
       }
 
-      /* the status, source and organizing badges are one shared sequence: the card head
-         and the dense row append the same badges in the same order (the category by its
-         name, each tag prefixed so a tag is never mistaken for a category) */
-      function metaBadges(entry) {
-        const badges = [badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
-          badge(null, SOURCE_LABELS[entry.source] || entry.source)];
-        if (entry.category) badges.push(badge('category', entry.category));
-        for (const tag of entry.tags || []) badges.push(badge('tag', `#${tag}`));
-        return badges;
+      function sourceMark(entry) {
+        const isBili = entry.source === 'bili';
+        const node = el('span', `ark-collect-source-mark ${isBili ? 'ark-collect-source-bili' : 'ark-collect-source-article'}`,
+          isBili ? '哔哩' : 'WEB');
+        // the glyph is abbreviated, so the accessible name carries the full source
+        node.setAttribute('aria-label', SOURCE_LABELS[entry.source] || entry.source);
+        return node;
+      }
+
+      function statusMark(entry) {
+        const node = el('span', `ark-collect-entry-status ${entry.status}`,
+          STATUS_LABELS[entry.status] || entry.status);
+        const dot = el('i', 'ark-collect-status-dot');
+        dot.setAttribute('aria-hidden', 'true');
+        node.prepend(dot);
+        return node;
+      }
+
+      function categoryChip(entry) {
+        const name = entry.category || '';
+        const chip = badge(name ? 'category' : null, name || '未分类');
+        if (!name) chip.classList.add('ark-collect-badge-uncategorized');
+        return chip;
+      }
+
+      function tagChips(entry) {
+        return (entry.tags || []).map(tag => badge('tag', tag));
       }
 
       /* the linked summary note's open affordance, shared by the card actions and the
@@ -449,7 +810,7 @@ export function setup(ctx) {
         return open;
       }
 
-      /* the source anchor is one shape in both places (card action row and detail head);
+      /* the source anchor is one shape in both places (card action row and detail);
          label and class differ per site, href/target/rel are the same contract */
       function sourceLink(className, label, url) {
         const link = document.createElement('a');
@@ -461,47 +822,96 @@ export function setup(ctx) {
         return link;
       }
 
-      /* issue 08 list mode: one dense row per entry (title, status, source, time and the
-         organizing badges). Same data source and selection semantics as the cards: the
-         row is selectable by click or keyboard, its buttons keep working without
-         changing the selection, and the selected row carries the shared highlight. */
+      /* the records a retry reaches: failed and waiting entries in the active lifecycle.
+         The backend refuses a retry on an archived or discarded record (restoring is the
+         explicit way back), so those views offer no retry button - the row, the card and
+         the detail panel all keep quiet; a success entry needs no retry and gets none. */
+      const canRetry = entry => (entry.status === 'failed' || entry.status === 'pending')
+        && lifecycleOf(entry) === 'active';
+
+      /* the retry button for a failed or waiting record: one PATCH re-runs the source's
+         own pipeline on the original entry, the answer is terminal, and while this id's
+         retry is in flight the button disables itself into 重试中… instead of faking a
+         local state change */
+      function retryButton(entry) {
+        const flying = entry.id === retryingId;
+        const node = btn('ark-collect-btn ark-collect-retry-btn', flying ? '重试中…' : '重试');
+        node.disabled = flying || Boolean(retryingId);
+        node.onclick = () => retryEntry(entry.id);
+        return node;
+      }
+
+      /* the row's own lifecycle affordance (归档 on active rows, 恢复 otherwise): the
+         class is distinct from the detail panel's .ark-collect-action-* buttons */
+      function rowLifecycleButton(entry) {
+        const restore = lifecycleOf(entry) !== 'active';
+        const node = btn(`ark-collect-row-action ${restore ? 'ark-collect-row-restore' : 'ark-collect-row-archive'}`,
+          restore ? '恢复' : '归档');
+        node.disabled = Boolean(retryingId);
+        node.onclick = () => changeLifecycle(entry.id, restore ? 'restore' : 'archive');
+        return node;
+      }
+
+      function rowActions(entry) {
+        const box = el('span', 'ark-collect-row-actions');
+        if (canRetry(entry)) box.append(retryButton(entry));
+        box.append(rowLifecycleButton(entry));
+        return box;
+      }
+
+      /* issue 08 list mode: one dense row per entry (source mark, title, meta line,
+         organizing chips, status dot, actions). Same data source and selection
+         semantics as the cards: the row is selectable by click or keyboard, its
+         buttons keep working without changing the selection, and the selected row
+         carries the shared highlight. */
       function renderRow(entry) {
         const row = selectable(el('article', 'ark-collect-row'), entry);
-        row.append(el('span', 'ark-collect-row-title', entry.title), ...metaBadges(entry),
-          el('span', 'ark-collect-row-time', formatTime(entry.created_at)));
-        if (canRetry(entry)) {
-          // issue 04's explicit retry rides the dense row too, same button as the cards
-          row.append(retryButton(entry));
-        }
+        const mainCell = el('span', 'ark-collect-row-main');
+        const copy = el('span', 'ark-collect-row-copy');
+        copy.append(el('span', 'ark-collect-row-title', entry.title));
+        const host = hostOf(entry.url);
+        copy.append(el('span', 'ark-collect-row-time', `${host ? `${host} · ` : ''}${formatTime(entry.created_at)}`));
+        mainCell.append(sourceMark(entry), copy);
+        const catCell = el('span', 'ark-collect-row-cat');
+        catCell.append(categoryChip(entry));
+        const tagsCell = el('span', 'ark-collect-row-tags');
+        tagsCell.append(...tagChips(entry));
+        const statusCell = el('span', 'ark-collect-row-status');
+        statusCell.append(statusMark(entry));
+        row.append(mainCell, catCell, tagsCell, statusCell, rowActions(entry));
         return row;
       }
 
       function renderCard(entry) {
         const card = selectable(el('article', 'ark-collect-card'), entry);
-        const head = el('div', 'ark-collect-card-head');
-        head.append(el('h3', 'ark-collect-card-title', entry.title), ...metaBadges(entry),
-          el('span', 'ark-collect-card-time', formatTime(entry.created_at)));
-        card.append(head, el('p', 'ark-collect-card-url', entry.url));
+        const cardHead = el('div', 'ark-collect-card-head');
+        const headCopy = el('div', 'ark-collect-card-headcopy');
+        headCopy.append(el('h3', 'ark-collect-card-title', entry.title));
+        const host = hostOf(entry.url);
+        headCopy.append(el('span', 'ark-collect-card-time', `${host ? `${host} · ` : ''}${formatTime(entry.created_at)}`));
+        cardHead.append(sourceMark(entry), headCopy);
+        const body = el('div', 'ark-collect-card-body');
         if (entry.status === 'failed' && entry.error) {
           // the service's concrete reason, never a fabricated summary
-          card.append(el('p', 'ark-collect-card-error', `失败原因：${entry.error}`));
+          body.append(el('p', 'ark-collect-card-error', `失败原因：${entry.error}`));
         } else if (entry.status === 'pending' && entry.error) {
           // an async wait (a started local transcription): the service's own message
           // says what is going on; the card claims neither a summary nor a note
-          card.append(el('p', 'ark-collect-card-pending', entry.error));
+          body.append(el('p', 'ark-collect-card-pending', entry.error));
+        } else if (entry.status === 'success' && entry.summary) {
+          body.append(el('p', 'ark-collect-card-summary', entry.summary));
         }
-        if (canRetry(entry)) {
-          // issue 04: the explicit retry, on the card for both failed and waiting records
-          const actions = el('div', 'ark-collect-card-actions');
-          actions.append(retryButton(entry));
-          card.append(actions);
-        }
+        const footer = el('div', 'ark-collect-card-footer');
+        footer.append(categoryChip(entry), ...tagChips(entry), statusMark(entry));
+        body.append(footer);
+        card.append(cardHead, body);
+        const controls = el('div', 'ark-collect-card-actions');
         if (entry.status === 'success') {
-          if (entry.summary) card.append(el('p', 'ark-collect-card-summary', entry.summary));
-          const actions = el('div', 'ark-collect-card-actions');
-          actions.append(noteOpen(entry), sourceLink('ark-collect-card-link', '打开原文', entry.url));
-          card.append(actions);
+          controls.append(noteOpen(entry), sourceLink('ark-collect-card-link', '打开原文', entry.url));
         }
+        if (canRetry(entry)) controls.append(retryButton(entry));
+        controls.append(rowLifecycleButton(entry));
+        card.append(controls);
         return card;
       }
 
@@ -528,37 +938,63 @@ export function setup(ctx) {
         detailOpen = false;
         render();
         if (!selectedId) return;
-        const node = list.querySelector(`[data-entry-id="${selectedId}"]`);
+        const node = list.querySelector(`[data-entry-id="${attrSel(selectedId)}"]`);
         if (!node) return;
         node.focus();
         if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
       }
 
       /* detail panel: always the entry the user can see selected; with no visible entry
-         it says so instead of showing a stale record */
+         it says so instead of showing a stale record. Order follows the prototype:
+         head (source · time, actions right), source row, title, url, status meta,
+         the summary/failed/waiting section, then the organize editor. */
       function renderDetail(visible) {
         const entry = visible.find(item => item.id === selectedId) || null;
         if (!entry) {
           detail.replaceChildren(el('p', 'ark-collect-detail-empty', '没有选中的采集条目。在左侧选择一条，查看来源、状态与摘要。'));
           return;
         }
-        const meta = el('div', 'ark-collect-detail-meta');
+        const headRow = el('div', 'ark-collect-detail-head');
+        headRow.append(el('span', 'ark-collect-detail-when',
+          `${SOURCE_LABELS[entry.source] || entry.source} · 采集于 ${formatTime(entry.created_at)}`),
+          el('span', 'ark-collect-detail-grow'));
         // issue 08: the close affordance for the narrow layout's detail layer (Escape
-        // works too). display:none in the two-column layout, where the detail is a
+        // works too). display:none in the multi-column layout, where the detail is a
         // permanent column and has nothing to close.
-        const closeBtn = btn('ark-collect-btn ark-collect-detail-close', '关闭详情');
+        const closeBtn = btn('ark-collect-btn ark-collect-detail-action ark-collect-detail-close', '关闭详情');
         closeBtn.setAttribute('aria-label', '关闭详情');
         closeBtn.onclick = () => closeDetail();
-        meta.append(badge(entry.status, STATUS_LABELS[entry.status] || entry.status),
-          badge(null, SOURCE_LABELS[entry.source] || entry.source),
-          el('span', 'ark-collect-detail-time', `采集于 ${formatTime(entry.created_at)}`),
-          closeBtn);
+        headRow.append(closeBtn);
+        if (canRetry(entry)) headRow.append(retryButton(entry));
+        const act = (action, label) => {
+          const node = btn(`ark-collect-btn ark-collect-detail-action ark-collect-action-${action}`, label);
+          node.onclick = () => changeLifecycle(entry.id, action);
+          node.disabled = Boolean(retryingId); // one request at a time touches the same record
+          return node;
+        };
+        if (lifecycleOf(entry) === 'active') {
+          headRow.append(act('archive', '归档'), act('discard', '丢弃'));
+        } else {
+          headRow.append(act('restore', '恢复'));
+        }
+
+        const sourceRowNode = el('div', 'ark-collect-detail-source');
+        const host = hostOf(entry.url);
+        sourceRowNode.append(sourceMark(entry), el('span', 'ark-collect-detail-host', host || entry.url));
+
+        const meta = el('div', 'ark-collect-detail-meta');
+        meta.append(el('span', null, STATUS_LABELS[entry.status] || entry.status),
+          el('span', null, '·'),
+          el('span', null, SOURCE_LABELS[entry.source] || entry.source));
         if (lifecycleOf(entry) !== 'active') {
           // the lifecycle badge names the state the record sits in, next to the status
           meta.append(badge(null, LIFECYCLE_LABELS[lifecycleOf(entry)] || lifecycleOf(entry)));
         }
-        const link = sourceLink('ark-collect-detail-url', '打开原文 ↗', entry.url);
-        detail.replaceChildren(meta, el('h3', 'ark-collect-detail-title', entry.title), link);
+
+        detail.replaceChildren(headRow, sourceRowNode,
+          el('h3', 'ark-collect-detail-title', entry.title),
+          sourceLink('ark-collect-detail-url', `${entry.url} ↗`, entry.url),
+          meta);
         if (entry.status === 'failed' && entry.error) {
           // the service's concrete reason; a failed record never shows a summary here
           detail.append(el('p', 'ark-collect-detail-error', `失败原因：${entry.error}`));
@@ -566,16 +1002,14 @@ export function setup(ctx) {
           // an async wait: the service's message verbatim, still no summary and no note
           detail.append(el('p', 'ark-collect-detail-pending', entry.error));
         } else if (entry.status === 'success') {
-          if (entry.summary) {
-            detail.append(el('p', 'ark-collect-detail-summary-heading', '摘要'),
-              el('p', 'ark-collect-detail-summary', entry.summary));
-          }
+          detail.append(el('p', 'ark-collect-detail-summary-heading', '摘要笔记'));
+          if (entry.summary) detail.append(el('p', 'ark-collect-detail-summary', entry.summary));
           const noteRow = el('div', 'ark-collect-detail-note');
           noteRow.append(noteOpen(entry));
           if (entry.note_path) noteRow.append(el('span', 'ark-collect-detail-note-path', entry.note_path));
           detail.append(noteRow);
         }
-        detail.append(organizeEditor(entry), lifecycleActions(entry));
+        detail.append(organizeEditor(entry));
       }
 
       /* issue 06: the organizing editor - one category select (未分类 is the empty
@@ -639,48 +1073,6 @@ export function setup(ctx) {
         tagsRow.append(el('span', 'ark-collect-detail-field-label', '标签'), tagList, addInput, addBtn);
         box.append(catRow, tagsRow);
         return box;
-      }
-
-      /* the records a retry reaches: failed and waiting entries in the active lifecycle.
-         The backend refuses a retry on an archived or discarded record (restoring is the
-         explicit way back), so those views offer no retry button - the row, the card and
-         the detail panel all keep quiet; a success entry needs no retry and gets none. */
-      const canRetry = entry => (entry.status === 'failed' || entry.status === 'pending')
-        && lifecycleOf(entry) === 'active';
-
-      /* the retry button for a failed or waiting record: one PATCH re-runs the source's
-         own pipeline on the original entry, the answer is terminal, and while this id's
-         retry is in flight the button disables itself into 重试中… instead of faking a
-         local state change */
-      function retryButton(entry) {
-        const flying = entry.id === retryingId;
-        const node = btn('ark-collect-btn ark-collect-retry-btn', flying ? '重试中…' : '重试');
-        node.disabled = flying || Boolean(retryingId);
-        node.onclick = () => retryEntry(entry.id);
-        return node;
-      }
-
-      /* lifecycle actions close the panel: an active entry can be archived or discarded,
-         an archived or discarded one can only be restored - restoring is the explicit
-         undo, and neither state ever offers a delete (that is out of scope by design) */
-      function lifecycleActions(entry) {
-        const row = el('div', 'ark-collect-detail-actions');
-        const busy = entry.id === retryingId;
-        const act = (action, label, className) => {
-          const node = btn(`ark-collect-btn ark-collect-action-${className}`, label);
-          node.onclick = () => changeLifecycle(entry.id, action);
-          node.disabled = busy; // one request at a time touches the same record
-          return node;
-        };
-        if (canRetry(entry)) {
-          row.append(retryButton(entry));
-        }
-        if (lifecycleOf(entry) === 'active') {
-          row.append(act('archive', '归档', 'archive'), act('discard', '丢弃', 'discard'));
-        } else {
-          row.append(act('restore', '恢复', 'restore'));
-        }
-        return row;
       }
 
       async function retryEntry(id) {
@@ -843,17 +1235,6 @@ export function setup(ctx) {
         }
       }
 
-      /* the category definitions note is the single source for both filter options and
-         the management panel; the no-filter value is '' and can never collide with the
-         legal category name `all` */
-      function renderCategoryFilterOptions() {
-        const current = filters.category;
-        categorySelect.replaceChildren(option('所有分类', ''),
-          ...categories.map(name => option(name, name)));
-        categorySelect.value = categories.includes(current) ? current : '';
-        filters.category = categorySelect.value;
-      }
-
       function renderManage() {
         managePanel.hidden = !manageOpen;
         if (!manageOpen) {
@@ -936,13 +1317,14 @@ export function setup(ctx) {
       }
 
       function render() {
-        // the vocabulary-driven controls rebuild on every render so the options and the
-        // panel always reflect the loaded categories (and a refused request's drafts)
-        renderCategoryFilterOptions();
-        renderManage();
+        // the vocabulary-driven sidebar and the tabs rebuild/sync on every render so
+        // counts, chips and highlights always reflect the loaded state
+        updateSidebar();
+        updateTabs();
         renderModeToggle();
+        syncDetailLayer();
         const visible = visibleEntries();
-        if (!loaded) return syncDetailLayer(); // still loading (or a failed first read): keep the placeholder / error state
+        if (!loaded) return refocusSidebar(); // still loading (or a failed first read): keep the placeholder / error state
         // selection semantics: keep the selected entry while it stays visible, otherwise
         // move to the first visible one, or none when the visible set is empty
         if (!visible.some(entry => entry.id === selectedId)) {
@@ -951,7 +1333,8 @@ export function setup(ctx) {
         }
         renderList(visible);
         renderDetail(visible);
-        syncDetailLayer();
+        updatePageHead(visible);
+        refocusSidebar();
       }
 
       async function load() {
@@ -1008,22 +1391,18 @@ export function setup(ctx) {
               let switched = false;
               if (lifecycle !== lifecycleView) {
                 lifecycleView = lifecycle;
-                lifecycleSelect.value = lifecycle;
                 switched = true;
               }
               if (!visibleEntries().some(entry => entry.id === located.id)) {
                 // still hidden inside its view: clear exactly the obstructing filters,
                 // as before, so the record is visible again (the category/tag filters
-                // are part of that, and the selects re-derive on the next render)
+                // are part of that, and the sidebar re-derives on the next render)
                 filters.query = '';
                 filters.source = 'all';
                 filters.status = 'all';
                 filters.category = '';
                 filters.tag = '';
                 searchInput.value = '';
-                sourceSelect.value = 'all';
-                statusSelect.value = 'all';
-                tagInput.value = '';
                 message += switched ? `，已切换到${LIFECYCLE_LABELS[lifecycle]}视图并清除搜索与筛选条件`
                   : '，已清除搜索与筛选条件';
               } else if (switched) {
@@ -1042,9 +1421,49 @@ export function setup(ctx) {
         } finally {
           if (!disposed) {
             submitBtn.disabled = false;
-            submitBtn.textContent = '提交链接';
+            submitBtn.textContent = '开始采集';
           }
         }
+      }
+
+      /* one sidebar choice = one lifecycle+status view: the main list is every active
+         entry, the four status views are active with that status, and 已归档/已丢弃 are
+         the whole lifecycle at status 全部 (the tabs subdivide status inside them) */
+      function setView(id) {
+        if (id === 'archived' || id === 'discarded') {
+          lifecycleView = id;
+          filters.status = 'all';
+        } else {
+          lifecycleView = 'active';
+          filters.status = id;
+        }
+        render();
+      }
+
+      for (const [id, item] of Object.entries(viewButtons)) {
+        item.onclick = () => setView(id);
+      }
+      allCatBtn.onclick = () => {
+        filters.category = '';
+        render();
+      };
+      for (const [value, chip] of Object.entries(sourceButtons)) {
+        // the prototype's toggle: an active source chip clicked again returns to 全部来源
+        chip.onclick = () => {
+          filters.source = filters.source === value ? 'all' : value;
+          render();
+        };
+      }
+      for (const [value, tab] of Object.entries(statusTabButtons)) {
+        // the tab row is the status dimension inside the current lifecycle: it writes
+        // the same filter the sidebar's status views write, and both highlights mirror it
+        tab.onclick = () => {
+          filters.status = value;
+          render();
+        };
+      }
+      for (const [id, tab] of Object.entries(lifecycleTabButtons)) {
+        tab.onclick = () => setView(id);
       }
 
       submitBtn.onclick = submit;
@@ -1054,7 +1473,7 @@ export function setup(ctx) {
         if (event.key === 'Escape' && detailOpen) closeDetail();
       };
       document.addEventListener('keydown', onKeydown);
-      form.onkeydown = event => {
+      capture.onkeydown = event => {
         if (event.key === 'Enter' && event.target && event.target.tagName === 'INPUT') {
           event.preventDefault();
           submit();
@@ -1062,26 +1481,6 @@ export function setup(ctx) {
       };
       searchInput.oninput = () => {
         filters.query = searchInput.value;
-        render();
-      };
-      lifecycleSelect.onchange = () => {
-        lifecycleView = lifecycleSelect.value;
-        render();
-      };
-      sourceSelect.onchange = () => {
-        filters.source = sourceSelect.value;
-        render();
-      };
-      statusSelect.onchange = () => {
-        filters.status = statusSelect.value;
-        render();
-      };
-      categorySelect.onchange = () => {
-        filters.category = categorySelect.value;
-        render();
-      };
-      tagInput.oninput = () => {
-        filters.tag = tagInput.value;
         render();
       };
       sortSelect.onchange = () => {
@@ -1097,7 +1496,7 @@ export function setup(ctx) {
         viewMode = mode;
         render();
         if (!selectedId) return;
-        const node = list.querySelector(`[data-entry-id="${selectedId}"]`);
+        const node = list.querySelector(`[data-entry-id="${attrSel(selectedId)}"]`);
         if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
       };
       listModeBtn.onclick = () => setViewMode('list');
@@ -1118,17 +1517,19 @@ export function setup(ctx) {
         // the layer flag is a class on the shell-owned container: the disposer reclaims it
         container.classList.remove('ark-collect-detail-open');
         submitBtn.onclick = null;
-        form.onkeydown = null;
-        lifecycleSelect.onchange = null;
+        capture.onkeydown = null;
         searchInput.oninput = null;
-        sourceSelect.onchange = null;
-        statusSelect.onchange = null;
-        categorySelect.onchange = null;
-        tagInput.oninput = null;
         sortSelect.onchange = null;
         listModeBtn.onclick = null;
         cardsModeBtn.onclick = null;
         manageBtn.onclick = null;
+        for (const item of Object.values(viewButtons)) item.onclick = null;
+        for (const tab of Object.values(statusTabButtons)) tab.onclick = null;
+        for (const tab of Object.values(lifecycleTabButtons)) tab.onclick = null;
+        for (const chip of Object.values(sourceButtons)) chip.onclick = null;
+        allCatBtn.onclick = null;
+        catHost.replaceChildren();
+        tagHost.replaceChildren();
         document.removeEventListener('keydown', onKeydown);
       };
     },
