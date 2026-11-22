@@ -11,6 +11,8 @@
 3. `dashboard.host` 设为 `127.0.0.1`，检查 `DASHBOARD_HOST` / `ASTRBOT_DASHBOARD_HOST` 没有把实际监听改到外部地址。更换初始管理密码，保持登录认证，不启用 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH` 或旧同名开关 `DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH`。从宿主机外验证 WebUI 不可达，不用端口转发、隧道或反向代理暴露它。Core 和同机 QQ 适配器也不对外暴露。QQ 白名单**不保护 WebChat**；它不是这个接入的入口，保持 WebChat 不使用 Ark 人格或工具。
 4. 完成[验收清单的拦截预检](../../docs/acceptance-astrbot.md#入口拦截先不接-ark)。空白名单（包括只填空白）会跳过检查；QQ 登录不可用、会话身份不确定、群或非获准账号未实际拦截时，保持 Ark 断开。连上一次性验收 Vault 后还须重跑负向测试，有任何可疑行为立即断开；未验收前不接个人 Vault。更换适配器、路由或版本后重验，不能用人格提示词作为权限控制。
 
+WebChat 和其他非 QQ 入口若无法关闭，必须显式选用不含 Ark 工具的受限人格，并核对会话没有覆盖它。不要用「未设人格」表示禁用工具：v4.29.4 的内置 Agent 在没有人格时取完整工具集。无法禁用入口或验证其工具隔离时，保持 Ark 断开。源码见 [Agent 工具选择](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/astr_main_agent.py)。
+
 ## 连接验收 Vault 并配置人格
 
 1. AstrBot 与 `ark serve` 在同一台机器运行。在一次性验收 Vault 执行 `ark init`；安装 Ark 工作区的 Python 包（含 `ark-agent`，以加载插件），在 `ark.toml` 的 `[plugins]` 配置 `enabled = ["collect", "tasks"]`，保留 `[core]` 下的 `extensions = ["ark-bili", "ark-article"]` 和回环监听。为生成摘要、规划和拆分配置 Ark 的模型；无字幕验收需要在 Ark 侧安装 B 站本地转写依赖。扩展由 Core 启动，AstrBot 不另配 stdio。
@@ -26,6 +28,8 @@
 | 明确要求独立总结 | `article_fetch`, `bili_meta`, `bili_transcript`, `bili_transcribe_start`, `bili_transcribe_status`，以及笔记写入工具 `write`, `patch`, `history`, `undo` |
 
 启用的写工具会触及此 Vault；以 AstrBot 的实际工具审批行为为准，不假设 Ark Agent 的确认弹窗会出现。只启用打算使用的能力；如额外使用 Organize 或记忆复查，再按对应 Skill 启用其 MCP 工具。
+
+QQ 账号、模型提供商、支持工具调用的对话模型及人格都在 AstrBot WebUI 配置；Ark 不提供第二套 AstrBot 设置页。AstrBot 模型负责解读 QQ 消息和选择工具；Collect 摘要、Tasks 规划和拆分使用 Ark 自己配置的模型与预算。
 
 ## 重新生成人格提示词
 
