@@ -21,6 +21,8 @@ NO_PATH_PARAMS = {
     "edit",
     "forget",
     "recall",
+    "collect_status",
+    "collect_submit",
 }
 VALID_NOTE = {"src": "收件箱.md", "dst": "新位置.md"}
 
