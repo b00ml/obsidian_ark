@@ -166,6 +166,9 @@ const VIEW_CSS = `
 .ark-collect-card-time{color:var(--ark-text-faint);font-size:var(--ark-text-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ark-collect-card-body{display:flex;flex-direction:column;gap:var(--ark-space-2);padding:var(--ark-space-2);flex:1;min-width:0}
 .ark-collect-card-summary{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+/* long failure/wait reasons clamp to four lines in rows and cards - the detail panel
+   keeps the full text (jsdom asserts textContent, so the clamp is visual-only) */
+.ark-collect-card-error,.ark-collect-card-pending{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow:hidden}
 .ark-collect-card-error{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);word-break:break-word}
 .ark-collect-card-pending{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm);word-break:break-word}
 .ark-collect-card-footer{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
