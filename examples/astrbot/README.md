@@ -1,6 +1,6 @@
 # AstrBot 接入示例
 
-在个人 QQ 私聊中查笔记、提交链接到 Collect、使用 Tasks。AstrBot 自己处理 QQ 消息，通过一个 Streamable HTTP MCP 连接直连 Ark Core；不经 Ark Agent 的 `/v1/chat/completions`，也不使用 `/v1/actions`。**状态：待验收**。仓库测试不代替[真实 QQ 验收](../../docs/acceptance-astrbot.md)。
+在个人 QQ 私聊中查笔记、提交链接到 Collect、使用 Tasks。AstrBot 自己处理 QQ 消息，通过一个 Streamable HTTP MCP 连接直连 Ark Core；不经 Ark Agent 的 `/v1/chat/completions`，也不使用 `/v1/actions`。**状态：2026-11-23 用户确认个人 QQ 私聊验收通过（AstrBot Desktop v4.29.4）**。更换环境仍按[真实 QQ 验收](../../docs/acceptance-astrbot.md)。
 
 ## 先锁定 QQ 入口
 
@@ -11,7 +11,7 @@
 3. `dashboard.host` 设为 `127.0.0.1`，检查 `DASHBOARD_HOST` / `ASTRBOT_DASHBOARD_HOST` 没有把实际监听改到外部地址。更换初始管理密码，保持登录认证，不启用 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH` 或旧同名开关 `DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH`。从宿主机外验证 WebUI 不可达，不用端口转发、隧道或反向代理暴露它。Core 和同机 QQ 适配器也不对外暴露。QQ 白名单**不保护 WebChat**；它不是这个接入的入口，保持 WebChat 不使用 Ark 人格或工具。
 4. 完成[验收清单的拦截预检](../../docs/acceptance-astrbot.md#入口拦截先不接-ark)。空白名单（包括只填空白）会跳过检查；QQ 登录不可用、会话身份不确定、群或非获准账号未实际拦截时，保持 Ark 断开。连上一次性验收 Vault 后还须重跑负向测试，有任何可疑行为立即断开；未验收前不接个人 Vault。更换适配器、路由或版本后重验，不能用人格提示词作为权限控制。
 
-WebChat 和其他非 QQ 入口若无法关闭，必须显式选用不含 Ark 工具的受限人格，并核对会话没有覆盖它。不要用「未设人格」表示禁用工具：v4.29.4 的内置 Agent 在没有人格时取完整工具集。无法禁用入口或验证其工具隔离时，保持 Ark 断开。源码见 [Agent 工具选择](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/astr_main_agent.py)。
+**ChatUI 说明：** v4.29.4 没有单独的“禁用 WebChat MCP 工具”开关；内置 ChatUI 使用本机 WebUI 会话所选的配置文件/人格，默认人格可能包含全部可用工具。此单人本机验收把经过认证且仅监听回环地址的 ChatUI 视作知识库所有者的管理入口；这不等于严格限制为“只能从 QQ 使用”。WebUI 不可被其他设备访问，不能用转发、隧道或反向代理绕过此约束。若需求改为连本机所有者也只能从 QQ 使用，当前验收不要连接 Ark，须先另行设计渠道隔离。源码见 [Agent 工具选择](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/astr_main_agent.py)。
 
 ## 连接验收 Vault 并配置人格
 

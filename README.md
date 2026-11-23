@@ -122,7 +122,7 @@ uv run pytest
 
 ## 接入 AstrBot
 
-**状态：待验收。** 示例按 AstrBot v4.29.4 源码核对，真实 QQ 尚未验收。先按[验收清单](docs/acceptance-astrbot.md)实测私聊隔离，失败或无法验证时保持 Ark 断开。
+**状态：个人 QQ 私聊已通过用户实机验收（2026-11-23，AstrBot Desktop v4.29.4）。** 此结论限本次验收配置，不代表群聊或其他版本。先按[验收清单](docs/acceptance-astrbot.md)实测私聊隔离，失败或无法验证时保持 Ark 断开。
 
 按 [AstrBot 接入示例](examples/astrbot/README.md)配置：同机 AstrBot 通过一个 Streamable HTTP MCP 连接直连 `ark-core`，在获准的 QQ 私聊使用笔记问答、Collect 和 Tasks。人格由共享 Skill 生成；单独发送文章或 B 站链接默认提交到 Collect。
 

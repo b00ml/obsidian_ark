@@ -138,12 +138,11 @@ def test_astrbot_example_connects_core_over_streamable_http_with_a_bearer_placeh
 
 def test_astrbot_example_documents_deployment_premises():
     text = (ASTRBOT / "README.md").read_text(encoding="utf-8")
-    for phrase in ("同一台机器", "源码部署", "Computer Use", "build_persona.py", "待验收"):
+    for phrase in ("同一台机器", "源码部署", "Computer Use", "build_persona.py", "真实 QQ 验收"):
         assert phrase in text, phrase
 
 
-def test_readme_marks_astrbot_as_pending_acceptance_not_supported():
+def test_readme_links_to_the_astrbot_acceptance_checklist():
     section = _readme_section("接入 AstrBot")
-    assert "待验收" in section
+    assert "个人 QQ 私聊" in section
     assert "docs/acceptance-astrbot.md" in section
-    assert "已支持" not in section, "AstrBot is marked supported only after the manual acceptance run"

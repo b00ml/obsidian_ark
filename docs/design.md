@@ -473,10 +473,10 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 | Claude Code | 插件可用 `.claude-plugin/plugin.json`、`skills/` 与 `.mcp.json`；插件路径变量按该宿主的文档配置 | 已支持（MCP 接入）。2026-11-01，Claude 桌面端 Code 标签，Claude Code 2.1.304、Opus 5.5，经 `mcp-remote` 0.15.2 桥接 stdio、用户级 `ask` Skill，四步通过；`--plugin-dir` 插件路径未跑完四步 |
 | Codex | 常规 MCP 接入使用 `config.toml` 中的 `[mcp_servers.<name>]`，HTTP server 用 `url`，token 用 `bearer_token_env_var` 引用环境变量；插件打包与路径变量独立核对，不直接照搬 Claude 配置 | 已跳过，未验收 |
 | dsh（DeepSeek Harness） | MCP client 使用 Cordis YAML 配置，每个 server 一个条目；支持 stdio 与 Streamable HTTP，需独立接入示例与验收 | 已支持（MCP 接入）。2026-11-01，桌面应用 44.7.0 内置 dsh（dsh 0.1.0-rc.7）、模型 `mx/deepseek-flash`，通过 `desktop` profile 的补丁层，四步通过；npm 版 CLI 因凭据格式不兼容未能用 `--profile web` 启动 |
-| AstrBot | 使用单个带 Bearer 认证的 Streamable HTTP MCP 连接直连 Ark Core，复用知识库、Collect 和 Tasks 工具；采集扩展由 Core 管理。QQ 接入、模型、人格和工具权限在 AstrBot 管理；共享 Skill 由仓库生成示例人格，无需开启 Computer Use。见 [接入示例](../examples/astrbot/README.md) | 仓库侧已就绪；真实 QQ 私聊隔离和功能待验收，见 [验收清单](acceptance-astrbot.md) |
+| AstrBot | 使用单个带 Bearer 认证的 Streamable HTTP MCP 连接直连 Ark Core，复用知识库、Collect 和 Tasks 工具；采集扩展由 Core 管理。QQ 接入、模型、人格和工具权限在 AstrBot 管理；共享 Skill 由仓库生成示例人格，无需开启 Computer Use。见 [接入示例](../examples/astrbot/README.md) | 2026-11-23 用户确认个人 QQ 私聊隔离和功能验收通过（AstrBot Desktop v4.29.4），见 [验收清单](acceptance-astrbot.md) |
 | 其他宿主 | 暂列接入方向；实施到对应阶段时核对官方文档及实际运行，不提前宣称支持 | 未验收 |
 
-**QQ 私聊入口**：AstrBot 作为外部 MCP 宿主，和 dsh/Codex 一样直连 Ark Core。Collect 共享工具与服务端转写续接均已实现，QQ 端到端验收仍待执行。不经 Ark Agent 消息桥，不新增 QQ 专属业务路由或 Ark 管理页面。未采用的替代提议见 [ADR 0002](adr/0002-astrbot-as-ark-agent-channel.md)，实施范围见项目 tracker 的 `qqbot-private-agent-integration`。
+**QQ 私聊入口**：AstrBot 作为外部 MCP 宿主，和 dsh/Codex 一样直连 Ark Core。Collect 共享工具与服务端转写续接均已实现，个人 QQ 私聊端到端验收已由用户确认通过。不经 Ark Agent 消息桥，不新增 QQ 专属业务路由或 Ark 管理页面。未采用的替代提议见 [ADR 0002](adr/0002-astrbot-as-ark-agent-channel.md)，实施范围见项目 tracker 的 `qqbot-private-agent-integration`。
 
 `.claude-plugin/plugin.json` 只写必填项：
 
@@ -495,7 +495,7 @@ v1 插件里的 feeds、daily、moc、caselib、cards、skins、learning-quiz，
 }
 ```
 
-上表的验收状态针对 M0 的四项能力（提问、引用、写笔记、撤销）。M1 新增的接续思考、长期记忆和采集工具（由 Core 转发 `ark-bili`、`ark-article`）在各宿主上还没有实机验收，清单见 `docs/acceptance-claude-code-m1.md`、`docs/acceptance-dsh.md` 和 `docs/acceptance-astrbot.md`；验收通过前不在此标为已支持。
+Claude Code 与 dsh 上表所列的已通过验收限 M0 四项能力（提问、引用、写笔记、撤销）；其 M1 实机验收另见 `docs/acceptance-claude-code-m1.md`、`docs/acceptance-dsh.md`。AstrBot 的个人私聊验收范围详见 `docs/acceptance-astrbot.md`，不扩展为其他宿主或群聊已验收。
 
 ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用各自的配置方式连接服务。配置示例在对应版本完成真实验收后才标记为支持。
 
