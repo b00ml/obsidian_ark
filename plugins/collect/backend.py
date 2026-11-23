@@ -740,6 +740,20 @@ def _note_name(title, identity, fallback):
     return f"{safe[:80].rstrip()}-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:12]}.md"
 
 
+async def _summary_exists(ctx, entry):
+    filename = _note_name(
+        entry["title"], entry["_identity"], "article" if entry["source"] == "article" else "video"
+    )
+    path = f"{SUMMARY_DIR}/{filename}"
+    try:
+        await ctx.call_tool("read", {"path": path})
+    except ValueError as e:
+        if str(e).startswith(f"note not found: {path}"):
+            return False
+        raise
+    return True
+
+
 async def _write_summary_note(ctx, data, identity, canonical, *, kind, title, author, published, fallback):
     """The summary note through the Core write boundary, as (path, reason).
 
@@ -883,6 +897,8 @@ async def retry_entry(ctx, entry_id):
         raise ValueError("条目已成功采集，无需重试")
     if entry["status"] == "processing":
         raise ValueError("条目正在处理中，请等待本次处理完成再试")
+    if await _summary_exists(ctx, entry):
+        raise ValueError("预期的摘要笔记已存在，未重新生成或覆盖；请先检查并手动关联或处理该笔记")
     report, reason = None, None
     if entry["source"] == "bili" and entry.get("transcribe_job"):
         report, reason = await _bili_transcribe_status(ctx, entry["transcribe_job"])
@@ -1315,11 +1331,19 @@ async def setup(ctx):
         # Setup follows Core's crash recovery and precedes Collect's own scheduler
         # and requests. No current attempt can own one of these saved claims.
         for entry in (await list_entries(ctx.vault))["entries"]:
-            if entry["source"] == "bili" and entry["status"] == "processing" and entry["transcribe_job"]:
-                await _settle(ctx, entry, "failed", error=(
-                    "服务重启，上次转写后的处理已中断；可手动重试。"
-                    f"若中断前已写入摘要笔记，请先检查「{SUMMARY_DIR}」；"
-                    "已有摘要笔记不会被覆盖，本条目尚未关联笔记。"))
+            if entry["source"] == "bili" and entry["status"] == "processing":
+                note_exists = await _summary_exists(ctx, entry)
+                detail = (
+                    f"已发现未关联的摘要笔记（{SUMMARY_DIR}）；已保留原文件，重试前请先检查并处理。"
+                    if note_exists else
+                    f"若中断前已写入摘要笔记，请先检查「{SUMMARY_DIR}」；已有摘要笔记不会被覆盖。"
+                )
+                interrupted = (
+                    "服务重启，上次转写任务后的摘要处理已中断；可手动重试。"
+                    if entry["transcribe_job"] else
+                    "服务重启，视频采集处理在完成前中断；可手动重试。"
+                )
+                await _settle(ctx, entry, "failed", error=f"{interrupted}{detail}")
 
     await ctx.startup(recover_interrupted_transcriptions, summary="recover interrupted transcriptions")
     ctx.schedule("resume-transcriptions", "* * * * *", lambda: _resume_transcriptions(ctx), catch_up=True)

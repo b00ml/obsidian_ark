@@ -9,7 +9,9 @@ import time
 
 import httpx
 import pytest
+import yaml
 from test_collect_bili_serve import (
+    COLLECT_DIR,
     ENTRIES,
     FAILING_MODULE,
     FAILING_STUB,
@@ -253,7 +255,7 @@ def test_restart_settles_an_interrupted_claim_without_overwriting_a_note(
         assert failed["transcribe_job"] == entry["transcribe_job"]
         assert failed["summary"] is None and failed["note_path"] is None
         assert "服务重启" in failed["error"] and "中断" in failed["error"]
-        assert "已有摘要笔记" in failed["error"]
+        assert "摘要笔记" in failed["error"]
         if note_path:
             assert (server.vault / note_path).read_bytes() == original_note
         assert len(notes(server)) == note_written and len(fake_model.requests) == 1
@@ -266,18 +268,23 @@ def test_restart_settles_an_interrupted_claim_without_overwriting_a_note(
             expected_paths.add(note_path)
         assert set(recovered) == expected_paths
 
-        response = http.patch(ENTRIES, json=patch)
-        response.raise_for_status()
-        replacement = response.json()["entry"]
-        assert replacement["status"] == "pending" and replacement["transcribe_job"] != entry["transcribe_job"]
-        poll_status_until(http, entry_id, job_done)
-        response = http.patch(ENTRIES, json=patch)
-        response.raise_for_status()
-        result = response.json()["entry"]
-        assert result["status"] == ("failed" if note_written else "success")
-        if note_path:
-            assert "摘要笔记写入失败" in result["error"]
+        if note_written:
+            before_model_calls = len(fake_model.requests)
+            response = http.patch(ENTRIES, json=patch)
+            assert response.status_code == 400 and "摘要笔记已存在" in response.json()["error"]
+            assert len(fake_model.requests) == before_model_calls == 1
+            result = failed
             assert (server.vault / note_path).read_bytes() == original_note
+        else:
+            response = http.patch(ENTRIES, json=patch)
+            response.raise_for_status()
+            replacement = response.json()["entry"]
+            assert replacement["status"] == "pending" and replacement["transcribe_job"] != entry["transcribe_job"]
+            poll_status_until(http, entry_id, job_done)
+            response = http.patch(ENTRIES, json=patch)
+            response.raise_for_status()
+            result = response.json()["entry"]
+            assert result["status"] == "success"
     assert len(notes(server)) == 1
     assert save_manifest({"interrupted_status": failed["status"], "note_recovered": note_path in recovered,
                           "retry_status": result["status"], "note_count": len(notes(server))}) == {
@@ -285,6 +292,38 @@ def test_restart_settles_an_interrupted_claim_without_overwriting_a_note(
         "retry_status": "failed" if note_written else "success", "note_count": 1,
     }
 
+
+def test_startup_recovers_processing_claim_without_transcribe_job(
+    start_serve, fake_model, upstream_fixture,
+):
+    entry_id = "c-interrupted-no-job"
+    record = {
+        "id": entry_id,
+        "url": VIDEO,
+        "title": "Interrupted video",
+        "source": "bili",
+        "status": "processing",
+        "created_at": "2026-11-23T00:00:00+00:00",
+        "summary": None,
+        "note_path": None,
+        "error": None,
+        "transcribe_job": None,
+        "lifecycle": "active",
+        "category": None,
+        "tags": [],
+        "template": "视频总结",
+    }
+    content = "---\n" + yaml.safe_dump(record, sort_keys=False, allow_unicode=True) + "---\n"
+    server = start_collect(
+        start_serve, fake_model, upstream_fixture,
+        files={f"{COLLECT_DIR}/{entry_id}.md": content},
+    )
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=15) as http:
+        failed = wait_entry(http, entry_id, "failed")
+        assert failed["transcribe_job"] is None
+        assert failed["summary"] is None and failed["note_path"] is None
+        assert "视频采集处理在完成前中断" in failed["error"] and "可手动重试" in failed["error"]
+        assert not notes(server) and not fake_model.requests
 
 def test_late_lost_job_cannot_overwrite_successful_manual_retry(
     start_serve,
