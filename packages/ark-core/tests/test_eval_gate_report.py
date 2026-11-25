@@ -54,7 +54,7 @@ def failed(suite: str, case: str) -> dict:
 # --- the fingerprint -------------------------------------------------------------------
 
 
-def test_report_always_carries_execution_version_model_config_and_dataset_version(gate_stub, tmp_path, monkeypatch):
+def test_report_carries_execution_version_model_config_and_dataset_version(gate_stub, tmp_path, monkeypatch):
     monkeypatch.setenv("ARK_CHAT_MODEL", "openai/deepseek-flash")
     gate_stub(
         {"ask": passed("handwritten", "ask")},
@@ -69,7 +69,9 @@ def test_report_always_carries_execution_version_model_config_and_dataset_versio
     assert run["ark_version"] == fingerprint.code_version(ROOT)
     assert run["model"] == "openai/deepseek-flash"
     assert run["config_snapshot"]["model"]["chat"] == "openai/deepseek-flash"
-    assert "dataset_version" in run
+    # The promoted case set is a directory; the report must name it, not say "unknown".
+    assert run["dataset_version"] is not None
+    assert len(run["dataset_version"]) == 64
 
 
 def test_report_keeps_the_dataset_version_of_the_promoted_case_set(gate_stub, tmp_path):
@@ -80,6 +82,17 @@ def test_report_keeps_the_dataset_version_of_the_promoted_case_set(gate_stub, tm
 
     run = read_report(report_path)["run"]
     assert run["dataset_version"] == fingerprint.dataset_version(ROOT / "evals" / "cases")
+    assert run["dataset_version"] is not None
+
+
+def test_a_handwritten_only_run_names_no_case_dataset(gate_stub, tmp_path):
+    """The handwritten suite scores no committed dataset; that is `null`, not a wrong hash."""
+    gate_stub({"ask": passed("handwritten", "ask")}, {"promoted-a": passed("loop", "promoted-a")})
+    report_path = tmp_path / "gate.json"
+
+    assert gate.main(["--only", "handwritten", "--json", str(report_path)]) == 0
+
+    assert read_report(report_path)["run"]["dataset_version"] is None
 
 
 # --- passed / failed / skipped, side by side ---------------------------------------------

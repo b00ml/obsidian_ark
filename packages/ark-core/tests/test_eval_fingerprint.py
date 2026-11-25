@@ -112,6 +112,43 @@ def test_dataset_version_of_a_missing_dataset_is_none(tmp_path):
     assert fingerprint.dataset_version(tmp_path / "absent.json") is None
 
 
+def test_dataset_version_hashes_a_directory_of_cases_not_just_one_file(tmp_path):
+    """The promoted cases are one JSON file each; the dataset is the set, so it is hashed as one.
+
+    Hashing only a single file would silently return ``None`` for the real case directory, and
+    a report that cannot name its dataset is the thing this ticket exists to prevent.
+    """
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "a.json").write_text('{"id": "a"}\n', encoding="utf-8")
+    first = fingerprint.dataset_version(cases)
+    (cases / "b.json").write_text('{"id": "b"}\n', encoding="utf-8")
+
+    assert first is not None and len(first) == 64
+    assert fingerprint.dataset_version(cases) != first
+
+
+def test_a_directory_hash_does_not_depend_on_file_order_or_mtime(tmp_path):
+    one = tmp_path / "one"
+    two = tmp_path / "two"
+    for root in (one, two):
+        root.mkdir()
+    for name, text in (("a.json", '{"id": "a"}\n'), ("b.json", '{"id": "b"}\n')):
+        (one / name).write_text(text, encoding="utf-8")
+    for name, text in (("b.json", '{"id": "b"}\n'), ("a.json", '{"id": "a"}\n')):
+        (two / name).write_text(text, encoding="utf-8")
+
+    assert fingerprint.dataset_version(one) == fingerprint.dataset_version(two)
+
+
+def test_an_empty_directory_is_a_named_dataset_with_a_hash_not_none(tmp_path):
+    """A fresh clone has no promoted cases; the report still says which (empty) set it scored."""
+    empty = tmp_path / "cases"
+    empty.mkdir()
+
+    assert fingerprint.dataset_version(empty) is not None
+
+
 # --- the bundle every report carries -----------------------------------------------------
 
 

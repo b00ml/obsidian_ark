@@ -79,16 +79,28 @@ def model_label(env: Mapping[str, str] | None = None) -> str:
 def dataset_version(path: Path | None = None, *, corpus: str | None = None) -> str | None:
     """Content hash of a dataset, so an edited case set cannot pass as the same set.
 
-    ``path`` hashes one dataset file. ``corpus`` passes a digest already computed over a
-    directory of notes (a vault has no single file to hash). ``None`` means the suite scores
-    no dataset at all — the handwritten cases work on throwaway vaults — which is different
-    from a dataset whose hash is unknown.
+    ``path`` may be a dataset file or a directory of case files (the promoted cases are one
+    JSON file each; the dataset is the set, hashed as a whole in name order so mtimes and
+    directory listing order cannot change the answer). ``corpus`` passes a digest already
+    computed over a directory of notes (a vault has no single file to hash).
+
+    ``None`` means the suite scores no dataset at all — the handwritten cases work on
+    throwaway vaults — which is different from an empty dataset, which still has a hash.
     """
     if corpus is not None:
         return corpus
-    if path is None or not Path(path).is_file():
+    if path is None:
         return None
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    root = Path(path)
+    if root.is_dir():
+        digest = hashlib.sha256()
+        for member in sorted(p for p in root.rglob("*") if p.is_file()):
+            digest.update(member.relative_to(root).as_posix().encode("utf-8") + b"\0")
+            digest.update(member.read_bytes())
+        return digest.hexdigest()
+    if not root.is_file():
+        return None
+    return hashlib.sha256(root.read_bytes()).hexdigest()
 
 
 def run_fingerprint(
