@@ -19,6 +19,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ark_core import contract
+from ark_core import index as index_db
 from ark_core.config import Config
 from ark_core.editing import _yaml_value
 from ark_core.history import WRITE_LOCK, commit_paths, one_line
@@ -28,7 +29,6 @@ ID_SUFFIX = string.ascii_lowercase + string.digits
 STATUSES = ("inferred", "confirmed")
 FIELD_ORDER = ("id", "kind", "status", "quote", "source", "host", "created", "updated", "supersedes", "confirmed_via")
 FEEDBACK_REL = "ark/feedback.jsonl"
-TRIGRAM_MIN = 3
 
 FORGET_NOTE = (
     "the current file is deleted and the entry is no longer used. Copies in git history and in "
@@ -132,14 +132,8 @@ class MemoryIndex:
 
     def search(self, query: str, status: str | None, kind: str | None, limit: int) -> list[MemoryHit]:
         with self._lock:
-            (self.vault / ".ark").mkdir(exist_ok=True)
-            db = sqlite3.connect(self.vault / ".ark" / "index.db", timeout=30)
+            db = index_db.connect(self.vault, timeout=30)
             try:
-                db.execute(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS memories USING fts5("
-                    "id UNINDEXED, kind UNINDEXED, status UNINDEXED, updated UNINDEXED, "
-                    "content UNINDEXED, body, tokenize='trigram')"
-                )
                 self._sync(db)
                 rows = self._query(db, query, status, kind)
             finally:
@@ -179,8 +173,8 @@ class MemoryIndex:
             # file's own mtime instead of breaking the panel's newest-first list.
             updated = fields.get("updated") or _mtime_iso(path)
             db.execute(
-                "INSERT INTO memories(id, kind, status, updated, content, body) VALUES (?, ?, ?, ?, ?, ?)",
-                (path.stem, fields["kind"], fields["status"], updated, content, body),
+                "INSERT INTO memories(id, kind, status, updated, content, f_body) VALUES (?, ?, ?, ?, ?, ?)",
+                (path.stem, fields["kind"], fields["status"], updated, content, " ".join(index_db.tokens(body))),
             )
         for memory_id, (rowid, _) in known.items():
             if memory_id not in seen:
@@ -188,25 +182,35 @@ class MemoryIndex:
         db.commit()
 
     def _query(self, db: sqlite3.Connection, query: str, status: str | None, kind: str | None) -> list[tuple]:
-        terms = query.split()
-        long_terms = [t for t in terms if len(t) >= TRIGRAM_MIN]
-        where, params = [], []
-        if long_terms:
-            where.append("memories MATCH ?")
-            params.append(" AND ".join('"' + t.replace('"', '""') + '"' for t in long_terms))
-        for t in terms:
-            if len(t) < TRIGRAM_MIN:
-                where.append("body LIKE ? ESCAPE '\\'")
-                params.append("%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        """Rows ordered by how many query words they matched, then by BM25 over the entry text.
+
+        The same two-stage ordering the notes index uses: an entry mentioning every word beats
+        one mentioning some, so a query word nobody wrote does not hide the entry that answers.
+        """
+        terms = index_db.query_terms(query)
+        filters, fparams = [], []
         for column, value in (("status", status), ("kind", kind)):
             if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        order = "ORDER BY rank" if long_terms else ""
-        clause = f"WHERE {' AND '.join(where)}" if where else ""
-        return db.execute(
-            f"SELECT id, kind, status, updated, content FROM memories {clause} {order}", params
-        ).fetchall()
+                filters.append(f"{column} = ?")
+                fparams.append(value)
+        if not terms:
+            clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+            return db.execute(f"SELECT id, kind, status, updated, content FROM memories {clause}", fparams).fetchall()
+        scope = " AND ".join(["memories", *filters]) if filters else "memories"
+        score = "bm25(memories, 0, 0, 0, 0, 0, ?)"
+        matched: dict[str, list] = {}  # id -> [id, kind, status, updated, content, words hit, score]
+        for term in terms:
+            rows = db.execute(
+                f"SELECT id, kind, status, updated, content, -{score} FROM memories "
+                f"WHERE memories MATCH ? AND {scope}",
+                (1.0, index_db._phrase(term), *fparams),
+            )
+            for row in rows:
+                entry = matched.setdefault(row[0], [*row[:5], 0, 0.0])
+                entry[5] += 1
+                entry[6] += row[5]
+        ordered = sorted(matched.values(), key=lambda e: (-e[5], -e[6], e[0]))
+        return [tuple(entry[:5]) for entry in ordered]
 
 
 def register(mcp: MCPServer, config: Config) -> None:
