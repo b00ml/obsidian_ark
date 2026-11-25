@@ -129,6 +129,19 @@ def test_with_no_memory_matching_notes_use_the_whole_budget(ark_server):
     assert 150 < size(results, "note") <= 200 + SLACK
 
 
+def test_recall_note_hits_carry_the_same_one_hop_pointers_as_search(ark_server):
+    """On-demand retrieval gets the same graph guidance; it must not grow neighbour bodies."""
+    (ark_server.vault / "枢纽.md").write_text("# 枢纽\n\n黑暗森林。见 [[丙]].\n", encoding="utf-8")
+    (ark_server.vault / "丙.md").write_text("# 丙笔记\n\n没有那个词。\n", encoding="utf-8")
+
+    found = recalled(ark_server, "黑暗森林")["results"]
+
+    hub = next(r for r in found if r.get("path") == "枢纽.md")
+    assert [(r["path"], r["direction"]) for r in hub["related_links"]] == [("丙.md", "out")]
+    assert hub["related_links"][0]["title"] == "丙笔记"
+    assert "没有那个词" not in str(hub["related_links"])
+
+
 def test_recall_rejects_an_empty_query_and_a_non_positive_budget(ark_server):
     assert ark_server.call("recall", query="  ").is_error
     assert ark_server.call("recall", query="x", budget=0).is_error

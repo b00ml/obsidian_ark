@@ -26,7 +26,7 @@ from ark_agent.checkpoint import (
     tidy_input,
     written_paths,
 )
-from ark_agent.confirmation import needs_confirmation, PendingAction
+from ark_agent.confirmation import needs_confirmation, PendingAction, side_effect_of
 from ark_agent.skills import discover_skills, load_skill
 from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
 from ark_agent.system import SystemPrompt, mounted_skills, skill_index
@@ -47,6 +47,35 @@ REJECTED_TEXT = "用户拒绝执行"
 # The host name every agent save carries: it is what `updated_by` and the commit source record.
 HOST = "ark-agent"
 
+# How a tool call ended. "ok" and "failed" are proved; "not_run" means no call was made at all;
+# "indeterminate" means the call was made and nobody knows whether it took effect.
+OK = "ok"
+FAILED = "failed"
+NOT_RUN = "not_run"
+INDETERMINATE = "indeterminate"
+
+
+def _is_error(result) -> bool:
+    """Whether a tool result reports a failure.
+
+    The client-side result type exposes `is_error`; the alias spelling is read too so a
+    differently-versioned client cannot make every failure look like a success.
+    """
+    return bool(getattr(result, "is_error", None) or getattr(result, "isError", False))
+
+
+@dataclass
+class ToolOutcome:
+    """One tool call's result text and whether it is known to have happened."""
+
+    text: str
+    state: str = OK
+
+    @property
+    def success(self) -> bool:
+        return self.state == OK
+
+
 
 def _parsed_arguments(raw: str) -> dict:
     """Tool-call arguments as a dict; a malformed argument string becomes {}."""
@@ -55,6 +84,44 @@ def _parsed_arguments(raw: str) -> dict:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+DEFAULT_TOOL_TIMEOUT_SECONDS = 120.0
+
+
+def tool_timeout_seconds(config: Config) -> float:
+    """How long one tool call may take (`[agent] tool_timeout_seconds`).
+
+    Not a failure threshold for the calling code: exceeding it means the call's outcome is
+    unknown, which is a different thing from an error the tool reported itself.
+    """
+    configured = getattr(config, "agent_tool_timeout_seconds", None)
+    return float(configured) if configured else DEFAULT_TOOL_TIMEOUT_SECONDS
+
+
+def _vault_write_unknown(tool: str, arguments: dict, written: list[str]) -> str:
+    """What the model is told when a vault write may or may not have happened."""
+    lines = [f"工具 {tool} 调用超时，结果未知：这次写入可能已经发生，也可能没有，不得自动重放。"]
+    located = sorted({*written, *([str(arguments["path"])] if isinstance(arguments.get("path"), str) else [])})
+    if located:
+        lines.append("本次操作已记录到写入路径：" + "、".join(located) + "。")
+    else:
+        lines.append("本次操作没有记录到任何已写入路径，但这不是没有写入的证据。")
+    lines.append(
+        "请先调用 read 或查看快照核实这些文件的真实内容，再决定下一步。"
+        "已记录到路径只证明观测到这些路径被写过，不证明整项操作已完整完成，"
+        "也不证明取消后在途工作已停止。"
+    )
+    return "\n".join(lines)
+
+
+def _external_write_unknown(tool: str) -> str:
+    """What the user is told when an outside write may or may not have happened."""
+    return (
+        f"外部写工具 {tool} 调用超时，结果未知：该动作可能已在目标系统生效，也可能没有。"
+        "本轮已立即停止，不会自动重发。请到目标系统人工核实实际结果，再决定是否重新发起。"
+    )
+
 
 
 def _skills_root() -> Path:
@@ -91,6 +158,18 @@ class TurnState:
     trace_step: dict | None = None  # the step record the queued tool calls belong to
     last_step: dict = field(default_factory=dict)  # {step, duration_ms, usage} of the model call just made
     tools: list[dict] = field(default_factory=list)  # {tool, ok} of the calls this turn ran, for the session file
+    # Why the turn ended: `completed`, `cancelled`, `error` or `tool_indeterminate`. Recorded in
+    # both the session file and the trace, so a reconnecting client can tell what it missed.
+    stop_reason: str = "completed"
+    # Tools whose call may or may not have taken effect, in call order. Not a stop reason by
+    # itself: a repeatable read leaves nothing behind, and a vault write whose result is unknown
+    # lets the turn go on. Recorded so the evidence shows the doubt even on a finished turn.
+    indeterminate: list[str] = field(default_factory=list)
+    # Set when an outside write may or may not have happened: the turn stops before any further
+    # model or tool call, and nothing is retried.
+    halted: bool = False
+    # The snapshot this turn's writes were committed as, once it is closed; 0 files means none.
+    commit: dict | None = None
     # The trusted registry's `_meta` per tool name (only `mcp__ark-core__*`), so a queued call
     # is confirmed by what its publisher declared, not by a prefix in its name.
     contracts: dict[str, dict | None] = field(default_factory=dict)
@@ -217,7 +296,7 @@ class Agent:
         """Call an ark-core tool and return its JSON body; raises on an error result."""
         result = await session.call_tool(tool_name, arguments, meta=meta)
         text = result.content[0].text if getattr(result, "content", None) else ""
-        if getattr(result, "isError", False):
+        if _is_error(result):
             raise RuntimeError(text)
         return json.loads(text) if text.strip() else {}
 
@@ -487,7 +566,12 @@ class Agent:
         self._close(pending.state)
 
     def _close(self, state: TurnState) -> dict | None:
-        """End the turn once: commit its operation as one snapshot and log it. Returns the commit, if any."""
+        """End the turn once: commit its operation as one snapshot and log it. Returns the commit, if any.
+
+        Called on every way out of a turn - answered, failed, cancelled by the user, or cut off by
+        a dropped stream - so the writes that did happen always collapse into one reversible
+        snapshot and the records say why the turn stopped. Nothing here pretends to be a rollback.
+        """
         if state.closed:
             return None
         state.closed = True
@@ -498,6 +582,7 @@ class Agent:
                 commit = result
         except ToolError:
             pass  # the turn made no writes, so no operation was ever opened
+        state.commit = commit
         self.run_log.end_turn(state.turn_id, state.totals["input"], state.totals["output"], state.totals["error"])
         if state.trace is not None:
             state.trace.outcome(
@@ -505,9 +590,11 @@ class Agent:
                     "commit": commit["commit"] if commit else None,
                     "files": commit["files"] if commit else 0,
                     "op_id": state.op_id,
+                    "stop_reason": state.stop_reason,
+                    "indeterminate": state.indeterminate,
                 }
             )
-            state.trace.end(error=state.totals["error"])
+            state.trace.end(stop_reason=state.stop_reason, error=state.totals["error"])
         self._save_session(state, commit)
         return commit
 
@@ -524,6 +611,8 @@ class Agent:
             "tools": state.tools,
             "commit": commit["commit"] if commit else None,
             "files": commit["files"] if commit else 0,
+            "stop_reason": state.stop_reason,
+            "indeterminate": state.indeterminate,
             "usage": {"input": state.totals["input"], "output": state.totals["output"]},
             "error": state.totals["error"],
         }
@@ -553,29 +642,42 @@ class Agent:
     async def _drive(self, state: TurnState) -> AsyncIterator[dict]:
         """Run (or resume) a turn until it ends or pauses for confirmation."""
         state.paused = False
+        finished = False
         try:
             async for event in self._run_steps(state):
                 if event["type"] == "ark.error":
                     data = event["data"]
                     state.totals["error"] = data.get("message") or data.get("error")
+                    if not state.halted:  # an unknown result names the stop itself
+                        state.stop_reason = "error"
                 yield event
-            if not state.paused:
-                commit = self._close(state)
-                if commit:
-                    yield {
-                        "type": "ark.snapshot",
-                        "data": {
-                            "commit": commit["commit"],
-                            "files": commit["files"],
-                            "totals": {
-                                "input": state.totals["input"],
-                                "output": state.totals["output"],
-                            },
-                        },
-                    }
+            finished = True
+        except (GeneratorExit, asyncio.CancelledError):
+            raise  # the reader went away: a closed panel or a dropped SSE stream
+        except Exception as error:
+            state.stop_reason = "error"
+            state.totals["error"] = f"server error: {error}"
+            yield {"type": "ark.error", "data": {"error": str(error), "category": "server"}}
+            finished = True
         finally:
+            # Not finished and not paused means the turn was cut short, and nobody is left to
+            # send anything to - but the writes it already made must still land as one snapshot.
+            if not finished and not state.paused:
+                state.stop_reason = "cancelled"
             if not state.paused:
                 self._close(state)
+        if not state.paused and state.commit:
+            yield {
+                "type": "ark.snapshot",
+                "data": {
+                    "commit": state.commit["commit"],
+                    "files": state.commit["files"],
+                    "totals": {
+                        "input": state.totals["input"],
+                        "output": state.totals["output"],
+                    },
+                },
+            }
 
     def _budget_error(self) -> dict | None:
         """Return an ark.error event if the next model call is not allowed."""
@@ -622,7 +724,7 @@ class Agent:
                 if state.queue:
                     async for event in self._run_queue(state, session):
                         yield event
-                    if state.paused:
+                    if state.paused or state.halted:
                         return
                     conversation.extend(state.results)
                     state.results = []
@@ -822,14 +924,15 @@ class Agent:
             state.queue.pop(0)
             call_started = perf_counter()
             if decision == "reject":
-                result_text, success = REJECTED_TEXT, False
+                outcome = ToolOutcome(REJECTED_TEXT, NOT_RUN)
             else:
-                result_text, success = await self._execute_tool(state, session, tool_name, arguments)
-            self._note_thread_rev(tool_name, arguments, result_text, success)
-            self._note_written(state, tool_name, arguments, success)
+                outcome = await self._execute_tool(state, session, tool_name, arguments)
+            result_text, result_state = outcome.text, outcome.state
+            self._note_thread_rev(tool_name, arguments, result_text, outcome.success)
+            self._note_written(state, tool_name, arguments, outcome.success)
             tool_duration = int((perf_counter() - call_started) * 1000)
-            self.run_log.record_tool_call(state.turn_id, tool_name, arguments, success)
-            state.tools.append({"tool": tool_name, "ok": success})
+            self.run_log.record_tool_call(state.turn_id, tool_name, arguments, outcome.success)
+            state.tools.append({"tool": tool_name, "ok": outcome.success})
             if state.trace is not None:
                 state.trace.tool_result(
                     state.trace_step,
@@ -837,8 +940,9 @@ class Agent:
                     tool=tool_name,
                     arguments=arguments,
                     result=result_text,
-                    success=success,
+                    success=outcome.success,
                     duration_ms=tool_duration,
+                    state=result_state,
                 )
 
             yield {
@@ -846,6 +950,10 @@ class Agent:
                 "data": {
                     "tool": tool_name,
                     "call_id": tool_call["id"],
+                    # `ok` is what the panel colours and counts; `state` is the finer distinction
+                    # (an unknown result is neither a success nor a proved failure).
+                    "ok": outcome.success,
+                    "state": result_state,
                     "result": result_text,
                     "duration_ms": tool_duration,
                 },
@@ -855,14 +963,63 @@ class Agent:
             state.results.append(tool_result)
             self.messages.append(tool_result)  # Track in history for checkpoint
 
-    async def _execute_tool(self, state: TurnState, session, tool_name: str, arguments: dict) -> tuple[str, bool]:
-        """Run one tool call; returns (result text, success)."""
+            if result_state == INDETERMINATE:
+                # Nobody knows whether this call took effect, so the call itself is never resent.
+                # An outside write ends the turn: the user has to verify the target system before
+                # anything else happens. A vault write lets the model go on with what the
+                # operation observed, which is why it was asked to read the real file first. A
+                # read changes nothing, so only the tool's own text records the doubt.
+                state.indeterminate.append(tool_name)
+                state.queue.clear()
+                if side_effect_of(tool_name, state.contracts.get(tool_name)) == contract.EXTERNAL_WRITE:
+                    state.stop_reason = "tool_indeterminate"
+                    state.halted = True
+                    yield {
+                        "type": "ark.error",
+                        "data": {
+                            "code": "tool_indeterminate",
+                            "category": "tool",
+                            "message": result_text,
+                            "tool": tool_name,
+                        },
+                    }
+                    return
+
+    async def _execute_tool(
+        self, state: TurnState, session, tool_name: str, arguments: dict
+    ) -> ToolOutcome:
+        """Run one tool call under `agent.tool_timeout_seconds`; returns its text and outcome.
+
+        A timeout (or a drop of the connection it was riding) does not mean the tool failed: the
+        request was sent, so the effect may or may not have happened. Which of the two it is
+        decides what may follow, so the outcome travels with the text instead of becoming a
+        generic error string.
+        """
+        side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
+        try:
+            async with asyncio.timeout(tool_timeout_seconds(self.config)):
+                return await self._call_tool(state, session, tool_name, arguments)
+        except TimeoutError:
+            pass  # the call was made; only its result is missing
+        if side_effect == contract.EXTERNAL_WRITE:
+            return ToolOutcome(_external_write_unknown(tool_name), INDETERMINATE)
+        if side_effect == contract.VAULT_WRITE:
+            written = history.operation_writes_of(self.vault, state.op_id)
+            return ToolOutcome(_vault_write_unknown(tool_name, arguments, written), INDETERMINATE)
+        return ToolOutcome(
+            f"工具 {tool_name} 调用超时（结果未知）：这是只读工具，不会改变任何数据，"
+            f"需要时可以用同样的参数重新调用。",
+            INDETERMINATE,
+        )
+
+    async def _call_tool(self, state: TurnState, session, tool_name: str, arguments: dict) -> ToolOutcome:
+        """Send one tool call and classify what came back."""
         # Handle local tool: ark_load_skill
         if tool_name == "ark_load_skill":
             try:
-                return load_skill(arguments.get("name", ""), self.skills), True
+                return ToolOutcome(load_skill(arguments.get("name", ""), self.skills))
             except Exception as e:
-                return f"Error: {str(e)}", False
+                return ToolOutcome(f"Error: {str(e)}", FAILED)
 
         client = None
         mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
@@ -882,9 +1039,9 @@ class Agent:
                 result = await session.call_tool(
                     mcp_tool_name, arguments, meta={"ark/operation": state.op_id, "ark/session": self.session_id}
                 )
-            return self._format_tool_result(result), not getattr(result, "isError", False)
+            return ToolOutcome(self._format_tool_result(result), FAILED if _is_error(result) else OK)
         except Exception as e:
-            return f"Error: {str(e)}", False
+            return ToolOutcome(f"Error: {str(e)}", FAILED)
 
 
     def _format_tools_for_litellm(self, mcp_tools: list[Tool], external_tools: list[Tool] = None) -> list[dict]:

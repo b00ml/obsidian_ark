@@ -23,10 +23,15 @@ Shape (trace_version 1)::
                          "truncated": false, "duration_ms": 0}]}
       ],
       "confirmations": [{"tool": "...", "decision": "approve"}],
-      "outcome": {"commit": "...", "changed_paths": [...], "git_head": "..."},
+      "outcome": {"commit": "...", "changed_paths": [...], "git_head": "...", "stop_reason": "completed"},
       "totals": {"input_tokens": 0, "output_tokens": 0, "model_calls": 0, "tool_calls": 0},
+      "stop_reason": "completed",
       "error": null
     }
+
+`stop_reason` says why the turn ended: `completed`, `cancelled` (the reader went away),
+`error`, or `tool_indeterminate` (a tool call may or may not have taken effect, so nothing
+after it ran). A tool call's own `state` is `ok`, `failed`, `not_run` or `indeterminate`.
 
 Modes:
   off      - no trace written
@@ -92,6 +97,7 @@ class TraceRecorder:
                 "model_calls": 0,
                 "tool_calls": 0,
             },
+            "stop_reason": None,
             "error": None,
         }
 
@@ -164,6 +170,7 @@ class TraceRecorder:
                     "tool": call.get("name", ""),
                     "arguments": self._clean(call.get("arguments", {})),
                     "success": None,
+                    "state": None,
                     "result": None,
                     "result_chars": None,
                     "truncated": None,
@@ -188,8 +195,13 @@ class TraceRecorder:
         result: str = "",
         success: bool = True,
         duration_ms: int = 0,
+        state: str | None = None,
     ) -> None:
-        """Attach the result of one tool call to its step record."""
+        """Attach the result of one tool call to its step record.
+
+        `state` is how the call ended (`ok`, `failed`, `not_run`, `indeterminate`); it defaults
+        from `success` for callers that only know the boolean.
+        """
         record = None
         if step is not None:
             for candidate in step.get("tool_calls", []):
@@ -208,6 +220,7 @@ class TraceRecorder:
             record["arguments"] = self._clean(arguments)
         body, truncated = self._cap(result if isinstance(result, str) else str(result))
         record["success"] = bool(success)
+        record["state"] = state or ("ok" if success else "failed")
         record["result"] = self._clean(body) if body else ""
         record["result_chars"] = len(result) if isinstance(result, str) else None
         record["truncated"] = truncated
@@ -226,13 +239,14 @@ class TraceRecorder:
         self._doc["outcome"] = self._clean(data)
         self.flush()
 
-    def end(self, *, error: str | None = None) -> Path | None:
+    def end(self, *, error: str | None = None, stop_reason: str | None = None) -> Path | None:
         """Finish the turn and persist the trace."""
         if not self.enabled:
             return None
         self._ended_at = utc_now()
         self._doc["ended_at"] = self._ended_at
         self._doc["duration_ms"] = int((perf_counter() - self._started) * 1000)
+        self._doc["stop_reason"] = stop_reason or "completed"
         self._doc["error"] = self._clean(error) if error else None
         return self.flush()
 
