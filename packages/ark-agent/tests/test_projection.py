@@ -254,3 +254,46 @@ async def test_an_overlong_text_receipt_keeps_its_head_and_its_closing_conclusio
     assert "第 1 行：过程记录。" in sent
     assert "结论：方舟计划在三月启动。" in sent
     assert "中间省略" in sent and "行" in sent
+
+
+@pytest.mark.anyio
+async def test_a_full_trace_shows_each_request_as_the_model_received_it(tmp_path: Path, fake_model):
+    """`full` records the real view per step, the standing area included, and what folding changed.
+
+    A trace that recorded the buffer would answer "what did this turn hold", not the question a
+    reader actually has: what did the model see when it answered this.
+    """
+    vault, config = make_vault(
+        tmp_path, fake_model.api_base, core_table='trace = "full"', agent_table="fold_char_threshold = 500"
+    )
+    (vault / "长笔记.md").write_text(LONG_NOTE, encoding="utf-8")
+    fake_model.script = [
+        read("call_read", "长笔记.md"),
+        {"content": "读完了。"},
+        {"content": "第二次回答。"},
+    ]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "读一下长笔记")
+    await run_turn(agent, "接着说")
+
+    reading, answering = traces(vault)
+
+    # Each step carries the messages it actually sent, system area included.
+    first_view = reading["steps"][0]["view"]
+    assert first_view[0]["role"] == "system"
+    assert any("常驻层" in str(message.get("content")) for message in first_view if message["role"] == "system")
+    # Step 1 of the first turn has no tool message yet: the read has not run.
+    assert not [message for message in first_view if message["role"] == "tool"]
+
+    # The next turn's step 1 sent a stub, and the trace says which receipt it replaced.
+    later_step = answering["steps"][0]
+    sent_tool = [message for message in later_step["view"] if message["role"] == "tool"][0]
+    assert "已折叠" in sent_tool["content"]
+    assert later_step["projection"]["folded"][0]["call_id"] == "call_read"
+    assert later_step["projection"]["folded"][0]["original_chars"] == len(LONG_NOTE)
+    # The turn's recorded prompt is that same view, not the buffer.
+    prompt_tools = [m for m in answering["prompt"]["messages"] if m.get("role") == "tool"]
+    assert "已折叠" in prompt_tools[0]["content"]
+    # The raw receipt is kept where it was actually read.
+    assert "第 1 段记录" in reading["steps"][0]["tool_calls"][0]["result"]
