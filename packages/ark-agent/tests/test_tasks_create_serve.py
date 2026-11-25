@@ -24,7 +24,8 @@ def setup(ctx):
         wrote.append(await ctx.vault.write(path, "probe second write\\n"))
         return {"wrote": wrote}
 
-    ctx.tools("probe", probe, description="Write one note in the plugin directory, then one at `path`.")
+    ctx.tools("probe", probe, description="Write one note in the plugin directory, then one at `path`.",
+              side_effect="vault_write")
 
     async def http_probe(request):
         return await probe((await request.json())["path"])

@@ -6,13 +6,14 @@ from typing import Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.history import commit_write
 from ark_core.paths import PathGuardError
 
 
 def register(mcp: MCPServer, config: Config) -> None:
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def write(
         path: str,
         content: str,

@@ -17,6 +17,7 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import CallToolResult, TextContent, Tool
 
+from ark_core import contract
 from ark_core.config import Config
 
 log = logging.getLogger("ark.extensions")
@@ -24,6 +25,23 @@ log = logging.getLogger("ark.extensions")
 # extension name in ark.toml -> python module run with `-m`
 KNOWN = {"ark-bili": "ark_bili", "ark-article": "ark_article"}
 START_TIMEOUT_SECONDS = 60
+
+# The extension-side tools Core trusts, by the side effect each one has. A tool this map does
+# not name is published as `external_write`: an unknown extension tool may act outside the
+# vault, so it is never silently treated as a plain read.
+EXTENSION_TOOLS = {
+    "ark-bili": {
+        # Reading upstream pages and subtitles writes nothing, here or there.
+        "bili_meta": contract.READ,
+        "bili_transcript": contract.READ,
+        # Starting a transcription creates a stateful job on this machine: not a pure read,
+        # never worth a silent replay.
+        "bili_transcribe_start": contract.EXTERNAL_WRITE,
+        "bili_transcribe_status": contract.READ,
+    },
+    "ark-article": {"article_fetch": contract.READ},
+}
+UNCLASSIFIED = contract.EXTERNAL_WRITE
 
 
 def _env(name: str) -> dict[str, str]:
@@ -73,6 +91,10 @@ class Extensions:
                 if tool.name in taken or tool.name in self._owner:
                     log.warning("extension %s: tool %s clashes with another tool, skipped", name, tool.name)
                     continue
-                self._tools[tool.name] = tool
+                # Core's registry, not the child's own annotation, says what the tool may do.
+                side_effect = EXTENSION_TOOLS.get(name, {}).get(tool.name, UNCLASSIFIED)
+                self._tools[tool.name] = tool.model_copy(
+                    update={"meta": contract.contract(side_effect, f"ext:{name}")}
+                )
                 self._owner[tool.name] = client
             log.info("extension %s started: %s", name, ", ".join(t.name for t in listed))
