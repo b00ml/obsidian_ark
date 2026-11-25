@@ -148,19 +148,19 @@ async def test_external_server_connection_at_startup(tmp_path):
     config = load_config(vault / "ark.toml")
     agent = Agent(config=config, session_id="test", vault=vault, core_server=create_server(config, recover=False))
 
-    # Connect servers using AsyncExitStack (mimics what _run_steps does)
-    from contextlib import AsyncExitStack
-    async with AsyncExitStack() as stack:
-        await agent.external_mcp.connect_servers_in_stack(stack)
+    # Connect servers the way the service does: once, for the life of the service.
+    await agent.external_mcp.connect()
 
-        # Check connection succeeded
-        assert len(agent.external_mcp.connection_errors) == 0
-        assert "test-server" in agent.external_mcp.servers
-        assert len(agent.external_mcp.tools) > 0
+    # Check connection succeeded
+    assert len(agent.external_mcp.connection_errors) == 0
+    assert "test-server" in agent.external_mcp.servers
+    assert len(agent.external_mcp.tools) > 0
 
-        # Check tool is available in external_mcp.tools (raw MCP Tool objects)
-        tool_names = [t.name for t in agent.external_mcp.tools]
-        assert "external_tool" in tool_names
+    # Check tool is available in external_mcp.tools (raw MCP Tool objects)
+    tool_names = [t.name for t in agent.external_mcp.tools]
+    assert "external_tool" in tool_names
+
+    await agent.external_mcp.stop()
 
 
 @pytest.mark.anyio

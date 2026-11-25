@@ -12,7 +12,9 @@ from typing import Any
 
 from ark_agent.toolsets import tool_group_summary as _render_tool_groups
 
-SECTION_ORDER = ("behavior", "standing", "skills", "tool_groups", "active_skills")
+# `external_mcp` sits next to `standing`: both are context the server assembled before the first
+# model request, and both must survive history folding.
+SECTION_ORDER = ("behavior", "standing", "external_mcp", "skills", "tool_groups", "active_skills")
 
 #: The agent's own inline step-planning convention. It belongs to this host's prompt, never to a
 #: shared `SKILL.md`: it says how this loop works, not how any task must be done.

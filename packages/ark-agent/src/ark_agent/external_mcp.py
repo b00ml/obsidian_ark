@@ -1,5 +1,26 @@
-"""External MCP server connection management."""
+"""The user's own MCP servers from `mcp.json`, held for the life of the service.
 
+A connection lives as long as `ark serve`, not as long as one turn. That is what makes a turn
+survive a confirmation card: the card pauses one HTTP request, an approval arrives in a *second*
+one, and the child that answered before must be the child that answers after. An `AsyncExitStack`
+per turn could not do that (and an MCP `Client` cannot be exited from another task at all - see
+`ark_core.child_mcp`), so each server is a `ChildMCP` with a keeper task of its own.
+
+Three rules shape what a host and a model see:
+
+- **A server that is not serving is named, with a category and a next step.** It is never silently
+  dropped: `/v1/models` reports it, and the agent puts it in front of the model so it knows which
+  tools are missing instead of discovering the absence halfway through a task.
+- **One broken server never costs the others.** Each connection is independent; a failure to start
+  is recorded and skipped.
+- **A broken call is reconnected, never replayed.** A user-configured server's tools are *not*
+  trusted (`ark_agent.confirmation` treats every one as `external_write`), so Ark cannot know that
+  repeating a call is safe. It restarts the child and tells the caller to verify before retrying.
+"""
+
+from __future__ import annotations
+
+import asyncio
 import json
 import logging
 import os
@@ -7,10 +28,17 @@ import re
 from pathlib import Path
 from typing import Any
 
-from mcp import Client
-from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.client.stdio import StdioServerParameters
+from mcp.types import CallToolResult, Tool
 
-logger = logging.getLogger(__name__)
+from ark_core import child_mcp
+from ark_core.child_mcp import ChildFailure, ChildMCP
+
+log = logging.getLogger(__name__)
+
+# A command that cannot be found fails in well under a second; a server that has to boot a runtime
+# gets a little longer. Beyond that it is not coming, and the turn should not wait for it.
+START_TIMEOUT_SECONDS = 15.0
 
 
 def read_mcp_config(vault: Path) -> dict[str, Any]:
@@ -31,7 +59,7 @@ def read_mcp_config(vault: Path) -> dict[str, Any]:
     try:
         config = json.loads(mcp_json_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
-        logger.warning("mcp.json is not valid JSON; no external MCP servers loaded")
+        log.warning("mcp.json is not valid JSON; no external MCP servers loaded")
         return {}
 
     servers = {}
@@ -39,7 +67,7 @@ def read_mcp_config(vault: Path) -> dict[str, Any]:
         missing: list[str] = []
         expanded = _expand_value(server, missing)
         if missing:
-            logger.warning(
+            log.warning(
                 "skipping MCP server %r: undefined variable(s) %s", name, ", ".join(sorted(set(missing)))
             )
             continue
@@ -66,83 +94,166 @@ def _expand_value(value: Any, missing: list[str]) -> Any:
 
 
 class ExternalMCPManager:
-    """Manages connections to external MCP servers."""
+    """The external MCP servers of one vault, connected for as long as the service runs.
+
+    One manager is shared by every session of a service (`SessionManager` owns it), so a second
+    message - or a resumed confirmation - reaches the child that is already running.
+    """
 
     def __init__(self, vault: Path):
-        """Initialize external MCP manager.
-
-        Args:
-            vault: Path to the vault directory
-        """
         self.vault = vault
-        self.servers = {}
-        self.tools = []
-        self.connection_errors = {}
+        self.servers: dict[str, dict[str, Any]] = {}
+        self.tools: list[Tool] = []
+        # name -> {category, message, detail}: what is not serving, and why. `detail` is log-only.
+        self.failures: dict[str, dict[str, str]] = {}
+        self._children: dict[str, ChildMCP] = {}
+        self._configs: dict[str, dict[str, Any]] = {}
+        self._lock = asyncio.Lock()
 
-    async def connect_servers(self):
-        """Connect to all external servers defined in mcp.json.
+    @property
+    def connection_errors(self) -> dict[str, list[str]]:
+        """`/v1/models` shape: server name -> the messages a user may read."""
+        return {
+            name: [f"{failure['category']}: {failure['message']}" if failure.get("category") else failure["message"]]
+            for name, failure in self.failures.items()
+        }
 
-        DEPRECATED: Use connect_servers_in_stack instead for proper lifecycle management.
-        """
-        raise NotImplementedError("Use connect_servers_in_stack with AsyncExitStack")
+    def status(self) -> dict[str, Any]:
+        """Every configured server and whether it is serving, for diagnostics."""
+        return {
+            "connected": sorted(self.servers),
+            "failed": {
+                name: {"category": failure.get("category", ""), "message": failure.get("message", "")}
+                for name, failure in self.failures.items()
+            },
+        }
 
-    async def connect_servers_in_stack(self, stack):
-        """Connect to all external servers using the provided AsyncExitStack.
+    async def connect(self) -> None:
+        """Connect every configured server, once. Safe to call again: a live child is kept."""
+        async with self._lock:
+            if self._children:
+                return
+            await self._connect_all()
 
-        Args:
-            stack: AsyncExitStack to manage connection lifecycles
-
-        Ignores ark-core server. Failures don't block other servers.
-        """
-        # Clear previous state
-        self.servers = {}
-        self.tools = []
-        self.connection_errors = {}
-
-        server_configs = read_mcp_config(self.vault)
-
-        for server_name, config in server_configs.items():
-            # Skip ark-core - it's handled by inprocess connection
-            if server_name == "ark-core":
+    async def _connect_all(self) -> None:
+        configs = read_mcp_config(self.vault)
+        if not configs:
+            return
+        for name, config in configs.items():
+            # ark-core is reached in-process, not through mcp.json; a stale entry is not an error.
+            if name == "ark-core":
                 continue
+            if name in self._children:
+                continue
+            await self._start(name, config)
 
+    async def _start(self, name: str, config: dict[str, Any]) -> ChildMCP | None:
+        """Start one server, recording why it did not start instead of raising into the caller."""
+        command = config.get("command")
+        if not isinstance(command, str) or not command:
+            self.failures[name] = {
+                "category": child_mcp.CONFIG,
+                "message": f"MCP server {name} has no command in mcp.json; add one and restart",
+                "detail": "",
+            }
+            log.warning("mcp.json server %r has no command; skipped", name)
+            return None
+        params = StdioServerParameters(
+            command=command,
+            args=config.get("args", []),
+            env=config.get("env", {}),
+        )
+        child = ChildMCP(name, params, errlog=None)
+        try:
+            listed = await child.start(timeout=START_TIMEOUT_SECONDS)
+        except ChildFailure as failure:
+            self.failures[name] = {
+                "category": failure.category,
+                "message": failure.message,
+                "detail": failure.detail,
+            }
+            log.warning("MCP server %s is not available [%s]: %s | %s", name, failure.category, failure.message, failure.detail)
+            await child.stop()
+            return None
+        self._children[name] = child
+        self._configs[name] = config
+        self.servers[name] = {"client": child, "config": config, "tools": listed}
+        self.tools.extend(listed)
+        self.failures.pop(name, None)
+        log.info("MCP server %s connected: %s", name, ", ".join(t.name for t in listed) or "no tools")
+        return child
+
+    def client_for(self, server: str) -> ChildMCP | None:
+        """The child serving `server`, or None when it is not connected."""
+        return self._children.get(server)
+
+    async def call(self, server: str, tool: str, arguments: dict[str, Any]) -> CallToolResult:
+        """Run one external tool: reconnect once on a broken connection, never replay the call."""
+        child = self._children.get(server)
+        if child is None:
+            return child_mcp.failed_tool(
+                tool,
+                ChildFailure(
+                    child_mcp.UNAVAILABLE,
+                    f"external MCP server {server} is not connected, so {tool} cannot run; "
+                    "check mcp.json and the local service log, then restart the service",
+                ),
+            )
+        try:
+            return await child.call(tool, arguments)
+        except ChildFailure as failure:
+            if failure.category != child_mcp.CALL_FAILED:
+                return child_mcp.failed_tool(tool, failure)
+            log.warning("MCP server %s connection broke during %s: %s", server, tool, failure.detail)
+            return await self._reconnect(server, child, tool, failure)
+
+    async def _reconnect(self, server: str, child: ChildMCP, tool: str, failure: ChildFailure) -> CallToolResult:
+        """Restore the connection; report that the call itself was not re-sent, and why."""
+        async with self._lock:
             try:
-                # Connect to external MCP server via stdio with timeout
-                import asyncio
-
-                params = StdioServerParameters(
-                    command=config["command"],
-                    args=config.get("args", []),
-                    env=config.get("env", {})
-                )
-
-                # Create client - this is synchronous and shouldn't block
-                client = Client(stdio_client(params))
-
-                # Wrap the entire connection sequence in timeout
-                # The subprocess spawn and initial handshake can hang if command doesn't exist
-                async def connect_and_list(client=client):
-                    await stack.enter_async_context(client)
-                    return await client.list_tools()
-
-                # Shorter timeout - command not found should fail quickly
-                tools_result = await asyncio.wait_for(connect_and_list(), timeout=3.0)
-
-                # Store client and tools
-                self.servers[server_name] = {
-                    "client": client,
-                    "config": config,
-                    "tools": tools_result.tools
+                listed = await child.restart(timeout=START_TIMEOUT_SECONDS)
+            except ChildFailure as again:
+                self.failures[server] = {
+                    "category": again.category,
+                    "message": again.message,
+                    "detail": again.detail,
                 }
+                self._children.pop(server, None)
+                self.servers.pop(server, None)
+                self._configs.pop(server, None)
+                log.warning("MCP server %s could not be restarted [%s]: %s", server, again.category, again.detail)
+                return child_mcp.failed_tool(
+                    tool,
+                    ChildFailure(
+                        again.category,
+                        f"external MCP server {server} stopped and could not be restarted, so {tool} "
+                        "did not finish and was not replayed; check mcp.json and the local service log",
+                        again.detail,
+                    ),
+                )
+            self.servers[server] = {"client": child, "config": self._configs[server], "tools": listed}
+            self.tools = [t for entry in self.servers.values() for t in entry["tools"]]
+            self.failures.pop(server, None)
+        return child_mcp.failed_tool(
+            tool,
+            ChildFailure(
+                child_mcp.CALL_FAILED,
+                f"the connection to external MCP server {server} broke during {tool}. The connection is "
+                "restored, but the call may already have taken effect, so it was NOT replayed. Check the "
+                "target system before trying again",
+                failure.detail,
+            ),
+        )
 
-                # Add tools to global list (they'll be prefixed when formatting for LiteLLM)
-                self.tools.extend(tools_result.tools)
-
-            except asyncio.TimeoutError:
-                self.connection_errors[server_name] = ["Connection timeout (command not responding or not found)"]
-            except (FileNotFoundError, OSError) as e:
-                # Command doesn't exist or can't be executed
-                self.connection_errors[server_name] = [f"Command error: {e}"]
-            except Exception as e:
-                # Record error but continue with other servers
-                self.connection_errors[server_name] = [str(e)]
+    async def stop(self) -> None:
+        """Stop every external child; no process outlives the service."""
+        async with self._lock:
+            for name, child in list(self._children.items()):
+                try:
+                    await child.stop()
+                except BaseException as e:  # one child's teardown must not strand the others
+                    log.warning("MCP server %s did not stop cleanly: %s", name, child_mcp.redact(e))
+            self._children.clear()
+            self.servers.clear()
+            self._configs.clear()
+            self.tools = []

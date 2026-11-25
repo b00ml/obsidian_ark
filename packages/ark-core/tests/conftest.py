@@ -7,6 +7,7 @@ tool results and vault files. Nothing imports ark_core internals.
 import asyncio
 import http.client
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -63,11 +64,14 @@ class ArkServer:
     `initialize` request so tests control Authorization, Host and Origin exactly.
     """
 
-    def __init__(self, vault: Path, port: int, token: str, log: Path):
+    def __init__(self, vault: Path, port: int, token: str, log: Path, proc: subprocess.Popen | None = None):
         self.vault = vault
         self.port = port
         self.token = token
         self.log = log
+        # Absent when a test drives a server it did not start through this fixture; `stop()` then
+        # has nothing to terminate, and the test owns the process's lifetime itself.
+        self.proc = proc
         self.url = f"http://127.0.0.1:{port}/mcp"
 
     def call(self, tool: str, **arguments):
@@ -79,6 +83,33 @@ class ArkServer:
                 return await client.call_tool(tool, arguments)
 
         return asyncio.run(run())
+
+    def stop(self) -> None:
+        """Stop the server the way a user does, so cleanup has its chance to run."""
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=10)
+
+    @staticmethod
+    def pid_alive(pid: int) -> bool:
+        """Whether `pid` is still a running process (Windows: `tasklist`, elsewhere: `os.kill(0)`)."""
+        if sys.platform == "win32":
+            out = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False
+            ).stdout
+            return str(pid) in out
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
 
     def tools(self):
         """The tools the server publishes, as MCP `Tool` objects (name, input_schema)."""
@@ -160,12 +191,14 @@ def start_ark(tmp_path):
     """Factory: `start_ark(core_toml="...")` runs `ark init` and `ark serve` on a fresh vault.
 
     `core_toml` is appended after the `[core]` table of ark.toml, so it may add tables such as `[model]`.
-    `env` is appended to the vault's `.env`, which `ark serve` reads into its environment. Servers are
-    stopped after the test.
+    `env` is appended to the vault's `.env`, which `ark serve` reads into its environment. `files` maps
+    vault-relative paths to text written before the server starts - a stand-in extension module, for
+    instance, which `python -m` finds in the vault (the child's working directory) before site-packages.
+    Servers are stopped after the test.
     """
     running: list[tuple[subprocess.Popen, object]] = []
 
-    def start(core_toml: str = "", env: str = "") -> ArkServer:
+    def start(core_toml: str = "", env: str = "", files: dict[str, str] | None = None) -> ArkServer:
         vault = make_vault(tmp_path)
         port = _free_port()
         (vault / "ark.toml").write_text(
@@ -177,6 +210,10 @@ def start_ark(tmp_path):
         if env:
             with (vault / ".env").open("a", encoding="utf-8", newline="\n") as f:
                 f.write(env)
+        for rel, text in (files or {}).items():
+            path = vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
         # stderr goes to a file: an unread pipe fills up and blocks the server.
         log = tmp_path / "ark-serve.log"
         logfile = log.open("wb")
@@ -188,7 +225,7 @@ def start_ark(tmp_path):
         )
         running.append((proc, logfile))
         _wait_until_listening(proc, port, log)
-        return ArkServer(vault, port, _read_token(vault), log)
+        return ArkServer(vault, port, _read_token(vault), log, proc)
 
     yield start
 

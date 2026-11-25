@@ -11,6 +11,10 @@ DEFAULT_LISTEN = "127.0.0.1:8650"
 DEFAULT_TRACE = "summary"
 TRACE_MODES = ("off", "summary", "full")
 DEFAULT_TRACE_KEEP_LAST = 500
+# A collect extension that has not answered its handshake by then is reported as timed out and
+# skipped, so a hung child cannot hold the service's start. Generous enough for a cold import of
+# the Bilibili client on a slow machine.
+DEFAULT_EXTENSION_START_TIMEOUT = 60.0
 
 
 @dataclass(frozen=True)
@@ -22,6 +26,7 @@ class Config:
     token: str | None = None
     allowed_hosts: tuple[str, ...] = ()
     extensions: tuple[str, ...] = ()
+    extension_start_timeout_seconds: float = DEFAULT_EXTENSION_START_TIMEOUT
     extract_model: str | None = None
     extract_api_base: str | None = None
     extract_daily_tokens: int | None = None
@@ -95,6 +100,12 @@ def load_config(path: Path) -> Config:
     extensions = core.get("extensions", [])
     if not isinstance(extensions, list) or not all(isinstance(x, str) for x in extensions):
         raise ConfigError(f'{path}: [core] extensions must be a list of names, e.g. ["ark-bili", "ark-article"]')
+    start_timeout = core.get("extension_start_timeout_seconds", DEFAULT_EXTENSION_START_TIMEOUT)
+    if isinstance(start_timeout, bool) or not isinstance(start_timeout, (int, float)) or start_timeout <= 0:
+        raise ConfigError(
+            f"{path}: [core] extension_start_timeout_seconds must be a positive number of seconds, "
+            f"got {start_timeout!r}"
+        )
     auto_approve = data.get("actions", {}).get("auto_approve", [])
     if not isinstance(auto_approve, list) or not all(isinstance(x, str) for x in auto_approve):
         raise ConfigError(f'{path}: [actions] auto_approve must be a list of tool name patterns, e.g. ["mcp__obsidian__read_*"]')
@@ -148,6 +159,7 @@ def load_config(path: Path) -> Config:
         token=read_token(vault / ".env"),
         allowed_hosts=tuple(core.get("allowed_hosts", ())),
         extensions=tuple(extensions),
+        extension_start_timeout_seconds=float(start_timeout),
         extract_model=model.get("extract") or None,
         extract_api_base=model.get("extract_api_base") or None,
         extract_daily_tokens=extract_daily,
