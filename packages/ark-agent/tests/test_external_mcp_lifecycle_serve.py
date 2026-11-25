@@ -323,3 +323,20 @@ def test_the_service_stops_its_external_children(start_serve, fake_model, tmp_pa
             return
         time.sleep(0.2)
     raise AssertionError(f"external MCP children outlived the service: {started}")
+
+
+def test_a_broken_extension_is_visible_outside_the_log(start_serve, fake_model):
+    """A host has to be able to tell why a collect tool is missing, not only read the log.
+
+    `Extensions.failures()` recorded the category, but nothing served it, so an extension that
+    never started only reached the service log. `/v1/models` now carries the same category, which
+    is how the panel and an operator both find out.
+    """
+    server = start_serve(
+        toml='extensions = ["ark-nope"]\n' + CORE_TOML.format(api_base=fake_model.api_base),
+        env=ENV)
+
+    with httpx2.Client(base_url=server.base, headers=server.headers) as http:
+        body = http.get("/v1/models").json()
+
+    assert body["extension_errors"]["ark-nope"]["category"] == "unknown"

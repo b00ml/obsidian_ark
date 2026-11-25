@@ -29,12 +29,10 @@ from dataclasses import dataclass, field
 from ark_core import contract
 
 from .confirmation import LOCAL_TOOLS
+from .projection import LIST_KEYS
 
 #: How many empty retrievals in a row earn a hint about shortening or re-tagging the query.
 DEFAULT_EMPTY_SEARCH_THRESHOLD = 3
-
-#: The JSON fields a list-returning tool puts its hits in (`search`, `recall`, `search_memory`).
-LIST_KEYS = ("results", "hits", "items", "data", "notes", "matches")
 
 REUSE = (
     "第 {step} 步已经用完全相同的参数调用过 {tool}（参数：{arguments}），"

@@ -143,6 +143,30 @@ def test_index_is_built_at_startup_under_dot_ark(restartable):
     assert (restartable.vault / ".ark" / "index.db").is_file()
 
 
+def test_a_second_search_does_not_reread_an_unchanged_note(ark_server):
+    """The index syncs by mtime, so an unchanged note must not be re-read on every search.
+
+    The stamp the index writes back has to be the one it scanned. Writing back the *old* stamp
+    made every note look changed forever: each search re-read and re-inserted the whole vault,
+    which stays invisible because the results are still right - only the cost is wrong.
+    """
+    import sqlite3
+
+    assert hits(ark_server, query="黑暗森林")
+
+    def stamps() -> dict[str, int]:
+        db = sqlite3.connect(ark_server.vault / ".ark" / "index.db")
+        try:
+            return dict(db.execute("SELECT path, mtime FROM notes"))
+        finally:
+            db.close()
+
+    first = stamps()
+    assert hits(ark_server, query="方舟计划")
+    assert stamps() == first  # nothing was rewritten for notes that did not change
+    assert all(stamp for stamp in first.values())  # and the stored stamps are real, not zeros
+
+
 def test_search_path_narrows_to_a_directory_or_a_note(ark_server):
     (ark_server.vault / "笔记/其他.md").write_text("# 其他\n\n黑暗森林之外\n", encoding="utf-8")
     (ark_server.vault / "笔记/读书二/三体二.md").parent.mkdir()

@@ -81,6 +81,9 @@ class ModelsResponse(BaseModel):
     object: str = "list"
     data: list[Model]
     external_mcp_errors: dict[str, list[str]] = Field(default_factory=dict)
+    # Extensions that are configured but not serving, by stable category. Without this they only
+    # reached the service log, so a host had no way to tell why a collect tool was missing.
+    extension_errors: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -100,6 +103,7 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         return ModelsResponse(
             data=[Model(id=config.chat_model)],
             external_mcp_errors=session_manager.external_mcp.connection_errors,
+            extension_errors=session_manager.core_server.extensions.failures(),
         )
 
     @router.post("/chat/completions")

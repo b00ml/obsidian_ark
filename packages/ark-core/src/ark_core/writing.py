@@ -20,7 +20,12 @@ def register(mcp: MCPServer, config: Config) -> None:
         mode: Literal["create", "overwrite", "append"],
         host: str = "unknown",
     ) -> str:
-        """Create, overwrite or append to a note. One git commit per call."""
+        """Create, overwrite or append to a note. One git commit per call.
+
+        Prefer `patch` when only part of an existing note changes: `overwrite` replaces the whole
+        body, so anything not repeated in `content` is lost. `create` refuses a note that already
+        exists; read it first and choose `patch` or `overwrite` deliberately.
+        """
 
         def check(target: Path) -> None:
             if mode == "create" and target.exists():

@@ -1,6 +1,6 @@
 # Ark v2 设计文档
 
-> 状态：设计基线 v0.9 · 2026-11-25 · 原 v0.5–v0.8 修订见 §14；Agent 专项优化已形成设计决策，尚未实施，见 §6.1 与 §14；数据待定项见 §14
+> 状态：设计基线 v0.9 · 2026-11-25 · 原 v0.5–v0.8 修订见 §14；Agent 专项优化见 §6.1，其中多数机制已「代码实现与自动测试通过」，逐项状态以 §6.1 的实施状态为准，目标宿主实机验收与参数标定仍待完成；数据待定项见 §14
 > 背景分析见 v1 仓库 `main/docs/research/重构/`
 
 ## 0. 定义
@@ -352,12 +352,18 @@ auto_approve = []             # 仅对明确审过的工具按名放行；不把
 enabled = ["tasks"]           # 不写或为空时不加载任何插件，Ark 照常可用
 data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一个子目录
 
-[agent]                       # 送模投影的窗口与阈值（见 §6.1）
+[agent]                       # 回环与送模投影的阈值（见 §6.1）
 standing_budget = 2000        # 首轮常驻层预算（估计 token）
 keep_recent_steps = 3         # 几步以内仍算近期，不折叠
 fold_char_threshold = 1500    # 超过多少字符的陈旧只读回执才折叠成存根
 max_tool_result_chars = 10000 # 单步回执上限，超出按结构裁剪
+tool_disclosure_threshold = 30 # 工具总数超过它才按组渐进披露；未设时取内置默认
+max_steps = 20                # 回环步数上限；到限做无工具收尾而非报错
+tool_timeout_seconds = 120    # 单次工具调用超时；超时按结果未知处理
+empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；0 关闭
 ```
+
+`[core] trace_keep_last`（默认 500）与 `[core] extension_start_timeout_seconds`（默认 60 秒）也在 `ark.toml` 的 `[core]` 表里，前者控制运行轨迹的滚动保留条数，后者是扩展子进程的启动预算。
 
 数字只是示例。两项预算分开计数，每日用量上限是两项之和。整份 `ark.toml` 由 ark-core 的 `load_config` 统一解析和校验，包括 `[plugins]`（`enabled` 名单与 `data_dir`）——它不属于 ark-agent；其中 `chat`、`[budget.agent]`、`[actions]`、`[plugins]` 的消费方是 ark-agent 的 serve 组合与插件宿主（M1 的 ark-core 只读 `vault`、`readonly`、`[core]`、`[model] extract`、`[model] extract_api_base` 和 `[budget.extract]`）。抽取需要的 API key 放在 vault 的 `.env`，`ark serve` 启动时把它载入进程环境；`.env` 里的 `ARK_TOKEN` 是 Core 的 Bearer token。
 
@@ -402,9 +408,9 @@ max_tool_result_chars = 10000 # 单步回执上限，超出按结构裁剪
 
 **不包含**：多 agent、planner、模式切换、任务状态机。
 
-### 6.1 Agent 专项优化（设计决策，尚未实施）
+### 6.1 Agent 专项优化（设计决策 + 实施状态）
 
-本节记录 2026-11-25 对 Agent 优化方案的设计决策。这里的“已确认”表示目标设计已对齐，不代表代码已实现、自动测试通过或宿主实机验收；当前运行行为仍以源码和验收记录为准。实现状态按 §12 的证据口径逐项更新，不把方案文本当成现状描述。
+本节记录 2026-11-25 对 Agent 优化方案的设计决策，随后逐项记录实施状态。这里的“已确认”表示目标设计已对齐；“代码实现与自动测试通过”表示有真实 `ark serve` 黑盒测试覆盖，但不代表目标宿主实机验收或真实部署已验证。实现状态按 §12 的证据口径逐项更新，不把方案文本当成现状描述。
 
 #### 架构边界与内核选型
 
@@ -594,7 +600,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 | `ctx.context` | 把文本发布为本插件数据目录的 `context.md`；内容未变不写入、不产生空快照。宿主维护已启用且声明发布、文件存在的插件清单，`resume` 把这些文件带进常驻层（§5.4），外部宿主同样可读 |
 | `ctx.startup` | 异步 `setup` 可在注册调度任务前用 `await ctx.startup(callback, summary=...)` 执行启动写入；回调在一次插件操作内运行，无写入不产生快照 |
 | `ctx.notify` | 首版仅投递到 Obsidian（不接 QQ、邮件、系统推送）。一次投递轮把生产者回调当前断言的记录合并进 `notifications.md` 的 pending/confirmed 状态：pending 只在生产者仍断言时存活（完成、删除、改期、撤销都按当前文件使其失效），confirmed 一经确认永久退役，按记录 id 去重。首次调用自动注册接收协议：`GET /v1/plugins/<name>/notifications` 投递前重问生产者（当前文件决定可投递什么），`POST` 按 id 确认并把回执写回同一笔记；没有确认不得记为送达，展示与确认之间崩溃允许同标识重投。撤销包含通知回执的快照可能使对应提醒重新待发（undo 说明已注明） |
-| `ctx.tools` | 注册工具进入共享服务注册表，和 Core 工具一起导出到 `/mcp`，工具名为 `<插件>_<工具>`（宿主里显示为 `mcp__<服务名>__<插件>_<工具>`）；同名冲突报错，不覆盖已有实现。回调经操作作用域包裹 |
+| `ctx.tools` | 注册工具进入共享服务注册表，和 Core 工具一起导出到 `/mcp`，工具名为 `<插件>_<工具>`（宿主里显示为 `mcp__<服务名>__<插件>_<工具>`）；同名冲突报错，不覆盖已有实现。必须声明 `side_effect`（`read`／`vault_write`／`external_write`），宿主的确认、只读并发与工具组披露都据此决定，没有默认值。回调经操作作用域包裹 |
 | `ctx.http` | 注册 `/v1/plugins/<name>/...` 下的路由（GET/POST/PUT/PATCH/DELETE），与 `/mcp` 共用端口、Bearer token 和 Host/Origin 规则；路由冲突报错。设置与通知的路由即由此机制提供 |
 | `ctx.call_tool` | 调用服务注册表中的一个工具——Core 工具或已加载采集扩展的工具（如 `article_fetch`、`bili_meta`），返回其文本结果。调用发生在调用方的操作作用域内，经 Core 写工具的写入并入当前操作快照（与 `ctx.vault` 写入同一规则），扩展工具不带上下文；工具不存在或工具报错时抛错并携带工具自身的错误文本，不伪造结果。这是插件使用自身数据目录之外能力的公开入口（collect 用它取回文章正文与视频字幕，并把摘要笔记写进 `收件箱/采集/`） |
 | `ctx.settings` | setup 时一次声明设置项（恰为 type/default/description，类型限 string/number/boolean），宿主自动提供 `GET/PUT /v1/plugins/<name>/settings`。值存本插件数据目录 `settings.md` 的 frontmatter，读取缺失或类型不符回退默认值；保存只更新提交键，其余 frontmatter 与正文保留；可手改、可在 ark-obsidian 自动生成的设置页里改，改动经 Core 写入、可撤销。程序不改写 `ark.toml` |

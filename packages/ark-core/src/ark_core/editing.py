@@ -148,6 +148,8 @@ def register(mcp: MCPServer, config: Config) -> None:
         `find` + `replace`: replace the one occurrence of `find`.
         `heading` + `content`: replace the content under a heading (give it as `Title` or
         `## Title` to pick a level); its subsections are kept.
+
+        Use this rather than `write` whenever the note keeps anything you are not rewriting.
         """
         by_text = find is not None and replace is not None
         by_heading = heading is not None and content is not None
@@ -165,9 +167,15 @@ def register(mcp: MCPServer, config: Config) -> None:
                 old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
             count = text.count(old)
             if count == 0:
-                raise ToolError(f"find text not found in {path}")
+                raise ToolError(
+                    f"find text not found in {path}. Read the note (or the part of it) and pass text "
+                    f"copied from the file exactly; a heading edit needs `heading` + `content` instead."
+                )
             if count > 1:
-                raise ToolError(f"find text matches {count} times in {path}; make it unique")
+                raise ToolError(
+                    f"find text matches {count} times in {path}; make it unique by including "
+                    f"surrounding lines, or use `heading` + `content` to replace a whole section."
+                )
             return text.replace(old, new)
 
         _edit(config, host, "patch", path, transform)

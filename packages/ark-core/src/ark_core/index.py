@@ -189,10 +189,11 @@ class Index:
 
     def _sync(self, db: sqlite3.Connection) -> None:
         known = {path: (rowid, mtime) for rowid, path, mtime in db.execute("SELECT rowid, path, mtime FROM notes")}
-        seen, changed, removed = set(), [], set(known)
+        seen, changed, removed, stamps = set(), [], set(known), {}
         for path, mtime in self._scan():
             seen.add(path)
             removed.discard(path)
+            stamps[path] = mtime
             if path in known and known[path][1] == mtime:
                 continue
             changed.append(path)
@@ -210,7 +211,9 @@ class Index:
             if path in known:
                 db.execute("DELETE FROM notes WHERE rowid = ?", (known[path][0],))
                 db.execute("DELETE FROM edges WHERE source = ?", (path,))
-            self._insert_note(db, path, known.get(path, (None, 0))[1], texts[path])
+            # Store the stamp just scanned, not the one the index held: writing the old value back
+            # made every note look changed forever, so each search re-read and re-inserted the vault.
+            self._insert_note(db, path, stamps[path], texts[path])
             self._put_edges(db, path, link_index, texts[path])
         for path in removed:
             db.execute("DELETE FROM notes WHERE rowid = ?", (known[path][0],))

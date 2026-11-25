@@ -7,6 +7,8 @@ import type { ArkSnapshotEvent, ChatMessage, SSEEvent, SessionRecord } from './c
 export interface ToolResult {
   ok: boolean;
   result: string;
+  /** How the call ended. `ok` alone cannot tell a proved failure from an unknown result. */
+  state?: 'ok' | 'failed' | 'not_run' | 'indeterminate';
   /** How long the tool ran, when the server reports it. */
   durationMs?: number;
 }
@@ -124,7 +126,15 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
       if (last && last.role === 'assistant' && 'toolCalls' in last) {
         const toolCalls = last.toolCalls.map((tc) =>
           tc.call_id === event.call_id
-            ? { ...tc, result: { ok: event.ok, result: event.result, durationMs: event.duration_ms } }
+            ? {
+                ...tc,
+                result: {
+                  ok: event.ok,
+                  state: event.state,
+                  result: event.result,
+                  durationMs: event.duration_ms,
+                },
+              }
             : tc
         );
         return {
