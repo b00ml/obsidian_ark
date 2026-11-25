@@ -148,7 +148,11 @@ daily_tokens = 100000
 
 @pytest.mark.anyio
 async def test_agent_stops_at_max_steps(tmp_path: Path, fake_model):
-    """Agent stops after max_steps even if model keeps calling tools."""
+    """Agent stops after max_steps even if model keeps calling tools.
+
+    Running out of steps is not an error any more: the turn spends its last model call on a
+    tool-less summary of what it already found, and the record says why it ended that way.
+    """
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "ark.toml").write_text(
@@ -162,21 +166,25 @@ chat_api_base = "{fake_model.api_base}"
 [budget.agent]
 session_tokens = 10000
 daily_tokens = 100000
-"""
+""",
+        encoding="utf-8",
     )
 
-    # Script: model keeps calling tools indefinitely
+    # Script: one search per step for every step the limit allows, then the wrap-up answer.
     fake_model.script = [
-        {
-            "tool_calls": [
-                {
-                    "id": f"call_{i}",
-                    "type": "function",
-                    "function": {"name": "mcp__ark-core__search", "arguments": f'{{"query": "test{i}"}}'},
-                }
-            ]
-        }
-        for i in range(30)  # More than max_steps
+        *[
+            {
+                "tool_calls": [
+                    {
+                        "id": f"call_{i}",
+                        "type": "function",
+                        "function": {"name": "mcp__ark-core__search", "arguments": f'{{"query": "test{i}"}}'},
+                    }
+                ]
+            }
+            for i in range(5)  # exactly max_steps, so the next request is the wrap-up
+        ],
+        {"content": "已经查到的先答到这里。"},
     ]
 
     config = load_config(vault / "ark.toml")
@@ -191,10 +199,17 @@ daily_tokens = 100000
     tool_call_events = [e for e in events if e["type"] == "ark.tool_call"]
     assert len(tool_call_events) <= 5
 
-    # Should have ark.error event for max_steps
-    error_events = [e for e in events if e["type"] == "ark.error"]
-    assert len(error_events) == 1
-    assert "max_steps" in error_events[0]["data"]["error"].lower()
+    # No error: the turn ends in an answer built from what it gathered.
+    assert [e for e in events if e["type"] == "ark.error"] == []
+    final_text = "".join(
+        e["data"]["choices"][0]["delta"].get("content", "")
+        for e in events
+        if e["type"] == "chat.completion.chunk" and e["data"]["choices"][0]["delta"]
+    )
+    assert "已经查到的先答到这里" in final_text
+    # The wrap-up request offered no tools, so the model could not start another round.
+    assert not fake_model.requests[-1].get("tools")
+    assert agent.max_steps == 5
 
 
 @pytest.mark.anyio

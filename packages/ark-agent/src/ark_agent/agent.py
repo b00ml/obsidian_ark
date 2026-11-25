@@ -26,7 +26,8 @@ from ark_agent.checkpoint import (
     tidy_input,
     written_paths,
 )
-from ark_agent.confirmation import needs_confirmation, PendingAction, side_effect_of
+from ark_agent.confirmation import LOCAL_TOOLS, needs_confirmation, PendingAction, side_effect_of
+from ark_agent.guard import DEFAULT_EMPTY_SEARCH_THRESHOLD, LoopGuard, reuse_message
 from ark_agent.projection import (
     DEFAULT_FOLD_CHAR_THRESHOLD,
     DEFAULT_KEEP_RECENT_STEPS,
@@ -109,6 +110,8 @@ def _parsed_arguments(raw: str) -> dict:
 
 
 DEFAULT_TOOL_TIMEOUT_SECONDS = 120.0
+#: How many model calls one turn may make (`[agent] max_steps`) when the caller names no limit.
+DEFAULT_MAX_STEPS = 20
 
 
 def tool_timeout_seconds(config: Config) -> float:
@@ -195,6 +198,9 @@ class TurnState:
     # The trusted registry's `_meta` per tool name (only `mcp__ark-core__*`), so a queued call
     # is confirmed by what its publisher declared, not by a prefix in its name.
     contracts: dict[str, dict | None] = field(default_factory=dict)
+    # What the last projection replaced, by call id. A receipt the model no longer holds is
+    # evidence the model does not have, so a repeat read of it must be allowed to run again.
+    folded: set[str] = field(default_factory=set)
 
 
 class Agent:
@@ -205,7 +211,7 @@ class Agent:
         config: Config,
         session_id: str,
         vault: Path,
-        max_steps: int = 20,
+        max_steps: int | None = None,
         install_dir: Path | None = None,
         usage_tracker: UsageTracker | None = None,
         run_log: RunLog | None = None,
@@ -221,7 +227,11 @@ class Agent:
         self.trace_mode = trace_mode or getattr(config, "trace_mode", "summary")
         self.session_id = session_id
         self.vault = vault
-        self.max_steps = max_steps
+        # An explicit argument wins; otherwise `[agent] max_steps`, then the module default. The
+        # ceiling is a calibrated parameter, not a constant buried in the loop.
+        self.max_steps = int(
+            max_steps or getattr(config, "agent_max_steps", None) or DEFAULT_MAX_STEPS
+        )
         self.messages: list[dict] = []  # Conversation history for checkpoint
         self._current_user = ""  # the user message this turn answers, for the session file
         # The projection's knobs (`[agent] keep_recent_steps / fold_char_threshold /
@@ -237,6 +247,13 @@ class Agent:
         )
         self.origins = Origins()  # call_id -> where that tool message came from, for folding
         self._turn_ordinal = 0  # how many turns this agent has run, so `past turn` is answerable
+        # Same-turn loop guard: which read calls already ran, and how many retrievals in a row
+        # came back empty (`[agent] empty_search_threshold`).
+        self.guard = LoopGuard(
+            empty_threshold=int(
+                getattr(config, "agent_empty_search_threshold", None) or DEFAULT_EMPTY_SEARCH_THRESHOLD
+            )
+        )
         # The arguments of the write calls this session made, so a checkpoint can name the paths
         # that changed instead of describing the conversation from memory.
         self._written_arguments: list[dict] = []
@@ -633,7 +650,7 @@ class Agent:
         }
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
-        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""
+        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""
         # Initialize or append conversation history
         if not self.messages:
             # First turn: initialize with all incoming messages
@@ -653,6 +670,7 @@ class Agent:
         self._current_user = last_user
         self._mount_slash_skill(last_user)
         self._turn_ordinal += 1  # every tool message this turn produces is younger than the last turn's
+        self.guard.begin_turn(self._turn_ordinal)  # a repeat in an earlier turn is not a loop
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
@@ -797,7 +815,10 @@ class Agent:
                 if event["type"] == "ark.error":
                     data = event["data"]
                     state.totals["error"] = data.get("message") or data.get("error")
-                    if not state.halted:  # an unknown result names the stop itself
+                    # An unknown result names the stop itself, and so does a reason the loop has
+                    # already decided on (out of steps, spent budget): a generic error must not
+                    # overwrite the more precise account of why the turn ended.
+                    if not state.halted and state.stop_reason == "completed":
                         state.stop_reason = "error"
                 yield event
             finished = True
@@ -888,7 +909,12 @@ class Agent:
                     }
 
                 if state.step >= self.max_steps:
-                    break
+                    # Out of steps. The turn does not throw away what it found: it either spends
+                    # one tool-less model call on a summary of the evidence, or reports the stage
+                    # it reached when the budget cannot pay for that call.
+                    async for event in self._finish_at_step_limit(state, conversation):
+                        yield event
+                    return
 
                 budget_error = self._budget_error()
                 if budget_error:
@@ -907,6 +933,9 @@ class Agent:
                 # What this request actually carries: the buffer, projected. The buffer itself
                 # (`conversation`, and `self.messages` behind it) keeps every raw receipt.
                 request_messages, projected = self._projection(conversation, step=state.step)
+                # What the model no longer holds as a body: a repeat read of one of these must be
+                # allowed to run, because a stub is an anchor, not evidence.
+                state.folded = {entry["call_id"] for entry in projected.get("folded", [])}
                 if state.trace is not None and state.step == 1:
                     # The trace's `prompt` is the view, not the buffer: a reader must see the same
                     # system area and folded stubs the model saw on this turn's first request.
@@ -1042,7 +1071,160 @@ class Agent:
                 # `tool_calls: []` and the provider rejected it.
                 state.queue = list(tool_calls)
 
-            yield {"type": "ark.error", "data": {"error": f"max_steps ({self.max_steps}) reached", "category": "max_steps"}}
+    #: What the model is told when the step limit is reached: answer from the evidence, do not gather
+    #: more. It is an instruction, not a tool-less prompt, because the schemas are withheld.
+    WRAP_UP = (
+        "步数已经用完了，不能再调用任何工具。请只根据上面已经拿到的结果，给出一份阶段性的收尾答复："
+        "1) 已经查到、可以确认的事实；2) 每条结论的出处（笔记路径、行号或外部来源）；"
+        "3) 还没有核实、或因为步数用尽没能完成的部分，以及下一步建议。"
+        "不要编造没有依据的内容；证据不足时明确说缺什么。"
+    )
+
+    async def _finish_at_step_limit(self, state: TurnState, conversation: list[dict]) -> AsyncIterator[dict]:
+        """End a turn that used every step: one tool-less summary, or an honest stage report.
+
+        The wrap-up call is checked against the same budget as every other call. When it is
+        allowed, the model answers from the evidence already in the conversation with no tool
+        schemas offered, so it cannot start another round of work; when it is not, the user is told
+        what the turn did reach rather than the work being discarded as an error.
+        """
+        budget_error = self._budget_error()
+        if budget_error:
+            state.stop_reason = "budget_exhausted"
+            yield budget_error
+            # The user is told what the turn did reach, in the same place an answer would appear:
+            # the work is not discarded as a bare error.
+            async for event in self._stream_text(state, self._stage_report(state)):
+                yield event
+            return
+        state.stop_reason = "max_steps_graceful"
+        self._sync_system_message(conversation)
+        conversation.append({"role": "user", "content": self.WRAP_UP})
+        request_messages, projected = self._projection(conversation, step=state.step)
+        state.folded = {entry["call_id"] for entry in projected.get("folded", [])}
+        started = perf_counter()
+        try:
+            response = await litellm.acompletion(
+                model=self.config.chat_model,
+                messages=request_messages,
+                tools=None,
+                stream=True,
+                api_base=self.config.chat_api_base,
+                api_key=None,
+                stream_options={"include_usage": True},
+            )
+            assistant_text = ""
+            step_usage = None
+            async for chunk in response:
+                if getattr(chunk, "usage", None):
+                    step_usage = chunk.usage
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                yield {
+                    "type": "chat.completion.chunk",
+                    "data": {
+                        "id": chunk.id,
+                        "object": "chat.completion.chunk",
+                        "created": chunk.created,
+                        "model": chunk.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": delta.model_dump(exclude_none=True),
+                                "finish_reason": chunk.choices[0].finish_reason,
+                            }
+                        ],
+                    },
+                }
+                if delta.content:
+                    assistant_text += delta.content
+        except Exception as e:
+            state.stop_reason = "error"
+            yield {"type": "ark.error", "data": {"error": f"model error: {str(e)}", "category": "model"}}
+            return
+        prompt = (step_usage.prompt_tokens or 0) if step_usage else 0
+        completion = (step_usage.completion_tokens or 0) if step_usage else 0
+        if step_usage:
+            state.totals["input"] += prompt
+            state.totals["output"] += completion
+            self.usage_tracker.add_tokens(self.session_id, prompt + completion)
+        state.last_step = {
+            "step": state.step,
+            "duration_ms": int((perf_counter() - started) * 1000),
+            "usage": {"prompt": prompt, "completion": completion},
+        }
+        if state.trace is not None:
+            state.trace.model_call(
+                round=state.step,
+                duration_ms=state.last_step["duration_ms"],
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                text=assistant_text,
+                view=request_messages,
+                projection=projected,
+            )
+        message = {"role": "assistant", "content": assistant_text}
+        conversation.append(message)
+        self.messages.append(message)
+        yield {
+            "type": "ark.snapshot",
+            "data": {
+                "session_id": self.session_id,
+                **state.last_step,
+                "totals": {"input": state.totals["input"], "output": state.totals["output"]},
+            },
+        }
+
+    def _stage_report(self, state: TurnState) -> str:
+        """What the turn actually reached, when the budget cannot pay for a summary call.
+
+        Every fact here comes from this turn's own records: the tools it ran, the writes it
+        attempted, and whether anything ended in doubt. The turn is not discarded as an error.
+        """
+        ran = [entry["tool"] for entry in state.tools if entry["ok"]]
+        failed = [entry["tool"] for entry in state.tools if not entry["ok"]]
+        lines = [f"步数上限（{self.max_steps} 步）已到，预算也不足，无法再调用模型做收尾总结。"]
+        if ran:
+            lines.append("这一步之前已经完成的只读查询与写入：" + "、".join(dict.fromkeys(ran)) + "。")
+        if failed:
+            lines.append("没有成功的调用：" + "、".join(dict.fromkeys(failed)) + "。")
+        if state.indeterminate:
+            lines.append("结果未知、需要核实的调用：" + "、".join(dict.fromkeys(state.indeterminate)) + "。")
+        if state.commit:
+            lines.append(f"本次已写入的文件已收束为快照 {state.commit['commit']}，可以一键撤销。")
+        lines.append("上面已完成的查询结果仍保存在会话缓冲与运行轨迹里，可以下一轮接着处理，或直接查看轨迹。")
+        return "\n".join(lines)
+
+    async def _stream_text(self, state: TurnState, text: str) -> AsyncIterator[dict]:
+        """Send text to the client as ordinary answer chunks, so it lands in the reply bubble.
+
+        A budget refusal is still reported as `ark.error`; what the turn reached is appended to the
+        answer itself, because that is where a reader looks for what the agent managed to do.
+        """
+        message = {"role": "assistant", "content": text}
+        state.conversation.append(message)
+        self.messages.append(message)
+        yield {
+            "type": "chat.completion.chunk",
+            "data": {
+                "id": f"chatcmpl-{state.turn_id}",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": self.config.chat_model or "",
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
+            },
+        }
+        yield {
+            "type": "chat.completion.chunk",
+            "data": {
+                "id": f"chatcmpl-{state.turn_id}",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": self.config.chat_model or "",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            },
+        }
 
     def _register_published(self, inprocess_tools: list[Tool]) -> None:
         """Tell the disclosure which groups the trusted registry and the external servers published.
@@ -1097,121 +1279,236 @@ class Agent:
             conversation.insert(0, {"role": "system", "content": rendered})
 
     async def _run_queue(self, state: TurnState, session) -> AsyncIterator[dict]:
-        """Run the queued tool calls in order; stop (paused) at the first one needing confirmation."""
+        """Run the queued tool calls; stop (paused) at the first one needing confirmation.
+
+        A step whose calls are all trusted, confirmation-free reads that are safe to run together
+        is dispatched as one concurrent batch; every other step runs its calls one at a time, in
+        order. Both paths settle their calls - events, receipts and records - in the original
+        `tool_calls` index order, so a client and the model see the same order either way.
+        """
+        if self._parallel_batch(state) is not None:
+            async for event in self._run_parallel(state, session):
+                yield event
+            return
         while state.queue:
-            tool_call = state.queue[0]
-            tool_name = tool_call["function"]["name"]
-            try:
-                arguments = json.loads(tool_call["function"]["arguments"])
-            except json.JSONDecodeError:
-                arguments = {}
-
-            decision, state.decided = state.decided, None
-            refused = None
-            if decision is None:
-                yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
-
-                # A tool whose group is not mounted is refused before the user is asked to
-                # approve it: the call can never run, so a confirmation card would ask for a
-                # decision that changes nothing - and for an outside write, would spend the
-                # user's attention on a function that is not even loaded.
-                if not self.disclosure.available(tool_name):
-                    refused = ToolOutcome(self.disclosure.missing_message(tool_name), FAILED)
-                elif needs_confirmation(
-                    tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)
-                ):
-                    pending = PendingAction(tool_name, arguments, tool_call["id"], state)
-                    self.pending_actions[pending.action_id] = pending
-                    self.watch_expiry(pending)
-                    state.paused = True
-                    yield {
-                        "type": "ark.pending_action",
-                        "data": {
-                            "action_id": pending.action_id,
-                            "tool": tool_name,
-                            "arguments": arguments,
-                            # The card leads with this sentence; the raw arguments stay folded.
-                            "summary": describe_action(tool_name, arguments),
-                        },
-                    }
+            async for event in self._run_one(state, session):
+                yield event
+                if state.paused or state.halted:
                     return
 
-            state.queue.pop(0)
-            call_started = perf_counter()
-            if refused is not None:
-                outcome = refused
-            elif decision == "reject":
-                outcome = ToolOutcome(REJECTED_TEXT, NOT_RUN)
-            else:
-                outcome = await self._execute_tool(state, session, tool_name, arguments)
-            result_text, result_state = outcome.text, outcome.state
-            self._note_thread_rev(tool_name, arguments, result_text, outcome.success)
-            self._note_written(state, tool_name, arguments, outcome.success)
-            tool_duration = int((perf_counter() - call_started) * 1000)
-            self.run_log.record_tool_call(state.turn_id, tool_name, arguments, outcome.success)
-            state.tools.append({"tool": tool_name, "ok": outcome.success})
-            # Where this receipt came from: the projection needs the age, the arguments and Core's
-            # `_meta` to decide between a stub, a navigation header and the raw body. It is kept on
-            # the agent, not on the turn, because a later turn still has to tell how old it is.
-            self.origins.record(
-                tool_call["id"],
-                turn=self._turn_ordinal,
+    def _parallel_batch(self, state: TurnState) -> list[tuple[dict, dict]] | None:
+        """The step's calls, when the whole batch may run at once; None means strictly serial.
+
+        Concurrency is a property of the whole batch, never of one call inside it: a batch that
+        contains any write, any call that would need a confirmation card, any tool the trusted
+        registry did not declare `read`, or one of this process's own meta tools keeps every call
+        in it strictly ordered. A resumed call (`state.decided`) is serial for the same reason:
+        the user's decision is about that one call, and the write it approves must land first.
+        """
+        if state.decided is not None or len(state.queue) < 2:
+            return None
+        batch: list[tuple[dict, dict]] = []
+        for tool_call in state.queue:
+            tool_name = tool_call["function"]["name"]
+            if not self.disclosure.available(tool_name):
+                return None
+            if tool_name in LOCAL_TOOLS:  # a Skill load or a group activation changes the surface
+                return None
+            if needs_confirmation(tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)):
+                return None
+            if side_effect_of(tool_name, state.contracts.get(tool_name)) != contract.READ:
+                return None
+            batch.append((tool_call, _parsed_arguments(tool_call["function"]["arguments"])))
+        return batch
+
+    async def _run_parallel(self, state: TurnState, session) -> AsyncIterator[dict]:
+        """Dispatch one all-read batch together, then settle it in the order it was asked for."""
+        batch = self._parallel_batch(state) or []
+        state.queue = []
+        for tool_call, arguments in batch:
+            yield {
+                "type": "ark.tool_call",
+                "data": {"tool": tool_call["function"]["name"], "arguments": arguments, "call_id": tool_call["id"]},
+            }
+        # A repeated read that may reuse an earlier receipt is decided before anything runs: the
+        # batch cannot see its own results, and the ones it can see are fixed at dispatch time.
+        reusable = [
+            self.guard.reusable(
+                tool_call["function"]["name"],
+                arguments,
                 step=state.step,
+                side_effect=contract.READ,
+                folded=state.folded,
+            )
+            for tool_call, arguments in batch
+        ]
+        running = [
+            self._timed_tool(state, session, tool_call["function"]["name"], arguments)
+            for (tool_call, arguments), attempt in zip(batch, reusable)
+            if attempt is None
+        ]
+        settled = iter(await asyncio.gather(*running) if running else [])
+        for (tool_call, arguments), attempt in zip(batch, reusable):
+            if attempt is not None:
+                outcome, duration_ms = ToolOutcome(reuse_message(attempt), NOT_RUN), 0
+            else:
+                outcome, duration_ms = next(settled)
+            event = self._settle(state, tool_call, arguments, outcome, duration_ms)
+            yield event
+            if outcome.state == INDETERMINATE:
+                # A read changes nothing, so the batch goes on; the doubt stays on record.
+                state.indeterminate.append(tool_call["function"]["name"])
+
+    async def _timed_tool(
+        self, state: TurnState, session, tool_name: str, arguments: dict
+    ) -> tuple[ToolOutcome, int]:
+        """Run one tool call and time it, so a concurrent batch can record the same numbers."""
+        started = perf_counter()
+        outcome = await self._execute_tool(state, session, tool_name, arguments)
+        return outcome, int((perf_counter() - started) * 1000)
+
+    async def _run_one(self, state: TurnState, session) -> AsyncIterator[dict]:
+        """Run (or resume) the head of the queue as one call, then settle it.
+
+        A call whose group is not mounted is refused before the user is asked to approve it: the
+        call can never run, so a confirmation card would ask for a decision that changes nothing -
+        and for an outside write, would spend the user's attention on a function that is not even
+        loaded. The same refusal happens before a repeated read is answered from the earlier
+        receipt, because a tool the model cannot call must not look like it ran.
+        """
+        tool_call = state.queue[0]
+        tool_name = tool_call["function"]["name"]
+        arguments = _parsed_arguments(tool_call["function"]["arguments"])
+
+        decision, state.decided = state.decided, None
+        refused = None
+        if decision is None:
+            yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
+
+            if not self.disclosure.available(tool_name):
+                refused = ToolOutcome(self.disclosure.missing_message(tool_name), FAILED)
+            elif needs_confirmation(
+                tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)
+            ):
+                pending = PendingAction(tool_name, arguments, tool_call["id"], state)
+                self.pending_actions[pending.action_id] = pending
+                self.watch_expiry(pending)
+                state.paused = True
+                yield {
+                    "type": "ark.pending_action",
+                    "data": {
+                        "action_id": pending.action_id,
+                        "tool": tool_name,
+                        "arguments": arguments,
+                        # The card leads with this sentence; the raw arguments stay folded.
+                        "summary": describe_action(tool_name, arguments),
+                    },
+                }
+                return
+
+        state.queue.pop(0)
+        started = perf_counter()
+        if refused is not None:
+            outcome = refused
+        elif decision == "reject":
+            outcome = ToolOutcome(REJECTED_TEXT, NOT_RUN)
+        else:
+            side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
+            reuse = self.guard.reusable(
+                tool_name, arguments, step=state.step, side_effect=side_effect, folded=state.folded
+            )
+            outcome = (
+                ToolOutcome(reuse_message(reuse), NOT_RUN)
+                if reuse is not None
+                else await self._execute_tool(state, session, tool_name, arguments)
+            )
+        yield self._settle(state, tool_call, arguments, outcome, int((perf_counter() - started) * 1000))
+        if outcome.state == INDETERMINATE:
+            # Nobody knows whether this call took effect, so the call itself is never resent.
+            # An outside write ends the turn: the user has to verify the target system before
+            # anything else happens. A vault write lets the model go on with what the
+            # operation observed, which is why it was asked to read the real file first. A
+            # read changes nothing, so only the tool's own text records the doubt.
+            state.indeterminate.append(tool_name)
+            state.queue.clear()
+            if side_effect_of(tool_name, state.contracts.get(tool_name)) == contract.EXTERNAL_WRITE:
+                state.stop_reason = "tool_indeterminate"
+                state.halted = True
+                yield {
+                    "type": "ark.error",
+                    "data": {
+                        "code": "tool_indeterminate",
+                        "category": "tool",
+                        "message": outcome.text,
+                        "tool": tool_name,
+                    },
+                }
+
+    def _settle(
+        self, state: TurnState, tool_call: dict, arguments: dict, outcome: ToolOutcome, duration_ms: int
+    ) -> dict:
+        """Record one finished call everywhere it belongs, and return its `ark.tool_result` event.
+
+        The receipt the model reads is the receipt the buffer keeps, plus - after enough empty
+        retrievals in a row - the guidance to shorten or re-tag the query. The emptiness is judged
+        on the tool's own answer, before that guidance is attached.
+        """
+        tool_name = tool_call["function"]["name"]
+        side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
+        self.guard.record(
+            tool_name,
+            arguments,
+            call_id=tool_call["id"],
+            step=state.step,
+            succeeded=outcome.success,
+            text=outcome.text,
+            side_effect=side_effect,
+        )
+        hint = self.guard.empty_hint()
+        result_text = f"{outcome.text}\n\n{hint}" if hint else outcome.text
+        self._note_thread_rev(tool_name, arguments, result_text, outcome.success)
+        self._note_written(state, tool_name, arguments, outcome.success)
+        self.guard.note_write(side_effect in (contract.VAULT_WRITE, contract.EXTERNAL_WRITE) and outcome.success)
+        self.run_log.record_tool_call(state.turn_id, tool_name, arguments, outcome.success)
+        state.tools.append({"tool": tool_name, "ok": outcome.success})
+        # Where this receipt came from: the projection needs the age, the arguments and Core's
+        # `_meta` to decide between a stub, a navigation header and the raw body. It is kept on
+        # the agent, not on the turn, because a later turn still has to tell how old it is.
+        self.origins.record(
+            tool_call["id"],
+            turn=self._turn_ordinal,
+            step=state.step,
+            tool=tool_name,
+            arguments=arguments,
+            meta=outcome.meta,
+        )
+        if state.trace is not None:
+            state.trace.tool_result(
+                state.trace_step,
+                call_id=tool_call["id"],
                 tool=tool_name,
                 arguments=arguments,
-                meta=outcome.meta,
+                result=result_text,
+                success=outcome.success,
+                duration_ms=duration_ms,
+                state=outcome.state,
             )
-            if state.trace is not None:
-                state.trace.tool_result(
-                    state.trace_step,
-                    call_id=tool_call["id"],
-                    tool=tool_name,
-                    arguments=arguments,
-                    result=result_text,
-                    success=outcome.success,
-                    duration_ms=tool_duration,
-                    state=result_state,
-                )
-
-            yield {
-                "type": "ark.tool_result",
-                "data": {
-                    "tool": tool_name,
-                    "call_id": tool_call["id"],
-                    # `ok` is what the panel colours and counts; `state` is the finer distinction
-                    # (an unknown result is neither a success nor a proved failure).
-                    "ok": outcome.success,
-                    "state": result_state,
-                    "result": result_text,
-                    "duration_ms": tool_duration,
-                },
-            }
-
-            tool_result = {"role": "tool", "tool_call_id": tool_call["id"], "content": result_text}
-            state.results.append(tool_result)
-            self.messages.append(tool_result)  # Track in history for checkpoint
-
-            if result_state == INDETERMINATE:
-                # Nobody knows whether this call took effect, so the call itself is never resent.
-                # An outside write ends the turn: the user has to verify the target system before
-                # anything else happens. A vault write lets the model go on with what the
-                # operation observed, which is why it was asked to read the real file first. A
-                # read changes nothing, so only the tool's own text records the doubt.
-                state.indeterminate.append(tool_name)
-                state.queue.clear()
-                if side_effect_of(tool_name, state.contracts.get(tool_name)) == contract.EXTERNAL_WRITE:
-                    state.stop_reason = "tool_indeterminate"
-                    state.halted = True
-                    yield {
-                        "type": "ark.error",
-                        "data": {
-                            "code": "tool_indeterminate",
-                            "category": "tool",
-                            "message": result_text,
-                            "tool": tool_name,
-                        },
-                    }
-                    return
+        tool_result = {"role": "tool", "tool_call_id": tool_call["id"], "content": result_text}
+        state.results.append(tool_result)
+        self.messages.append(tool_result)  # Track in history for checkpoint
+        return {
+            "type": "ark.tool_result",
+            "data": {
+                "tool": tool_name,
+                "call_id": tool_call["id"],
+                # `ok` is what the panel colours and counts; `state` is the finer distinction
+                # (an unknown result is neither a success nor a proved failure).
+                "ok": outcome.success,
+                "state": outcome.state,
+                "result": result_text,
+                "duration_ms": duration_ms,
+            },
+        }
 
     async def _execute_tool(
         self, state: TurnState, session, tool_name: str, arguments: dict
