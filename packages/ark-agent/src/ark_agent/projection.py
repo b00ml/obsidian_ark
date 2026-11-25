@@ -157,9 +157,9 @@ def stub(tool: str, arguments: dict, content: str, meta: dict | None) -> str:
     if arguments:
         rendered = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
         lines.append(f"- 参数：{_cap(rendered, ARGUMENTS_CHARS)}")
-    anchors = _json_anchors(content)
-    lines.extend(anchors)
-    lines.append(f"需要正文时按上面的参数重新调用 {short}（read 可用 range 只取需要的行段）。")
+    lines.extend(_json_anchors(content))
+    retry = "按上面的参数重新调用；read 还可以用 range 只取需要的行段" if short == "read" else "按上面的参数重新调用"
+    lines.append(f"需要正文时{retry}。")
     return "\n".join(lines)
 
 
