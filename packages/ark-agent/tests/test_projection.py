@@ -135,6 +135,41 @@ async def test_a_long_read_from_a_past_turn_reaches_the_model_as_a_stub(tmp_path
 
 
 @pytest.mark.anyio
+async def test_a_read_inside_one_turn_stays_whole_until_the_recent_window_passes(
+    tmp_path: Path, fake_model
+):
+    """`keep_recent_steps` is a step window, not only a turn boundary.
+
+    In one long turn the model reads a note, then takes more steps. With
+    `keep_recent_steps = 1`, the very next step still sees the body; two steps later it is a stub.
+    """
+    vault, config = make_vault(
+        tmp_path,
+        fake_model.api_base,
+        agent_table="fold_char_threshold = 200\nkeep_recent_steps = 1",
+    )
+    (vault / "长笔记.md").write_text(LONG_NOTE, encoding="utf-8")
+    fake_model.script = [
+        read("c1", "长笔记.md"),
+        read("c2", "长笔记.md", range=[1, 1]),
+        read("c3", "长笔记.md", range=[2, 2]),
+        {"content": "都读完了。"},
+    ]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "读几行长笔记")
+
+    # Step 2 is one step after the read: inside the window.
+    assert "第 1 段记录" in tool_content(fake_model.requests[1], "c1")
+    # Step 3 is two steps after it: outside the window, so the body is a stub.
+    later = tool_content(fake_model.requests[2], "c1")
+    assert "已折叠" in later
+    assert "第 1 段记录" not in later
+    # The read that just ran (step 2) is still whole in that same request.
+    assert "第 1 行：方舟计划" in tool_content(fake_model.requests[2], "c2")
+
+
+@pytest.mark.anyio
 async def test_a_write_receipt_and_a_short_read_are_never_folded(tmp_path: Path, fake_model):
     """Only stale *read* receipts fold: a write is the evidence something happened, and a short
     receipt costs nothing. Both reach the later request as they were."""
