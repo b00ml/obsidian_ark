@@ -87,7 +87,7 @@ parent: null
 后端入口为 `setup(ctx)`：
 
 - `ctx.vault.paths()/relative/read/write/set_props`：只能读写本插件数据目录内的 Markdown。`paths()` 列出目录内笔记的 vault 相对路径（用于打开与展示）；`read`、`write`、`set_props` 的 `path` 是本插件目录内的相对路径；`write` 与 `set_props` 返回写入笔记的 vault 相对路径（前端展示直接用它，不要反拼数据目录前缀）；`relative()` 把 vault 相对路径转成插件相对路径。写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
-- `ctx.tools(name, callback, description=..., readonly=False)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。
+- `ctx.tools(name, callback, *, description, side_effect)`：注册 MCP 工具，自动加插件名前缀，同名冲突报错。`side_effect` 必填，取 `read`、`vault_write` 或 `external_write`：宿主据此决定是否弹确认卡片、能否参与只读并发，没有默认值——插件不声明自己的工具做什么，就不会被当作无害工具放行。
 - `ctx.call_tool(name, arguments)`：调用服务注册表中的一个工具——Core 工具或已加载采集扩展的工具（如 `article_fetch`）——在调用方的操作作用域内执行并返回其文本结果；经 Core 写工具的写入并入当前操作快照，与 `ctx.vault` 写入同一规则。工具不存在或工具报错时抛错并携带工具自身的错误文本，不伪造结果。两个稳定错误文本是公开合同，插件代码可以依赖：工具缺失统一报 `unknown tool: <name>`（可按它探测扩展是否启用），Core `read` 读不存在的笔记统一报 `note not found: <path>`（经 `ctx.vault.read` 抛出时携带同一文本）；其余错误文本属工具自身，原样透传、不承诺稳定。
 - `ctx.http(path, callback, method="GET")`：注册 `/v1/plugins/<name>/...` 下的路由，路由冲突报错。
 - `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存本插件 `scheduler.md`，且只在运行实际产生了写入、距上次记录 ≥ 60 分钟、或优雅退出收束时写盘——安静分钟零提交；优雅退出不收束有过失败运行的注册（失败窗口的游标不动），丢失的窗口在重启后合并补跑一次（幂等）。

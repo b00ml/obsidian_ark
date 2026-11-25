@@ -18,6 +18,7 @@ from typing import TypedDict
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.editing import _yaml_value
 from ark_core.history import WRITE_LOCK, commit_paths, one_line
@@ -227,7 +228,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         with path.open("a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def remember(
         text: str,
         kind: str,
@@ -264,7 +265,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             return f"remembered {memory_id} (inferred): a candidate to replace {supersedes}, which stays in force until this one is confirmed"
         return f"remembered {memory_id} (inferred)"
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def search_memory(
         query: str | None = None, status: str | None = None, kind: str | None = None, via: str | None = None, limit: int = 20
     ) -> list[MemoryHit]:
@@ -295,7 +296,7 @@ def register(mcp: MCPServer, config: Config) -> None:
     def state(fields: dict[str, str], text: str) -> dict[str, str | None]:
         return {"status": fields["status"], "text": text, "quote": fields.get("quote")}
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def confirm(id: str, quote: str | None = None, host: str = "unknown") -> str:
         """Mark an `inferred` memory as `confirmed`, and log it with `via` set to `host`.
 
@@ -326,7 +327,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             commit_paths(config, host, "confirm", id, rels, apply)
         return f"confirmed {id}" + (f"; deleted the entry it replaced, {old}" if replaced else "")
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def edit(id: str, text: str | None = None, status: str | None = None, host: str = "unknown") -> str:
         """Change a memory's text in place, or downgrade it with `status="inferred"`.
 
@@ -358,7 +359,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             commit_paths(config, host, "edit", id, [_entry_rel(id), FEEDBACK_REL], apply)
         return f"edited {id}" + (" (downgraded to inferred)" if downgrade else "")
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def forget(id: str, host: str = "unknown") -> str:
         """Delete a memory so it is no longer used; the reply states what is not erased."""
         host = one_line(host, "host")

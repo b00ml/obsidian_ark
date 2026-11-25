@@ -14,6 +14,7 @@ from typing import Any, Callable
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.index import Index
 from ark_core.memory import MemoryIndex, _parse
@@ -143,7 +144,7 @@ def register(mcp: MCPServer, config: Config) -> None:
     notes = Index(config.vault)
     memories = MemoryIndex(config.vault)
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def recall(query: str, budget: int = 4000) -> dict[str, Any]:
         """Look up the user's own preferences and past decisions: searches long-term memory and notes together.
 

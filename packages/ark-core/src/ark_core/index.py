@@ -14,6 +14,7 @@ from typing import TypedDict
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.paths import PathGuardError, resolve_in_vault
 
@@ -175,7 +176,7 @@ def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
 def register(mcp: MCPServer, config: Config) -> None:
     index = Index(config.vault)
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def search(
         query: str, path: str | None = None, tags: list[str] | None = None, limit: int = 10
     ) -> list[Hit]:

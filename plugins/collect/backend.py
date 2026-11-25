@@ -1379,7 +1379,7 @@ async def setup(ctx):
         "Returns entry (id, title, status, note_path, error, etc.) and created. The same source "
         "returns its existing entry with created=false without processing it again. Report success "
         "only if entry.status is success; report entry.error on failure. For pending/processing, "
-        "use collect_status with entry.id to check later."))
+        "use collect_status with entry.id to check later."), side_effect="vault_write")
 
     async def status(id: str) -> dict:
         entry_id = (id or "").strip()
@@ -1393,7 +1393,7 @@ async def setup(ctx):
     ctx.tools("status", status, description=(
         "Read one Collect entry by its id, including its current status and error. Read only; "
         "does not start or retry processing. Use after collect_submit returns pending or "
-        "processing, or when the user asks about a known entry."), readonly=True)
+        "processing, or when the user asks about a known entry."), side_effect="read")
 
     async def http_templates(request):
         # The list presets the folder first: a fresh vault answers with the two defaults

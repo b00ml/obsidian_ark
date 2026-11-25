@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ark_core import context
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.extract import extract
 from ark_core.history import WRITE_LOCK, commit_paths, head_commit, one_line
@@ -121,7 +122,7 @@ def register(mcp: MCPServer, config: Config, context_sources: context.ContextSou
     def pending_dir(slug: str) -> Path:
         return config.vault / THREADS_DIR / f"{slug}.pending"
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def checkpoint(
         thread: str,
         state_patch: dict[str, str] | None = None,
@@ -270,12 +271,12 @@ def register(mcp: MCPServer, config: Config, context_sources: context.ContextSou
             )
         return sorted(found, key=lambda t: t["updated"], reverse=True)
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def threads(status: Status = "active") -> list[dict[str, str]]:
         """List thread files with the given status (default active): slug, title, status, last update time, the host that saved it and `pending`, the number of pending updates waiting to be merged."""
         return listing(status)
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def resume(thread: str | None = None, budget: int = 2000) -> dict[str, Any]:
         """Get the saved progress of a thread and its `rev`. Without `thread`: the only active thread, or just a `candidates` list when several are active (ask the user which one), or an empty checkpoint when none is. Always carries the confirmed long-term `memory` and, within what is left of `budget`, the enabled plugins' context texts. Within `budget` estimated tokens: memory is cut first, then the checkpoint (its sections, the pending updates and the candidate list all count), then the plugin contexts; `truncated` names what was cut."""
         empty: dict[str, Any] = {"thread": None, "state": None, "rev": None, "candidates": []}

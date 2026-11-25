@@ -74,6 +74,9 @@ class TurnState:
     trace_step: dict | None = None  # the step record the queued tool calls belong to
     last_step: dict = field(default_factory=dict)  # {step, duration_ms, usage} of the model call just made
     tools: list[dict] = field(default_factory=list)  # {tool, ok} of the calls this turn ran, for the session file
+    # The trusted registry's `_meta` per tool name (only `mcp__ark-core__*`), so a queued call
+    # is confirmed by what its publisher declared, not by a prefix in its name.
+    contracts: dict[str, dict | None] = field(default_factory=dict)
 
 
 class Agent:
@@ -450,6 +453,13 @@ Respond with JSON only:
             await session.initialize()
             inprocess_tools = await session.list_tools()
 
+            # The trusted registry's declaration for every tool it publishes, keyed by the name
+            # the model sees. Anything absent from here was declared by an external server, so
+            # it is never trusted: see `ark_agent.confirmation`.
+            state.contracts = {
+                f"mcp__ark-core__{tool.name}": tool.meta for tool in inprocess_tools.tools
+            }
+
             # Connect external MCP servers
             await self.external_mcp.connect_servers_in_stack(stack)
 
@@ -620,7 +630,9 @@ Respond with JSON only:
             if decision is None:
                 yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
-                if needs_confirmation(tool_name, list(self.config.auto_approve)):
+                if needs_confirmation(
+                    tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)
+                ):
                     pending = PendingAction(tool_name, arguments, tool_call["id"], state)
                     self.pending_actions[pending.action_id] = pending
                     self.watch_expiry(pending)

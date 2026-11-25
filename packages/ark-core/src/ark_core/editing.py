@@ -9,6 +9,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.history import commit_write
 from ark_core.paths import PathGuardError
@@ -133,7 +134,7 @@ def set_frontmatter(text: str, props: dict[str, object], path: str) -> str:
 
 
 def register(mcp: MCPServer, config: Config) -> None:
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def patch(
         path: str,
         find: str | None = None,
@@ -172,7 +173,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         _edit(config, host, "patch", path, transform)
         return f"patched {path}"
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def set_props(path: str, props: dict[str, Any], host: str = "unknown") -> str:
         """Set frontmatter properties of a note; other fields and the body are kept. One git commit per call."""
         if not props:

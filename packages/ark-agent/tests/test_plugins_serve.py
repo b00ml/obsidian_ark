@@ -179,15 +179,15 @@ def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, m
         "broken": """def setup(ctx):
     def answer() -> str:
         return 'should have been disposed'
-    ctx.tools('answer', answer, description='probe')
+    ctx.tools('answer', answer, description='probe', side_effect='read')
     ctx.http('/probe', lambda request: {'leaked': True})
-    ctx.tools('answer', answer, description='duplicate')
+    ctx.tools('answer', answer, description='duplicate', side_effect='read')
 """,
         "incompatible": "raise RuntimeError('incompatible code executed')",
         "healthy": """def setup(ctx):
     def answer() -> str:
         return 'healthy'
-    ctx.tools('answer', answer, description='probe', readonly=True)
+    ctx.tools('answer', answer, description='probe', side_effect='read')
 """,
         "tasks": "raise RuntimeError('duplicate code executed')",
         "malformed": "raise RuntimeError('malformed code executed')",

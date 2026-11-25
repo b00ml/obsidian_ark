@@ -15,6 +15,7 @@ from urllib.parse import quote, unquote
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.history import commit_paths
 from ark_core.paths import PathGuardError, resolve_for_write, resolve_in_vault
@@ -194,7 +195,7 @@ def rewrite_links(old: Index, new: Index, source: str, text: str, src: str, dst:
 
 
 def register(mcp: MCPServer, config: Config) -> None:
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def links(path: str) -> str:
         """Outgoing links and backlinks of a note, as JSON `{"outgoing": [...], "backlinks": [...]}` of vault-relative paths."""
         try:
@@ -211,7 +212,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         return json.dumps({"outgoing": result_out, "backlinks": backlinks}, ensure_ascii=False)
 
 
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def move(src: str, dst: str, host: str = "unknown") -> str:
         """Move or rename a note and re-point every link to it. One git commit, so one undo restores everything."""
         try:
