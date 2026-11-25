@@ -14,23 +14,89 @@ import litellm
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Tool
 
-from ark_agent.confirmation import needs_confirmation, PendingAction
-from ark_agent.skills import discover_skills, load_skill
+from ark_agent.checkpoint import (
+    OrganiseError,
+    Organised,
+    OrganiseSkipped,
+    excerpt_of,
+    organising_prompt,
+    organising_target,
+    parse_organised,
+    parse_receipt,
+    tidy_input,
+    written_paths,
+)
+from ark_agent.confirmation import needs_confirmation, PendingAction, side_effect_of
+from ark_agent.projection import (
+    DEFAULT_FOLD_CHAR_THRESHOLD,
+    DEFAULT_KEEP_RECENT_STEPS,
+    DEFAULT_MAX_TOOL_RESULT_CHARS,
+    Origins,
+    Policy,
+    envelope,
+    fold,
+)
+from ark_agent.skills import discover_skills, load_skill, toolsets_of
 from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
-from ark_agent.system import SystemPrompt, mounted_skills, skill_index
-from ark_core import history, session_store
+from ark_agent.system import (
+    DEFAULT_PLANNING_CONVENTION,
+    SystemPrompt,
+    mounted_skills,
+    skill_index,
+    tool_group_summary,
+)
+from ark_agent.toolsets import ToolDisclosure, read_published
+from ark_core import contract, history, session_store
 from ark_core.config import Config
 from ark_core.describe import describe_action
+from ark_core.extract import call_metered
 from ark_core.inprocess import connect_inprocess
 from ark_core.server import ArkServer
 
 from .external_mcp import ExternalMCPManager
 from .run_log import RunLog
-from .trace import TraceRecorder
+from ark_agent.trace import DEFAULT_KEEP_LAST as DEFAULT_TRACE_KEEP_LAST
+from ark_agent.trace import TraceRecorder
 from .usage import UsageTracker
 
 
 REJECTED_TEXT = "用户拒绝执行"
+# The host name every agent save carries: it is what `updated_by` and the commit source record.
+HOST = "ark-agent"
+
+# How a tool call ended. "ok" and "failed" are proved; "not_run" means no call was made at all;
+# "indeterminate" means the call was made and nobody knows whether it took effect.
+OK = "ok"
+FAILED = "failed"
+NOT_RUN = "not_run"
+INDETERMINATE = "indeterminate"
+
+
+def _is_error(result) -> bool:
+    """Whether a tool result reports a failure.
+
+    The client-side result type exposes `is_error`; the alias spelling is read too so a
+    differently-versioned client cannot make every failure look like a success.
+    """
+    return bool(getattr(result, "is_error", None) or getattr(result, "isError", False))
+
+
+@dataclass
+class ToolOutcome:
+    """One tool call's result text and whether it is known to have happened.
+
+    `meta` is the `_meta` the tool published alongside its text (Core's `read` puts its line
+    navigation there), which the projection renders for the model.
+    """
+
+    text: str
+    state: str = OK
+    meta: dict | None = None
+
+    @property
+    def success(self) -> bool:
+        return self.state == OK
+
 
 
 def _parsed_arguments(raw: str) -> dict:
@@ -40,6 +106,44 @@ def _parsed_arguments(raw: str) -> dict:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+DEFAULT_TOOL_TIMEOUT_SECONDS = 120.0
+
+
+def tool_timeout_seconds(config: Config) -> float:
+    """How long one tool call may take (`[agent] tool_timeout_seconds`).
+
+    Not a failure threshold for the calling code: exceeding it means the call's outcome is
+    unknown, which is a different thing from an error the tool reported itself.
+    """
+    configured = getattr(config, "agent_tool_timeout_seconds", None)
+    return float(configured) if configured else DEFAULT_TOOL_TIMEOUT_SECONDS
+
+
+def _vault_write_unknown(tool: str, arguments: dict, written: list[str]) -> str:
+    """What the model is told when a vault write may or may not have happened."""
+    lines = [f"工具 {tool} 调用超时，结果未知：这次写入可能已经发生，也可能没有，不得自动重放。"]
+    located = sorted({*written, *([str(arguments["path"])] if isinstance(arguments.get("path"), str) else [])})
+    if located:
+        lines.append("本次操作已记录到写入路径：" + "、".join(located) + "。")
+    else:
+        lines.append("本次操作没有记录到任何已写入路径，但这不是没有写入的证据。")
+    lines.append(
+        "请先调用 read 或查看快照核实这些文件的真实内容，再决定下一步。"
+        "已记录到路径只证明观测到这些路径被写过，不证明整项操作已完整完成，"
+        "也不证明取消后在途工作已停止。"
+    )
+    return "\n".join(lines)
+
+
+def _external_write_unknown(tool: str) -> str:
+    """What the user is told when an outside write may or may not have happened."""
+    return (
+        f"外部写工具 {tool} 调用超时，结果未知：该动作可能已在目标系统生效，也可能没有。"
+        "本轮已立即停止，不会自动重发。请到目标系统人工核实实际结果，再决定是否重新发起。"
+    )
+
 
 
 def _skills_root() -> Path:
@@ -76,6 +180,18 @@ class TurnState:
     trace_step: dict | None = None  # the step record the queued tool calls belong to
     last_step: dict = field(default_factory=dict)  # {step, duration_ms, usage} of the model call just made
     tools: list[dict] = field(default_factory=list)  # {tool, ok} of the calls this turn ran, for the session file
+    # Why the turn ended: `completed`, `cancelled`, `error` or `tool_indeterminate`. Recorded in
+    # both the session file and the trace, so a reconnecting client can tell what it missed.
+    stop_reason: str = "completed"
+    # Tools whose call may or may not have taken effect, in call order. Not a stop reason by
+    # itself: a repeatable read leaves nothing behind, and a vault write whose result is unknown
+    # lets the turn go on. Recorded so the evidence shows the doubt even on a finished turn.
+    indeterminate: list[str] = field(default_factory=list)
+    # Set when an outside write may or may not have happened: the turn stops before any further
+    # model or tool call, and nothing is retried.
+    halted: bool = False
+    # The snapshot this turn's writes were committed as, once it is closed; 0 files means none.
+    commit: dict | None = None
     # The trusted registry's `_meta` per tool name (only `mcp__ark-core__*`), so a queued call
     # is confirmed by what its publisher declared, not by a prefix in its name.
     contracts: dict[str, dict | None] = field(default_factory=dict)
@@ -108,6 +224,22 @@ class Agent:
         self.max_steps = max_steps
         self.messages: list[dict] = []  # Conversation history for checkpoint
         self._current_user = ""  # the user message this turn answers, for the session file
+        # The projection's knobs (`[agent] keep_recent_steps / fold_char_threshold /
+        # max_tool_result_chars`); a missing setting means the module's default.
+        self.policy = Policy(
+            keep_recent_steps=int(getattr(config, "agent_keep_recent_steps", None) or DEFAULT_KEEP_RECENT_STEPS),
+            fold_char_threshold=int(
+                getattr(config, "agent_fold_char_threshold", None) or DEFAULT_FOLD_CHAR_THRESHOLD
+            ),
+            max_tool_result_chars=int(
+                getattr(config, "agent_max_tool_result_chars", None) or DEFAULT_MAX_TOOL_RESULT_CHARS
+            ),
+        )
+        self.origins = Origins()  # call_id -> where that tool message came from, for folding
+        self._turn_ordinal = 0  # how many turns this agent has run, so `past turn` is answerable
+        # The arguments of the write calls this session made, so a checkpoint can name the paths
+        # that changed instead of describing the conversation from memory.
+        self._written_arguments: list[dict] = []
 
         # Discover skills from installation, vault, and user home
         if install_dir is None:
@@ -124,14 +256,27 @@ class Agent:
 
         # The system area, assembled from named sections so a part can be replaced, not appended.
         self.system = SystemPrompt()
+        self.system.set("behavior", DEFAULT_PLANNING_CONVENTION)
         self.system.set("skills", skill_index(self.skills))
         # Skill bodies the server read itself (`/<skill>`): they stay in the system area for the session.
         self.mounted_skill_bodies: dict[str, str] = {}
+        # Which tool groups this session has activated, and what the registry published. Built per
+        # stretch of the turn, because the published surface can change with the enabled plugins.
+        # `requested_groups` outlives the turn: a Skill body stays in the system area, so the groups
+        # it needs must stay mounted, or its instructions become impossible to carry out next turn.
+        # It records the *request* (a slash Skill is mounted before the tools are even listed), and
+        # the request is resolved against the published groups in `_register_published`.
+        self.disclosure = ToolDisclosure(self._disclosure_threshold())
+        self.requested_groups: list[str] = []
         # What the first `resume` returned, and the thread rev the next save must hand back.
         self.standing: Standing | None = None
         self.active_thread: str | None = None
         self.active_thread_rev: str | None = None
         self._standing_dirty = False
+
+    def _disclosure_threshold(self) -> int | None:
+        """`[agent] tool_disclosure_threshold`: above this many tools, only `core` mounts."""
+        return getattr(self.config, "agent_tool_disclosure_threshold", None)
 
     def _standing_budget(self) -> int:
         """The standing-layer budget in estimated tokens (`[agent] standing_budget`)."""
@@ -191,15 +336,89 @@ class Agent:
         if found is None:
             return
         name, body = found
+        self._mount_skill(name, body)
+
+    def _activate(self, groups: list[str]) -> tuple[list[str], list[str]]:
+        """Mount `groups` for this session and remember the request, so a later turn mounts them too.
+
+        The request is recorded even when the group is not published (yet): a slash Skill is mounted
+        before the tools are listed, and its declared groups can only be resolved afterwards.
+        """
+        self.requested_groups += [group for group in groups if group not in self.requested_groups]
+        activated, unknown = self.disclosure.activate(groups)
+        self._refresh_tool_groups()
+        return activated, unknown
+
+    def _mount_skill(self, name: str, body: str) -> tuple[list[str], list[str]]:
+        """Keep a Skill body in the system area and activate the groups it declares.
+
+        Idempotent by design: a Skill loaded twice (a slash line, then `ark_load_skill`, or a
+        reload after a resume) is stored once, so the same body never enters the prompt twice.
+        Returns the groups this call activated, and any it named that nobody publishes.
+        """
         if name not in self.mounted_skill_bodies:
             self.mounted_skill_bodies[name] = body
         self.system.set("active_skills", mounted_skills(self.mounted_skill_bodies))
+        return self._activate(toolsets_of(name, self.skills))
+
+    def _run_load_skill(self, arguments: dict) -> ToolOutcome:
+        """Load a Skill body into the system area; the tool message is only a short receipt.
+
+        The body does not go into the tool message: it lives in the session's `active_skills`
+        section, where a second load cannot duplicate it and history folding cannot remove it.
+        """
+        name = arguments.get("name", "")
+        try:
+            body = load_skill(name, self.skills)
+        except Exception as e:
+            return ToolOutcome(f"Error: {str(e)}", FAILED)
+        activated, unknown = self._mount_skill(name, body)
+        return ToolOutcome(self._skill_receipt(name, activated, unknown), OK)
+
+    def _run_enable_toolset(self, arguments: dict) -> ToolOutcome:
+        """Mount one or more published groups for the rest of the turn."""
+        groups = arguments.get("groups") or []
+        if isinstance(groups, str):  # a model that sends one name where a list was asked for
+            groups = [groups]
+        if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+            return ToolOutcome("Error: groups must be a list of group names", FAILED)
+        activated, unknown = self._activate([group.strip() for group in groups if group.strip()])
+        if not activated and unknown:
+            return ToolOutcome(
+                f"没有这些工具组：{', '.join(unknown)}。"
+                f"可用的组是：{', '.join(self.disclosure.groups())}。",
+                FAILED,
+            )
+        return ToolOutcome(self._activation_receipt(activated, unknown), OK)
+
+    def _skill_receipt(self, name: str, activated: list[str], unknown: list[str]) -> str:
+        """The tool message a Skill load leaves behind: names what changed, not the whole body."""
+        receipt = f"已装载 Skill /{name}（正文已写入系统区，不必再加载）。"
+        if activated:
+            receipt += f"已同步激活工具组：{', '.join(activated)}。"
+        if unknown:
+            receipt += f"未发布的工具组（跳过）：{', '.join(unknown)}。"
+        return receipt
+
+    def _activation_receipt(self, activated: list[str], unknown: list[str]) -> str:
+        """What `ark_enable_toolset` tells the model: the groups are mounted from the next step."""
+        counts = ", ".join(
+            f"{group}（{len(self.disclosure.tools_in(group))} 个工具）" for group in activated
+        )
+        receipt = f"已激活工具组：{counts}。这些工具从下一步起可调用。"
+        if unknown:
+            receipt += f" 未发布的组（跳过）：{', '.join(unknown)}。"
+        return receipt
+
+    def _refresh_tool_groups(self) -> None:
+        """Re-render the `tool_groups` section from what is currently mounted."""
+        self.system.set("tool_groups", tool_group_summary(self.disclosure.summary_rows()))
 
     async def _call_core_tool(self, session, tool_name: str, arguments: dict, *, meta: dict) -> dict:
         """Call an ark-core tool and return its JSON body; raises on an error result."""
         result = await session.call_tool(tool_name, arguments, meta=meta)
         text = result.content[0].text if getattr(result, "content", None) else ""
-        if getattr(result, "isError", False):
+        if _is_error(result):
             raise RuntimeError(text)
         return json.loads(text) if text.strip() else {}
 
@@ -227,8 +446,28 @@ class Agent:
             self.active_thread_rev = None
 
 
+    def _note_written(self, state: "TurnState", tool_name: str, arguments: dict, success: bool) -> None:
+        """Remember a successful write's paths: a checkpoint summarises what changed on disk.
+
+        Only a tool whose trusted contract says it writes the vault is recorded. A read call that
+        carries a `path` argument names something it looked at, and listing that as a change would
+        tell the organising model the session edited notes it only read.
+        """
+        if not success:
+            return
+        declared = contract.parse(state.contracts.get(tool_name))
+        if declared is None or declared["side_effect"] != contract.VAULT_WRITE:
+            return
+        if written_paths(arguments):
+            self._written_arguments.append(arguments)
+
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
         """Prepare messages by injecting the system area (standing layer, Skill index, mounted Skills).
+
+        The result is the *buffer* view of this turn: it is what `state.conversation` starts from
+        and what the trace records as the turn's input. Each model request is projected from it
+        separately (see `projection.fold`), so what the model reads and what the turn keeps are
+        two different objects.
 
         Args:
             messages: User-provided messages
@@ -243,116 +482,155 @@ class Agent:
         conversation.extend(messages)
         return conversation
 
+    def _projection(self, conversation: list[dict], *, step: int) -> tuple[list[dict], dict]:
+        """The messages for one model request, plus an account of what the projection changed."""
+        return fold(
+            conversation,
+            current_turn=self._turn_ordinal,
+            current_step=step,
+            origins=self.origins,
+            policy=self.policy,
+            side_effect_of=lambda tool: side_effect_of(tool, self._contract_meta(tool)),
+        )
+
+    def _contract_meta(self, tool_name: str) -> dict | None:
+        """The trusted `_meta` last listed for a tool, for `side_effect_of`."""
+        return getattr(self, "_live_contracts", {}).get(tool_name)
+
     async def checkpoint(self) -> dict:
-        """Save session checkpoint to thread.
+        """Save the session's progress as a thinking breakpoint on its topic thread.
+
+        Three separate things happen, and the reply keeps them separate:
+
+        1. One model call organises the session into the five saved sections. Its input is the
+           cleaned user words, each turn's conclusion, the paths this session wrote and the thread's
+           saved baseline — never the conversation wholesale, and never a tool result body.
+        2. Core's `checkpoint` writes it, given the thread this session is bound to, `host="ark-agent"`
+           and the cached `base_rev`. What comes back is reported as it is: `saved`, or `pending`
+           when another host saved first, in which case the thread was not touched.
+        3. Core's memory extraction reports `done` / `skipped` / `failed` on its own.
 
         Returns:
             dict with keys:
-                - status: "saved" | "pending" | "skipped"
-                - reason: Optional explanation for skipped/pending
-                - extract_result: Extraction result from Core (if status != "skipped")
+                - status: "saved" | "pending" | "skipped"  (skipped = nothing was saved)
+                - reason: why it was skipped or is pending
+                - thread, rev, pending_id, commit: what Core reported, when it saved something
+                - extract_result: the memory extraction's own result
         """
-        # Check if there are user messages
-        user_messages = [msg for msg in self.messages if msg.get("role") == "user"]
-        if not user_messages:
+        if not any(message.get("role") == "user" for message in self.messages):
             return {"status": "skipped", "reason": "no user messages"}
 
-        # Check budget before LLM call
-        budget_error = self._budget_error()
-        if budget_error:
-            return {"status": "skipped", "reason": "budget insufficient"}
+        organised = await self._organise()
+        if isinstance(organised, OrganiseSkipped):
+            return {"status": "skipped", "reason": organised.reason}
 
-        # Generate excerpt from user messages (no model, truncated if long)
-        MAX_EXCERPT_LENGTH = 2000  # characters
-        excerpt_parts = []
-        for msg in user_messages:
-            content = msg.get("content", "")
-            excerpt_parts.append(content)
-
-        full_excerpt = "\n\n".join(excerpt_parts)
-        if len(full_excerpt) > MAX_EXCERPT_LENGTH:
-            excerpt = full_excerpt[:MAX_EXCERPT_LENGTH] + "..."
-        else:
-            excerpt = full_excerpt
-
-        # Call LLM once to generate state_patch
-        system_prompt = """You are an assistant that summarizes conversation threads.
-Given the conversation history, extract:
-1. thread_id (if continuing an existing thread, otherwise null)
-2. title (short summary of the topic)
-3. state_patch (structured summary of the discussion state)
-
-Respond with JSON only:
-{
-  "thread_id": "<id or null>",
-  "title": "<concise title>",
-  "state_patch": "<summary of what was discussed and decided>"
-}"""
-
-        try:
-            response = await litellm.acompletion(
-                model=self.config.chat_model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Conversation:\n{json.dumps(self.messages, indent=2)}"},
-                ],
-                stream=False,
-                api_base=self.config.chat_api_base,
-                api_key=None,
-            )
-
-            # Extract usage and record
-            usage = response.get("usage")
-            if usage:
-                prompt_tokens = usage.get("prompt_tokens", 0)
-                completion_tokens = usage.get("completion_tokens", 0)
-                total_tokens = prompt_tokens + completion_tokens
-                self.usage_tracker.add_tokens(self.session_id, total_tokens)
-
-            # Parse state_patch from response
-            content = response.choices[0].message.content
-            if not content:
-                return {"status": "skipped", "reason": "model error: empty response"}
-            state_data = json.loads(content)
-            thread_id = state_data.get("thread") or state_data.get("thread_id")
-            title = state_data.get("title", "")
-            state_patch = state_data.get("state_patch", "")
-
-        except Exception as e:
-            return {"status": "skipped", "reason": f"model error: {str(e)}"}
-
-        # Call Core checkpoint via MCP
         try:
             async with connect_inprocess(self.core_server) as session:
                 await session.initialize()
-                checkpoint_args = {
-                    "state_patch": state_patch,
-                    "excerpt": excerpt,
+                arguments: dict = {
+                    "thread": organised.thread,
+                    "state_patch": organised.state_patch,
+                    "host": HOST,
+                    "excerpt": organised.excerpt,
                 }
-                if thread_id:
-                    checkpoint_args["thread"] = thread_id
-                if title and not thread_id:  # Only set title for new threads
-                    checkpoint_args["title"] = title
-
-                result = await session.call_tool("checkpoint", checkpoint_args)
-
-                # MCP tool results have content as JSON text
-                if hasattr(result, 'content') and result.content and hasattr(result.content[0], 'text'):
-                    result_text = result.content[0].text
-                    if result_text.strip():
-                        result_data = json.loads(result_text)
-                    else:
-                        result_data = {}
-                else:
-                    result_data = {}
-
-                return {
-                    "status": result_data.get("status", "saved"),
-                    "extract_result": result_data.get("extract_result"),
-                }
-
+                if self.active_thread_rev:
+                    arguments["base_rev"] = self.active_thread_rev
+                if organised.thread_given and organised.title:
+                    arguments["title"] = organised.title
+                result = await session.call_tool("checkpoint", arguments)
+                text = result.content[0].text if getattr(result, "content", None) else ""
+                if getattr(result, "isError", False):
+                    return {"status": "skipped", "reason": f"checkpoint refused: {text.strip()}"}
+                return self._report(text)
         except Exception as e:
-            return {"status": "skipped", "reason": f"checkpoint error: {str(e)}"}
+            return {"status": "skipped", "reason": f"checkpoint error: {e}"}
+
+    async def _organise(self) -> "Organised | OrganiseSkipped":
+        """Ask a model for the session's five sections, from the tidied input only."""
+        written = [path for arguments in self._written_arguments for path in written_paths(arguments)]
+        data = tidy_input(self.messages, self.standing, written)
+        if not data["用户原话"]:
+            return OrganiseSkipped("no user messages")
+        model, api_base, pooled = organising_target(self.config)
+        if not model:
+            return OrganiseSkipped("no [model] chat is configured in ark.toml")
+        budget_error = None if pooled else self._budget_error()
+        if budget_error:
+            # Say which kind of refusal it was: the panel distinguishes a spent budget from a bad reply.
+            return OrganiseSkipped(f"budget: {budget_error['data'].get('message') or 'insufficient'}")
+
+        prompt = organising_prompt(data)
+        try:
+            if pooled:
+                # One pool with Core's memory extraction, so the day's real spend is one number.
+                call = await asyncio.to_thread(call_metered, self.config, model, api_base, prompt)
+                if call.failed:
+                    return OrganiseSkipped(f"model error: {call.reason}")
+                content = call.text or ""
+            else:
+                content = await self._chat_completion(model, api_base, prompt)
+        except Exception as e:
+            return OrganiseSkipped(f"model error: {e}")
+
+        try:
+            parsed = parse_organised(content)
+        except OrganiseError as e:
+            return OrganiseSkipped(f"the organising reply could not be used: {e}")
+        thread = parsed.thread or self.active_thread
+        if not thread:
+            return OrganiseSkipped(
+                "no thread to save: this session is not bound to a topic thread and the reply named none"
+            )
+        return Organised(
+            thread=thread,
+            title=parsed.title,
+            state_patch=parsed.state_patch.changes(),
+            excerpt=excerpt_of(self.messages),
+            thread_given=parsed.thread is not None,
+        )
+
+    async def _chat_completion(self, model: str, api_base: str | None, prompt: str) -> str:
+        """One non-streaming model call on the conversation model, charged to the session's budget."""
+        response = await self._complete(model, api_base, prompt)
+        usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
+        if usage:
+            if isinstance(usage, dict):
+                tokens = int(usage.get("total_tokens") or 0) or int(usage.get("prompt_tokens") or 0) + int(
+                    usage.get("completion_tokens") or 0
+                )
+            else:
+                tokens = int(getattr(usage, "total_tokens", 0) or 0)
+            self.usage_tracker.add_tokens(self.session_id, tokens)
+        return response.choices[0].message.content or ""
+
+    async def _complete(self, model: str, api_base: str | None, prompt: str):
+        return await litellm.acompletion(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            stream=False,
+            api_base=api_base,
+            api_key=None,
+        )
+
+    def _report(self, text: str) -> dict:
+        """Core's receipt, reported as it is: a save is only what Core called a save."""
+        try:
+            receipt = parse_receipt(text)
+        except OrganiseError as e:
+            return {"status": "skipped", "reason": f"the checkpoint reply could not be used: {e}"}
+        self._standing_dirty = True
+        if receipt["status"] == "saved" and receipt["rev"]:
+            self.active_thread = receipt["thread"]
+            self.active_thread_rev = receipt["rev"]
+        return {
+            "status": receipt["status"],
+            "reason": None if receipt["status"] == "saved" else receipt["message"],
+            "thread": receipt["thread"],
+            "rev": receipt["rev"],
+            "pending_id": receipt["pending_id"],
+            "commit": receipt["commit"],
+            "extract_result": receipt["extraction"],
+        }
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
         """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""
@@ -374,6 +652,7 @@ Respond with JSON only:
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         self._current_user = last_user
         self._mount_slash_skill(last_user)
+        self._turn_ordinal += 1  # every tool message this turn produces is younger than the last turn's
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
@@ -384,7 +663,13 @@ Respond with JSON only:
             conversation=self._prepare_messages(self.messages),
             totals={"input": 0, "output": 0, "error": None},
         )
-        trace = TraceRecorder(self.vault, turn_id, self.session_id, mode=self.trace_mode)
+        trace = TraceRecorder(
+            self.vault,
+            turn_id,
+            self.session_id,
+            mode=self.trace_mode,
+            keep_last=int(getattr(self.config, "core_trace_keep_last", None) or DEFAULT_TRACE_KEEP_LAST),
+        )
         if trace.enabled:
             state.trace = trace
             trace.begin(
@@ -430,7 +715,12 @@ Respond with JSON only:
         self._close(pending.state)
 
     def _close(self, state: TurnState) -> dict | None:
-        """End the turn once: commit its operation as one snapshot and log it. Returns the commit, if any."""
+        """End the turn once: commit its operation as one snapshot and log it. Returns the commit, if any.
+
+        Called on every way out of a turn - answered, failed, cancelled by the user, or cut off by
+        a dropped stream - so the writes that did happen always collapse into one reversible
+        snapshot and the records say why the turn stopped. Nothing here pretends to be a rollback.
+        """
         if state.closed:
             return None
         state.closed = True
@@ -441,6 +731,7 @@ Respond with JSON only:
                 commit = result
         except ToolError:
             pass  # the turn made no writes, so no operation was ever opened
+        state.commit = commit
         self.run_log.end_turn(state.turn_id, state.totals["input"], state.totals["output"], state.totals["error"])
         if state.trace is not None:
             state.trace.outcome(
@@ -448,9 +739,11 @@ Respond with JSON only:
                     "commit": commit["commit"] if commit else None,
                     "files": commit["files"] if commit else 0,
                     "op_id": state.op_id,
+                    "stop_reason": state.stop_reason,
+                    "indeterminate": state.indeterminate,
                 }
             )
-            state.trace.end(error=state.totals["error"])
+            state.trace.end(stop_reason=state.stop_reason, error=state.totals["error"])
         self._save_session(state, commit)
         return commit
 
@@ -467,6 +760,8 @@ Respond with JSON only:
             "tools": state.tools,
             "commit": commit["commit"] if commit else None,
             "files": commit["files"] if commit else 0,
+            "stop_reason": state.stop_reason,
+            "indeterminate": state.indeterminate,
             "usage": {"input": state.totals["input"], "output": state.totals["output"]},
             "error": state.totals["error"],
         }
@@ -496,29 +791,42 @@ Respond with JSON only:
     async def _drive(self, state: TurnState) -> AsyncIterator[dict]:
         """Run (or resume) a turn until it ends or pauses for confirmation."""
         state.paused = False
+        finished = False
         try:
             async for event in self._run_steps(state):
                 if event["type"] == "ark.error":
                     data = event["data"]
                     state.totals["error"] = data.get("message") or data.get("error")
+                    if not state.halted:  # an unknown result names the stop itself
+                        state.stop_reason = "error"
                 yield event
-            if not state.paused:
-                commit = self._close(state)
-                if commit:
-                    yield {
-                        "type": "ark.snapshot",
-                        "data": {
-                            "commit": commit["commit"],
-                            "files": commit["files"],
-                            "totals": {
-                                "input": state.totals["input"],
-                                "output": state.totals["output"],
-                            },
-                        },
-                    }
+            finished = True
+        except (GeneratorExit, asyncio.CancelledError):
+            raise  # the reader went away: a closed panel or a dropped SSE stream
+        except Exception as error:
+            state.stop_reason = "error"
+            state.totals["error"] = f"server error: {error}"
+            yield {"type": "ark.error", "data": {"error": str(error), "category": "server"}}
+            finished = True
         finally:
+            # Not finished and not paused means the turn was cut short, and nobody is left to
+            # send anything to - but the writes it already made must still land as one snapshot.
+            if not finished and not state.paused:
+                state.stop_reason = "cancelled"
             if not state.paused:
                 self._close(state)
+        if not state.paused and state.commit:
+            yield {
+                "type": "ark.snapshot",
+                "data": {
+                    "commit": state.commit["commit"],
+                    "files": state.commit["files"],
+                    "totals": {
+                        "input": state.totals["input"],
+                        "output": state.totals["output"],
+                    },
+                },
+            }
 
     def _budget_error(self) -> dict | None:
         """Return an ark.error event if the next model call is not allowed."""
@@ -573,25 +881,30 @@ Respond with JSON only:
             state.contracts = {
                 f"mcp__ark-core__{tool.name}": tool.meta for tool in inprocess_tools.tools
             }
+            # The same table, reachable from the projection: a fold is only allowed for a tool the
+            # registry declared `read`, never for a name that merely looks like a read.
+            self._live_contracts = state.contracts
 
             # External servers are already connected, for the life of the service: a turn that
             # pauses on a confirmation card resumes in another request and must reach the child
             # that answered before. `connect` is a no-op when nothing has to change.
             await self.external_mcp.connect()
 
+            self._register_published(inprocess_tools.tools)
+            # A link or a video id in the first message pre-mounts the group that can open it, so
+            # the common "here is a URL" turn does not spend a step asking for the group first.
+            self._premount_from_signals()
+
             # The standing layer is assembled server-side before the first model request, and
             # refreshed before each step so a checkpoint/undo inside the turn cannot leave a rev behind.
             await self._load_standing(state, session)
             self.system.set("external_mcp", self._external_status_section())
 
-            # Format all tools for LiteLLM
-            tools = self._format_tools_for_litellm(inprocess_tools.tools, self.external_mcp.tools)
-
             while True:
                 if state.queue:
                     async for event in self._run_queue(state, session):
                         yield event
-                    if state.paused:
+                    if state.paused or state.halted:
                         return
                     conversation.extend(state.results)
                     state.results = []
@@ -611,14 +924,28 @@ Respond with JSON only:
                 if self._standing_dirty:
                     await self._refresh_standing(session)
                 self._sync_system_message(conversation)
+                # Rebuilt every step: `ark_enable_toolset` (or a Skill just loaded) changes the
+                # mounted set, and the next request must carry the schemas that now apply.
+                tools = self._format_tools_for_litellm(inprocess_tools.tools, self.external_mcp.tools)
 
                 state.step += 1
                 call_started = perf_counter()
+                # What this request actually carries: the buffer, projected. The buffer itself
+                # (`conversation`, and `self.messages` behind it) keeps every raw receipt.
+                request_messages, projected = self._projection(conversation, step=state.step)
+                if state.trace is not None and state.step == 1:
+                    # The trace's `prompt` is the view, not the buffer: a reader must see the same
+                    # system area and folded stubs the model saw on this turn's first request.
+                    state.trace.begin(
+                        messages=request_messages,
+                        model_name=self.config.chat_model or "",
+                        max_steps=self.max_steps,
+                    )
 
                 try:
                     response = await litellm.acompletion(
                         model=self.config.chat_model,
-                        messages=conversation,
+                        messages=request_messages,
                         tools=tools,
                         stream=True,
                         api_base=self.config.chat_api_base,
@@ -704,6 +1031,8 @@ Respond with JSON only:
                                 }
                                 for call in tool_calls
                             ],
+                            view=request_messages,
+                            projection=projected,
                         )
 
                     if tool_calls:
@@ -741,6 +1070,44 @@ Respond with JSON only:
 
             yield {"type": "ark.error", "data": {"error": f"max_steps ({self.max_steps}) reached", "category": "max_steps"}}
 
+    def _register_published(self, inprocess_tools: list[Tool]) -> None:
+        """Tell the disclosure which groups the trusted registry and the external servers published.
+
+        Core's own tools carry their authoritative `(side_effect, group)` in `_meta.ark`. An
+        external `mcp.json` server declares its own, which is never trusted: those tools are
+        `external_write` under `mcp:<server>` (`ark_agent.toolsets.read_published`).
+
+        Whatever was already requested this session is re-applied here: a slash Skill is mounted
+        before the tools are listed, and a group activated in an earlier turn must still be mounted
+        in this one, or the Skill body in the system area would reference tools that are not offered.
+        """
+        self.disclosure = ToolDisclosure(self._disclosure_threshold())
+        self.disclosure.register(read_published(inprocess_tools, prefix="mcp__ark-core__"))
+        for server_name in self.external_mcp.servers:
+            self.disclosure.register(
+                read_published(
+                    self.external_mcp.servers[server_name]["tools"],
+                    prefix=f"mcp__{server_name}__",
+                    external=True,
+                )
+            )
+        self.disclosure.activate(self.requested_groups)
+
+    def _premount_from_signals(self) -> None:
+        """Mount the groups this turn's own message points at, then re-render the summary.
+
+        Runs once the published surface is known: the groups are named by the registry, never by a
+        list kept here, so a signal can only mount a group that really exists this turn. Every turn
+        gets the same treatment — a link pasted into the second message deserves the same head start
+        as one pasted into the first.
+        """
+        self.disclosure.activate_for(self._current_user)
+        self.requested_groups = list(dict.fromkeys([
+            *self.requested_groups,
+            *(group for group in self.disclosure.mounted_groups() if group != contract.CORE),
+        ]))
+        self._refresh_tool_groups()
+
     def _sync_system_message(self, conversation: list[dict]) -> None:
         """Re-render the leading system message from the current sections.
 
@@ -766,10 +1133,17 @@ Respond with JSON only:
                 arguments = {}
 
             decision, state.decided = state.decided, None
+            refused = None
             if decision is None:
                 yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
-                if needs_confirmation(
+                # A tool whose group is not mounted is refused before the user is asked to
+                # approve it: the call can never run, so a confirmation card would ask for a
+                # decision that changes nothing - and for an outside write, would spend the
+                # user's attention on a function that is not even loaded.
+                if not self.disclosure.available(tool_name):
+                    refused = ToolOutcome(self.disclosure.missing_message(tool_name), FAILED)
+                elif needs_confirmation(
                     tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)
                 ):
                     pending = PendingAction(tool_name, arguments, tool_call["id"], state)
@@ -790,14 +1164,29 @@ Respond with JSON only:
 
             state.queue.pop(0)
             call_started = perf_counter()
-            if decision == "reject":
-                result_text, success = REJECTED_TEXT, False
+            if refused is not None:
+                outcome = refused
+            elif decision == "reject":
+                outcome = ToolOutcome(REJECTED_TEXT, NOT_RUN)
             else:
-                result_text, success = await self._execute_tool(state, session, tool_name, arguments)
-            self._note_thread_rev(tool_name, arguments, result_text, success)
+                outcome = await self._execute_tool(state, session, tool_name, arguments)
+            result_text, result_state = outcome.text, outcome.state
+            self._note_thread_rev(tool_name, arguments, result_text, outcome.success)
+            self._note_written(state, tool_name, arguments, outcome.success)
             tool_duration = int((perf_counter() - call_started) * 1000)
-            self.run_log.record_tool_call(state.turn_id, tool_name, arguments, success)
-            state.tools.append({"tool": tool_name, "ok": success})
+            self.run_log.record_tool_call(state.turn_id, tool_name, arguments, outcome.success)
+            state.tools.append({"tool": tool_name, "ok": outcome.success})
+            # Where this receipt came from: the projection needs the age, the arguments and Core's
+            # `_meta` to decide between a stub, a navigation header and the raw body. It is kept on
+            # the agent, not on the turn, because a later turn still has to tell how old it is.
+            self.origins.record(
+                tool_call["id"],
+                turn=self._turn_ordinal,
+                step=state.step,
+                tool=tool_name,
+                arguments=arguments,
+                meta=outcome.meta,
+            )
             if state.trace is not None:
                 state.trace.tool_result(
                     state.trace_step,
@@ -805,8 +1194,9 @@ Respond with JSON only:
                     tool=tool_name,
                     arguments=arguments,
                     result=result_text,
-                    success=success,
+                    success=outcome.success,
                     duration_ms=tool_duration,
+                    state=result_state,
                 )
 
             yield {
@@ -814,6 +1204,10 @@ Respond with JSON only:
                 "data": {
                     "tool": tool_name,
                     "call_id": tool_call["id"],
+                    # `ok` is what the panel colours and counts; `state` is the finer distinction
+                    # (an unknown result is neither a success nor a proved failure).
+                    "ok": outcome.success,
+                    "state": result_state,
                     "result": result_text,
                     "duration_ms": tool_duration,
                 },
@@ -823,15 +1217,64 @@ Respond with JSON only:
             state.results.append(tool_result)
             self.messages.append(tool_result)  # Track in history for checkpoint
 
-    async def _execute_tool(self, state: TurnState, session, tool_name: str, arguments: dict) -> tuple[str, bool]:
-        """Run one tool call; returns (result text, success)."""
-        # Handle local tool: ark_load_skill
-        if tool_name == "ark_load_skill":
-            try:
-                return load_skill(arguments.get("name", ""), self.skills), True
-            except Exception as e:
-                return f"Error: {str(e)}", False
+            if result_state == INDETERMINATE:
+                # Nobody knows whether this call took effect, so the call itself is never resent.
+                # An outside write ends the turn: the user has to verify the target system before
+                # anything else happens. A vault write lets the model go on with what the
+                # operation observed, which is why it was asked to read the real file first. A
+                # read changes nothing, so only the tool's own text records the doubt.
+                state.indeterminate.append(tool_name)
+                state.queue.clear()
+                if side_effect_of(tool_name, state.contracts.get(tool_name)) == contract.EXTERNAL_WRITE:
+                    state.stop_reason = "tool_indeterminate"
+                    state.halted = True
+                    yield {
+                        "type": "ark.error",
+                        "data": {
+                            "code": "tool_indeterminate",
+                            "category": "tool",
+                            "message": result_text,
+                            "tool": tool_name,
+                        },
+                    }
+                    return
 
+    async def _execute_tool(
+        self, state: TurnState, session, tool_name: str, arguments: dict
+    ) -> ToolOutcome:
+        """Run one tool call under `agent.tool_timeout_seconds`; returns its text and outcome.
+
+        A timeout (or a drop of the connection it was riding) does not mean the tool failed: the
+        request was sent, so the effect may or may not have happened. Which of the two it is
+        decides what may follow, so the outcome travels with the text instead of becoming a
+        generic error string.
+        """
+        # Handle local tools: the two meta tools this process publishes itself. They settle
+        # synchronously and touch no data, so they need neither a timeout nor an unknown outcome.
+        if tool_name == "ark_load_skill":
+            return self._run_load_skill(arguments)
+        if tool_name == "ark_enable_toolset":
+            return self._run_enable_toolset(arguments)
+
+        side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
+        try:
+            async with asyncio.timeout(tool_timeout_seconds(self.config)):
+                return await self._call_tool(state, session, tool_name, arguments)
+        except TimeoutError:
+            pass  # the call was made; only its result is missing
+        if side_effect == contract.EXTERNAL_WRITE:
+            return ToolOutcome(_external_write_unknown(tool_name), INDETERMINATE)
+        if side_effect == contract.VAULT_WRITE:
+            written = history.operation_writes_of(self.vault, state.op_id)
+            return ToolOutcome(_vault_write_unknown(tool_name, arguments, written), INDETERMINATE)
+        return ToolOutcome(
+            f"工具 {tool_name} 调用超时（结果未知）：这是只读工具，不会改变任何数据，"
+            f"需要时可以用同样的参数重新调用。",
+            INDETERMINATE,
+        )
+
+    async def _call_tool(self, state: TurnState, session, tool_name: str, arguments: dict) -> ToolOutcome:
+        """Send one tool call and classify what came back."""
         mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
         external_server = None
         if not tool_name.startswith("mcp__ark-core__"):
@@ -851,14 +1294,25 @@ Respond with JSON only:
                 result = await session.call_tool(
                     mcp_tool_name, arguments, meta={"ark/operation": state.op_id, "ark/session": self.session_id}
                 )
-            return self._format_tool_result(result), not getattr(result, "isError", False)
+            return ToolOutcome(
+                self._format_tool_result(result),
+                FAILED if _is_error(result) else OK,
+                # Core's `read` puts its line navigation in `_meta`; the projection renders it.
+                getattr(result, "meta", None),
+            )
         except Exception as e:
-            return f"Error: {str(e)}", False
+            return ToolOutcome(f"Error: {str(e)}", FAILED)
 
 
     def _format_tools_for_litellm(self, mcp_tools: list[Tool], external_tools: list[Tool] = None) -> list[dict]:
-        """Convert MCP tools to OpenAI function calling format."""
+        """Convert the tools this step may offer to OpenAI function-calling format.
+
+        When the published surface is over the disclosure threshold, only the mounted groups are
+        sent: `core` plus whatever has been activated. The two local meta tools always travel, since
+        they are the model's only way to load a Skill body or ask for another group.
+        """
         tools = []
+        visible = self.disclosure.visible()
 
         # Add ark_load_skill as a local tool
         tools.append(
@@ -885,13 +1339,42 @@ Respond with JSON only:
             }
         )
 
+        # The other half of progressive disclosure: the model's way to ask for a hidden group.
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "ark_enable_toolset",
+                    "description": (
+                        "Mount the tools of one or more tool groups listed in the system prompt's "
+                        "summary. Use it when the task needs a capability the current tool list does "
+                        "not offer; the group's tools appear from your next step on."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "groups": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Group names exactly as the system prompt lists them",
+                            },
+                        },
+                        "required": ["groups"],
+                    },
+                },
+            }
+        )
+
         # Add inprocess MCP tools with ark-core prefix
         for tool in mcp_tools:
+            name = f"mcp__ark-core__{tool.name}"
+            if visible is not None and name not in visible:
+                continue
             tools.append(
                 {
                     "type": "function",
                     "function": {
-                        "name": f"mcp__ark-core__{tool.name}",
+                        "name": name,
                         "description": tool.description or "",
                         "parameters": tool.input_schema,
                     },
@@ -903,23 +1386,26 @@ Respond with JSON only:
             # Tools are already stored in ExternalMCPManager - need to get them with server names
             for server_name, server_data in self.external_mcp.servers.items():
                 for tool in server_data["tools"]:
+                    name = f"mcp__{server_name}__{tool.name}"
+                    if visible is not None and name not in visible:
+                        continue
                     tools.append(
                         {
                             "type": "function",
                             "function": {
-                                "name": f"mcp__{server_name}__{tool.name}",
+                                "name": name,
                                 "description": tool.description or "",
                                 "parameters": tool.input_schema,
                             },
                         }
                     )
                     # Also add to self.external_tools for test visibility
-                    if {"type": "function", "function": {"name": f"mcp__{server_name}__{tool.name}", "description": tool.description or "", "parameters": tool.input_schema}} not in self.external_tools:
+                    if {"type": "function", "function": {"name": name, "description": tool.description or "", "parameters": tool.input_schema}} not in self.external_tools:
                         self.external_tools.append(
                             {
                                 "type": "function",
                                 "function": {
-                                    "name": f"mcp__{server_name}__{tool.name}",
+                                    "name": name,
                                     "description": tool.description or "",
                                     "parameters": tool.input_schema,
                                 },
@@ -929,7 +1415,12 @@ Respond with JSON only:
         return tools
 
     def _format_tool_result(self, result) -> str:
-        """Format MCP tool result as string, truncating if needed."""
+        """Format one MCP result as the text the buffer holds, cut through the structure-aware envelope.
+
+        A hard character slice used to break JSON and silently drop a note's closing conclusion, so
+        an over-cap receipt is trimmed by shape instead: JSON loses whole trailing items and says
+        how many, plain text keeps its head and its closing tail with the omitted middle counted.
+        """
         if hasattr(result, "content"):
             parts = []
             for item in result.content:
@@ -939,10 +1430,8 @@ Respond with JSON only:
         else:
             text = str(result)
 
-        if len(text) > 10000:
-            text = text[:10000] + "\n... (truncated)"
-
-        return text
+        capped, _ = envelope(text, self.policy.max_tool_result_chars)
+        return capped
 
 
     def _call_local_tool(self, tool_name: str, arguments: dict) -> str:

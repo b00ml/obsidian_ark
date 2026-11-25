@@ -10,7 +10,7 @@ def test_hash_of_a_git_repository(tmp_path):
     (tmp_path / "f.txt").write_text("x", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "one"], cwd=tmp_path, check=True)
-    expected = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()[:7]
+    expected = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True, encoding="utf-8").strip()[:7]
     assert _short_hash(tmp_path) == expected
 
 
@@ -19,7 +19,7 @@ def test_hash_finds_the_repository_above_the_source_directory(tmp_path):
     (tmp_path / "f.txt").write_text("x", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "one"], cwd=tmp_path, check=True)
-    expected = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()[:7]
+    expected = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True, encoding="utf-8").strip()[:7]
     nested = tmp_path / "a" / "b"
     nested.mkdir(parents=True)
     assert _short_hash(nested) == expected

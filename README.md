@@ -201,7 +201,7 @@ python evals/score.py \
 
 上面的 `score.py` 是**测量**（分数再低也返回 0）。另有一套**门禁**，守的是"改动有没有把原来能用的弄坏"：
 
-- 每轮真实对话可以留一条完整轨迹（`ark.toml` 里 `[core] trace = "summary"` 或 `"full"`），用 `python -m ark_core trace list` / `show <turn_id>` 回放：每次模型调用的正文、推理、用量、耗时，每次工具调用的参数与返回正文，以及这轮最终落到 git 的结果。
+- 每轮真实对话可以留一条完整轨迹（`ark.toml` 里 `[core] trace = "summary"` 或 `"full"`），用 `python -m ark_core trace list` / `show <turn_id>` 回放：每次模型调用的正文、推理、用量、耗时，每次工具调用的参数与返回正文，以及这轮最终落到 git 的结果。`full` 还会记下每一步实际送模的视图（系统常驻区、已装载 Skill、折叠后的存根），所以「模型当时看到了什么」和「工具当时回了什么」在同一个文件里。轨迹按 `[core] trace_keep_last`（默认 500）自动滚动清理，已升格的用例在 `evals/cases/` 里自带台词与夹具，不受清理影响。
 - 一条出过问题的轨迹可以升格成回归用例（`python evals/loop.py promote <turn_id>`），用例带二元 rubric，跑在一次性知识库上。
 - 一条命令跑全部门禁：`python evals/gate.py`（退出码 0 通过/跳过、1 失败、2 没跑起来）。`git push` 前由钩子跑升格用例，装一次即可：`python scripts/install-git-hooks.py`。
 

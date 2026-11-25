@@ -42,7 +42,7 @@ def mcp(server, tool, arguments, meta=None, timeout=None):
 
 def agent_path_groups(server):
     return sorted(sorted(subprocess.check_output(
-        ["git", "show", "--format=", "--name-only", row.split("\t")[0]], cwd=server.vault, text=True,
+        ["git", "show", "--format=", "--name-only", row.split("\t")[0]], cwd=server.vault, text=True, encoding="utf-8",
     ).split()) for row in agent_commits(server))
 
 
@@ -167,7 +167,7 @@ def test_repeated_writes_of_one_path_make_one_turn_snapshot(start_serve, fake_mo
     snapshots = [data for event, data in seen if event == "ark.snapshot" and "commit" in data]
     assert len(snapshots) == 1 and snapshots[0]["files"] == 1
     subjects = subprocess.run(
-        ["git", "log", "--format=%s"], cwd=server.vault, capture_output=True, text=True, check=True,
+        ["git", "log", "--format=%s"], cwd=server.vault, capture_output=True, text=True, encoding="utf-8", check=True,
     ).stdout
     assert "snapshot repeat.md" not in subjects
     assert len(agent_commits(server)) == 1
@@ -198,7 +198,7 @@ def test_restart_recovers_paused_writes_and_preserves_user_edits(start_serve, fa
     assert len(commits) == 1 and "Incomplete turn" in commits[0]
     paths = subprocess.run(
         ["git", "show", "--format=", "--name-only", commits[0].split("\t")[0]],
-        cwd=server.vault, capture_output=True, text=True, check=True,
+        cwd=server.vault, capture_output=True, text=True, encoding="utf-8", check=True,
     ).stdout.split()
     assert paths == ["recover.md"]
     assert not list((server.vault / ".ark" / "operations").glob("*.json"))

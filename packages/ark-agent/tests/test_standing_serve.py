@@ -283,7 +283,7 @@ def test_a_saved_checkpoint_and_an_undo_leave_the_cached_rev_fresh(
 
     commit = subprocess.check_output(
         ["git", "log", "-1", "--format=%H", "--", f"{THREADS}/standing-rev.md"],
-        cwd=server.vault, text=True).strip()
+        cwd=server.vault, text=True, encoding="utf-8").strip()
     undone = mcp(server, "undo", {"commit": commit, "host": "obsidian"})
     assert not undone.is_error, undone.content
     reverted = rev_of(server, "standing-rev")

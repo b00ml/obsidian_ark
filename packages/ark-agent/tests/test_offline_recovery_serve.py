@@ -44,7 +44,7 @@ def scan_commits(server):
     The work-only `commits` view hides a catch-up run whose snapshot is progress only -
     the startup sync may already have rebuilt the context - so the run count for "one
     merged catch-up scan" is observed on the raw run subjects instead."""
-    out = subprocess.check_output(["git", "log", "--format=%H%x09%s"], cwd=server.vault, text=True)
+    out = subprocess.check_output(["git", "log", "--format=%H%x09%s"], cwd=server.vault, text=True, encoding="utf-8")
     return [tuple(line.split("\t", 1)) for line in out.splitlines()
             if line.endswith("ark(plugin:tasks): scheduled scan")]
 

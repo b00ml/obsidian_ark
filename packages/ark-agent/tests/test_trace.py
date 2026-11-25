@@ -120,6 +120,59 @@ def test_tool_result_without_a_known_step_is_kept(tmp_path: Path):
 
 
 @pytest.mark.anyio
+async def test_the_default_summary_mode_still_records_a_preview_of_the_view(tmp_path: Path, fake_model):
+    """`summary` stays the default and stays a preview: the turn is recorded, the bodies are cut.
+
+    A vault with no `[core] trace` setting gets `summary`. That mode has to keep working (the
+    panel, `ark trace list` and the promoted cases all read these fields); it just never copies a
+    whole note body into `.ark/`.
+    """
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+"""
+    )
+    (vault / "note.md").write_text("# Test\n" + "x" * 5000, encoding="utf-8")
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "id": "call_read",
+                    "type": "function",
+                    "function": {"name": "mcp__ark-core__read", "arguments": '{"path": "note.md"}'},
+                }
+            ]
+        },
+        {"content": "Done."},
+    ]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="summary-session", vault=vault, core_server=create_server(config, recover=False))
+    async for _ in agent.run_turn([{"role": "user", "content": "read it"}]):
+        pass
+
+    (trace,) = sorted((vault / ".ark" / "traces").rglob("*.json"))
+    doc = _doc(trace)
+    assert doc["mode"] == "summary"
+    call = doc["steps"][0]["tool_calls"][0]
+    assert len(call["result"]) == 400
+    assert call["truncated"] is True
+    # The view is recorded too, and is itself a preview rather than a body copy.
+    assert doc["steps"][0]["view"]
+    assert all(len(str(m.get("content") or "")) <= 400 for m in doc["steps"][0]["view"])
+
+
+@pytest.mark.anyio
 async def test_a_real_turn_leaves_a_replayable_trace(tmp_path: Path, fake_model):
     """One turn with a tool call produces a trace naming the tool and its result."""
     vault = tmp_path / "vault"

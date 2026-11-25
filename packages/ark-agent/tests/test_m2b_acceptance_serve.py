@@ -37,7 +37,7 @@ def progress_commits(server):
     handled-through saves the catch-up-enabled minute scan writes once per completed run."""
     out = subprocess.check_output(
         ["git", "-c", "core.quotepath=off", "log", "--format=%H%x09%s", "--name-only"],
-        cwd=server.vault, text=True)
+        cwd=server.vault, text=True, encoding="utf-8")
     rows = []
     for line in out.splitlines():
         sha, tab, subject = line.partition("\t")

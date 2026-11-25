@@ -107,3 +107,31 @@ def test_prune_keeps_the_newest(tmp_path: Path):
 def test_missing_trace_dir_is_empty(tmp_path: Path):
     assert list_lines(tmp_path) == []
     assert find_trace(tmp_path, "nope") is None
+
+
+def test_a_turn_that_did_not_finish_says_why(tmp_path: Path):
+    """A trace is how a person finds out a turn was cancelled or stopped on an unknown result,
+    so the reason has to be readable, not only present in the JSON."""
+    path = _trace(tmp_path, "dddd4444", "2026-11-17")
+    doc = load_trace(path)
+    doc["stop_reason"] = "cancelled"
+    doc["steps"][0]["tool_calls"][0]["state"] = "indeterminate"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    assert summarize(doc)["stop_reason"] == "cancelled"
+    assert "cancelled" in list_lines(tmp_path)[0]
+
+    text = render_trace(doc)
+    assert "stop: cancelled" in text
+    assert "unknown mcp__ark-core__search" in text
+
+
+def test_a_completed_turn_adds_no_noise(tmp_path: Path):
+    """The ordinary case stays quiet: no stop line, and the plain "ok" marker as before."""
+    path = _trace(tmp_path, "eeee5555", "2026-11-17", tools=1)
+    doc = load_trace(path)
+    doc["stop_reason"] = "completed"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    assert "stop:" not in render_trace(doc)
+    assert "cancelled" not in list_lines(tmp_path)[0]

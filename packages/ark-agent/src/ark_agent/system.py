@@ -8,7 +8,21 @@ nothing else concatenates prompt text.
 
 from __future__ import annotations
 
-SECTION_ORDER = ("standing", "external_mcp", "skills", "active_skills")
+from typing import Any
+
+from ark_agent.toolsets import tool_group_summary as _render_tool_groups
+
+# `external_mcp` sits next to `standing`: both are context the server assembled before the first
+# model request, and both must survive history folding.
+SECTION_ORDER = ("behavior", "standing", "external_mcp", "skills", "tool_groups", "active_skills")
+
+#: The agent's own inline step-planning convention. It belongs to this host's prompt, never to a
+#: shared `SKILL.md`: it says how this loop works, not how any task must be done.
+DEFAULT_PLANNING_CONVENTION = (
+    "## 工作方式\n\n"
+    "一次要跨多类动作（检索、读取、写入、外部采集）时，先用一两句短话列出这次要做哪几步，再调用第一批只读工具；"
+    "单步就能回答的问题不必列计划。工具调用之间不要重复同样的只读请求，结果够用就作答。"
+)
 
 
 class SystemPrompt:
@@ -65,3 +79,13 @@ def mounted_skills(bodies: dict[str, str]) -> str:
     for name, body in bodies.items():
         parts.append(f"### /{name}\n\n{body.strip()}")
     return "\n\n".join(parts)
+
+
+def tool_group_summary(rows: list[dict[str, Any]]) -> str:
+    """The `tool_groups` section: one line per group whose schemas are not mounted.
+
+    The renderer lives in `ark_agent.toolsets` with the rest of the disclosure rules; this thin
+    wrapper exists so the section is reached through the same module as every other section, and
+    so `agent.py` never concatenates prompt text itself.
+    """
+    return _render_tool_groups(rows)
