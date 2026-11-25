@@ -109,6 +109,23 @@ python -m uv run --all-packages --group dev python evals/gate.py
 
 观测一侧：vault 的 `ark.toml` 里 `[core] trace = "summary" | "full"` 会为每轮写一条完整轨迹，用 `python -m ark_core trace list` / `show <turn_id>` 回放（`docs/eval-loops.md`）。
 
+### 无密钥基线：语料剖析与离线检索
+
+这两条都不需要模型或 key，在任意 checkout 里可直接跑，用来给调参立尺子：
+
+```bash
+python -m uv run --all-packages --group dev python evals/corpus.py --vault <vault> --out corpus.json
+python -m uv run --all-packages --group dev python evals/retrieval.py --out baseline.json
+python -m uv run --all-packages --group dev python evals/retrieval.py --vault <vault>
+```
+
+- `evals/corpus.py`：**只读**统计笔记数、字符数与行数的 P50/P90/P99、标签分布、一跳双链度数分布（出链/入链、孤立笔记、悬空目标）。它只走笔记文件，不建索引、不写数据库、不动 Git；对活 vault 跑也安全。
+- `evals/retrieval.py`：对**真实 `ark serve`** 的 `search` 工具发查询，输出 `Recall@5`、`MRR@5` 与双字词命中率，并按 `two_char` / `multi_word` / `cross_note` 分列。默认跑版本化的合成 vault（`evals/retrieval/fixture/`，27 篇笔记）配 `evals/retrieval/cases.jsonl`（36 条查询），也可用 `--vault` 对真实知识库跑。阈值不参与判定：分数是维护者记录和横向对比的验收指标，完成测量就退出 0；只有「测不出来」才退出 2。
+
+两份报告都带实验指纹（执行版本、`model`、生效 `config_snapshot`、`dataset_version`），指纹由 `evals/fingerprint.py` 统一产出。`dataset_version` 的来源：语料剖析是整库笔记内容的 sha256（`corpus` 传入），离线检索是 fixture 全量内容的 sha256，升格用例是 `evals/cases/` 的字节哈希。三者算法不同但都能回答同一个问题——这次和上次量的是一套数据吗。provider key 只记名字不记值。
+
+当前基线（合成 vault，`dataset_version` 见报告）：`Recall@5` 0.889、`MRR@5` 0.847、双字词命中率 0.889；四条全落空的多词查询正是「多打一个修饰词就零命中」的现象，留给检索改造票对照。
+
 ## 在 Windows 上被跳过的测试
 
 创建符号链接需要权限（WinError 1314），相关用例用 `pytest.skip` 跳过：`test_path_guard.py`、`test_path_guard_hidden.py`、`test_review_fixes_low.py`。它们只在 CI 的 ubuntu 和 macos 上真正执行（`.github/workflows/test.yml`）。Windows 文件系统不区分大小写，`readonly` 的大小写测试在这里无论修复与否都通过，同样依赖 macOS 的 CI。
