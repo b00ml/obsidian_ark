@@ -309,7 +309,11 @@ def test_the_service_stops_its_external_children(start_serve, fake_model, tmp_pa
     fake_model.script = [tool_call("mcp__ext__read_file", "r", path="a"), {"content": "ok"}]
     turn(server)
     started = pids(pid_file)
-    assert started and all(alive(pid) for pid in started)
+    # Without the process handle `stop()` does nothing, and this test would pass having proved
+    # nothing. Assert it is there, and that the children really were alive first.
+    assert started, "the external child should have recorded its pid"
+    assert all(alive(pid) for pid in started)
+    assert getattr(server, "_stop", None) is not None, "start_serve must hand back a stoppable handle"
 
     server.stop()
 

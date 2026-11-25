@@ -213,6 +213,9 @@ def test_extension_child_is_gone_after_the_service_stops(start_ark, tmp_path):
         env=f"ARK_ARTICLE_STAND_PID={pid_file.as_posix()}\n",
         files={"ark_article.py": STAND_IN},
     )
+    # `stop()` is a no-op without a process handle, which would make this test pass by doing
+    # nothing. Assert the handle is there, so the cleanup claim is really exercised.
+    assert ark.proc is not None, "start_ark must hand back the process this test means to stop"
     assert "clash_tool" in {t.name for t in ark.tools()}
     pids = [int(line) for line in pid_file.read_text(encoding="utf-8").split()]
     assert pids, "the extension child should have recorded its pid"
