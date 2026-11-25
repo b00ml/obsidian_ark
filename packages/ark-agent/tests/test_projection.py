@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from ark_agent.agent import Agent
+from ark_core import session_store
 from ark_core.config import load_config
 from ark_core.server import create_server
 
@@ -161,6 +162,63 @@ async def test_a_folded_search_keeps_its_query_and_its_hit_paths(tmp_path: Path,
     # The hit paths, so it knows which notes matched without re-searching.
     for index in range(4):
         assert f"方舟{index}.md" in stub, index
+
+
+@pytest.mark.anyio
+async def test_a_loaded_skill_body_is_never_folded(tmp_path: Path, fake_model):
+    """A Skill body is an operating instruction, not evidence: folding it would take the rules away.
+
+    `ark_load_skill` is a `read` tool, so the folding rule would otherwise match it. It is excluded
+    by name: a session that loaded a Skill once must still have its instructions many turns later.
+    """
+    vault, config = make_vault(tmp_path, fake_model.api_base, agent_table="fold_char_threshold = 100")
+    skill = "---\nname: demo\ndescription: 演示\n---\n" + "\n".join(f"规则 {i}：必须照做。" for i in range(60))
+    (vault / ".agents" / "skills" / "demo").mkdir(parents=True)
+    (vault / ".agents" / "skills" / "demo" / "SKILL.md").write_text(skill, encoding="utf-8")
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "index": 0,
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "ark_load_skill", "arguments": json.dumps({"name": "demo"})},
+                }
+            ]
+        },
+        {"content": "加载了。"},
+        {"content": "再答一次。"},
+    ]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "用 demo 技能")
+    await run_turn(agent, "接着说")
+
+    loaded = tool_content(fake_model.requests[-1], "c1")
+    assert "已折叠" not in loaded
+    assert "规则 0：必须照做。" in loaded
+    assert "规则 59：必须照做。" in loaded
+
+
+@pytest.mark.anyio
+async def test_the_session_record_never_holds_a_tool_body(tmp_path: Path, fake_model):
+    """The record is the conversation, not the receipts: it stays readable and stays light.
+
+    Replaying a stale search result into a later turn would mislead the model, so the session file
+    keeps which tools ran, never what they returned.
+    """
+    vault, config = make_vault(tmp_path, fake_model.api_base)
+    (vault / "长笔记.md").write_text(LONG_NOTE, encoding="utf-8")
+    fake_model.script = [read("c1", "长笔记.md"), {"content": "读完了。"}]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "读一下长笔记")
+
+    record = session_store.load(vault, "projection")
+    assert record is not None
+    turn = record["turns"][0]
+    assert turn["tools"] == [{"tool": "mcp__ark-core__read", "ok": True}]
+    assert "第 1 段记录" not in json.dumps(record, ensure_ascii=False)
 
 
 @pytest.mark.anyio
