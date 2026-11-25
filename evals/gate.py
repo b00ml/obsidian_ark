@@ -11,6 +11,10 @@ Both need a real model. Without one the gate prints ``SKIP`` and exits 0 by defa
 without a key can still run the fast checks; ``--strict`` turns that into exit 2, which is what CI
 uses so a misconfigured secret fails loudly instead of silently proving nothing.
 
+The report records the experiment fingerprint (code version, model, effective config snapshot,
+dataset version) and counts ``passed``, ``failed`` and ``skipped`` separately: a skipped case is
+not a passed case, and a report that cannot say which of the three each case was is not evidence.
+
     python evals/gate.py                 # both suites
     python evals/gate.py --only loop     # just the promoted cases (what pre-push runs)
     python evals/gate.py --strict --json gate.json
@@ -29,11 +33,14 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 
+import fingerprint  # noqa: E402
 import loop as cases  # noqa: E402
 import run as handwritten  # noqa: E402
 
 SUITES = ("handwritten", "loop")
 LOCAL_ENV = REPO / ".env.eval"
+#: The promoted cases are the only suite scored against a committed dataset.
+LOOP_DATASET = HERE / "cases"
 
 
 def load_local_env(path: Path = LOCAL_ENV) -> list[str]:
@@ -63,7 +70,9 @@ def run_handwritten(names: list[str]) -> list[dict]:
             failures = handwritten.CASES[name]()
         except Exception as exc:  # a crashed case is a failed case
             failures = [repr(exc)]
-        results.append({"suite": "handwritten", "case": name, "passed": not failures, "failures": failures})
+        results.append(
+            {"suite": "handwritten", "case": name, "passed": not failures, "skipped": False, "failures": failures}
+        )
     return results
 
 
@@ -82,11 +91,23 @@ def run_loop(names: list[str]) -> list[dict]:
                 "suite": "loop",
                 "case": name,
                 "passed": bool(record.get("passed")),
+                "skipped": bool(record.get("skipped")),
                 "failures": failures,
                 "attribution": record.get("attribution", []),
             }
         )
     return results
+
+
+def summarize(results: list[dict]) -> dict:
+    """Count the three outcomes separately: a skip is neither a pass nor a failure."""
+    counted = [item for item in results if not item.get("skipped")]
+    return {
+        "total": len(results),
+        "passed": sum(1 for item in counted if item["passed"]),
+        "failed": sum(1 for item in counted if not item["passed"]),
+        "skipped": len(results) - len(counted),
+    }
 
 
 def select(only: list[str], everything: dict[str, list[str]], pattern: str | None) -> dict[str, list[str]]:
@@ -123,7 +144,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no case matched {args.filter!r}", file=sys.stderr)
         return 2
 
-    report: dict = {"started_at": datetime.now(timezone.utc).isoformat(), "skipped": False, "reason": None, "cases": []}
+    report: dict = {
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "run": fingerprint.run_fingerprint(dataset=LOOP_DATASET if "loop" in only else None),
+        "skipped": False,
+        "reason": None,
+        "cases": [],
+        "summary": summarize([]),
+    }
 
     # An empty suite is not a failure: a fresh clone has no promoted cases yet.
     if not any(wanted.values()):
@@ -137,11 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         report["reason"] = reason
         label = "FAIL" if args.strict else "SKIP"
         print(f"{label}: {reason}")
-        if args.strict:
-            _write_report(args.report, report)
-            return 2
         _write_report(args.report, report)
-        return 0
+        return 2 if args.strict else 0
 
     if os.environ.get("ARK_SKIP_EVALS") == "1":
         report["skipped"] = True
@@ -158,20 +183,28 @@ def main(argv: list[str] | None = None) -> int:
         results = run_handwritten(names) if suite == "handwritten" else run_loop(names)
         report["cases"].extend(results)
         for item in results:
+            if item.get("skipped"):
+                print(f"SKIP {item['case']}")
+                if item.get("reason"):
+                    print(f"  - {item['reason']}")
+                continue
             print(f"{'PASS' if item['passed'] else 'FAIL'} {item['case']}")
             for line in item["failures"]:
                 print(f"  - {line}")
             for hint in item.get("attribution", []):
                 print(f"  ~ {hint}")
 
-    failed = [item for item in report["cases"] if not item["passed"]]
-    total = len(report["cases"])
-    report["summary"] = {"total": total, "failed": len(failed)}
+    summary = summarize(report["cases"])
+    report["summary"] = summary
+    failed = [item for item in report["cases"] if not item["passed"] and not item.get("skipped")]
     print("--")
     if failed:
-        print(f"{total} cases: {len(failed)} failed ({', '.join(item['case'] for item in failed)})")
+        print(
+            f"{summary['total']} cases: {summary['passed']} passed, {summary['failed']} failed "
+            f"({', '.join(item['case'] for item in failed)}), {summary['skipped']} skipped"
+        )
     else:
-        print(f"{total} cases: all passed")
+        print(f"{summary['total']} cases: {summary['passed']} passed, {summary['skipped']} skipped")
     _write_report(args.report, report)
     return 1 if failed else 0
 
