@@ -35,7 +35,8 @@ from ark_core.server import ArkServer
 
 from .external_mcp import ExternalMCPManager
 from .run_log import RunLog
-from .trace import TraceRecorder
+from ark_agent.trace import DEFAULT_KEEP_LAST as DEFAULT_TRACE_KEEP_LAST
+from ark_agent.trace import TraceRecorder
 from .usage import UsageTracker
 
 
@@ -427,7 +428,13 @@ Respond with JSON only:
             conversation=self._prepare_messages(self.messages),
             totals={"input": 0, "output": 0, "error": None},
         )
-        trace = TraceRecorder(self.vault, turn_id, self.session_id, mode=self.trace_mode)
+        trace = TraceRecorder(
+            self.vault,
+            turn_id,
+            self.session_id,
+            mode=self.trace_mode,
+            keep_last=int(getattr(self.config, "core_trace_keep_last", None) or DEFAULT_TRACE_KEEP_LAST),
+        )
         if trace.enabled:
             state.trace = trace
             trace.begin(

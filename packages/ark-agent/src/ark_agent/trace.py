@@ -47,6 +47,7 @@ from .run_log import redact
 TRACE_VERSION = 1
 MODES = ("off", "summary", "full")
 DEFAULT_MODE = "summary"
+DEFAULT_KEEP_LAST = 500
 PREVIEW_CHARS = 400
 MAX_FIELD_CHARS = 20000
 
@@ -65,11 +66,13 @@ class TraceRecorder:
         session_id: str,
         mode: str = DEFAULT_MODE,
         max_field_chars: int = MAX_FIELD_CHARS,
+        keep_last: int = DEFAULT_KEEP_LAST,
     ):
         self.vault = Path(vault)
         self.turn_id = turn_id
         self.mode = mode if mode in MODES else DEFAULT_MODE
         self.max_field_chars = max_field_chars
+        self.keep_last = keep_last if keep_last and keep_last > 0 else DEFAULT_KEEP_LAST
         self.started_at = utc_now()
         self._started = perf_counter()
         self._ended_at: str | None = None
@@ -245,14 +248,30 @@ class TraceRecorder:
         self.flush()
 
     def end(self, *, error: str | None = None) -> Path | None:
-        """Finish the turn and persist the trace."""
+        """Finish the turn, persist the trace, and rotate the directory to its retention limit."""
         if not self.enabled:
             return None
         self._ended_at = utc_now()
         self._doc["ended_at"] = self._ended_at
         self._doc["duration_ms"] = int((perf_counter() - self._started) * 1000)
         self._doc["error"] = self._clean(error) if error else None
-        return self.flush()
+        path = self.flush()
+        self._rotate()
+        return path
+
+    def _rotate(self) -> int:
+        """Keep only the newest `keep_last` traces (`core.trace_keep_last`), newest kept.
+
+        Rotation runs after the trace is written, on the whole `.ark/traces` tree rather than one
+        day's directory, so a long `full` run cannot fill the disk. A promoted case is a copy under
+        `evals/cases/`, not a reference to a trace, so pruning never invalidates one.
+        """
+        from ark_core.trace_view import prune
+
+        try:
+            return prune(self.vault, self.keep_last)
+        except OSError:
+            return 0  # cleanup is best-effort: it must never fail the turn that just answered
 
     def flush(self) -> Path | None:
         """Write the document to disk (atomic replace)."""
