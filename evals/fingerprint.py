@@ -76,23 +76,31 @@ def model_label(env: Mapping[str, str] | None = None) -> str:
     return env.get("ARK_CHAT_MODEL") or NONE
 
 
-def dataset_version(path: Path | None) -> str | None:
-    """Content hash of a dataset file, so an edited case set cannot pass as the same set.
+def dataset_version(path: Path | None = None, *, corpus: str | None = None) -> str | None:
+    """Content hash of a dataset, so an edited case set cannot pass as the same set.
 
-    ``None`` means the suite scores no dataset at all (the handwritten cases work on
-    throwaway vaults), which is different from a dataset whose hash is unknown.
+    ``path`` hashes one dataset file. ``corpus`` passes a digest already computed over a
+    directory of notes (a vault has no single file to hash). ``None`` means the suite scores
+    no dataset at all — the handwritten cases work on throwaway vaults — which is different
+    from a dataset whose hash is unknown.
     """
+    if corpus is not None:
+        return corpus
     if path is None or not Path(path).is_file():
         return None
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def run_fingerprint(dataset: Path | None = None, env: Mapping[str, str] | None = None) -> dict:
+def run_fingerprint(
+    dataset: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    corpus: str | None = None,
+) -> dict:
     """The four fields every report records, in one place."""
     env = os.environ if env is None else env
     return {
         "ark_version": code_version(),
         "model": model_label(env),
         "config_snapshot": config_snapshot(env),
-        "dataset_version": dataset_version(dataset),
+        "dataset_version": dataset_version(dataset, corpus=corpus),
     }

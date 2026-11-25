@@ -133,3 +133,11 @@ def test_run_fingerprint_without_a_dataset_says_none():
 
     assert recorded["dataset_version"] is None
     assert recorded["model"] == "none"
+
+
+def test_run_fingerprint_accepts_a_corpus_digest_that_is_not_one_file():
+    """A vault corpus is a directory of notes, not a dataset file; its digest is computed by
+    the caller and passed in explicitly."""
+    recorded = fingerprint.run_fingerprint(corpus="a" * 64)
+
+    assert recorded["dataset_version"] == "a" * 64
