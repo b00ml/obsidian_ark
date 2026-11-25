@@ -1,6 +1,8 @@
 ---
 name: collect
 description: 用户单独发送网页文章或 B 站视频链接、要求采集或加入 Collect，或查询已有采集条目的处理状态时使用。用 ark-core 的 collect_submit 提交到共享采集列表，用 collect_status 按条目 ID 查询。仅当用户明确要求独立总结、不加入 Collect 时，链接才走 summarize。
+metadata:
+  ark_toolsets: plugin:collect, ext:ark-article, ext:ark-bili
 ---
 
 # collect：提交链接与查询采集状态

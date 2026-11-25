@@ -28,6 +28,8 @@ DEFAULT_EXPIRY_SECONDS = 15 * 60
 # declaration rather than an inference from the tool's name.
 LOCAL_TOOLS = {
     "ark_load_skill": contract.contract(contract.READ, contract.CORE),
+    # Activation only changes which schemas this process offers next step; it touches no data.
+    "ark_enable_toolset": contract.contract(contract.READ, contract.CORE),
 }
 
 

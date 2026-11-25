@@ -102,6 +102,33 @@ def test_config_rejects_a_nonpositive_standing_budget(tmp_path):
         load_config(config_path)
 
 
+def test_tool_disclosure_threshold_is_configurable_and_optional(tmp_path):
+    """`[agent] tool_disclosure_threshold`: unset means the agent's own default."""
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text(
+        'vault = "."\n\n[agent]\ntool_disclosure_threshold = 12\n', encoding="utf-8")
+
+    from ark_core.config import load_config
+
+    assert load_config(config_path).agent_tool_disclosure_threshold == 12
+
+    config_path.write_text('vault = "."\n', encoding="utf-8")
+    assert load_config(config_path).agent_tool_disclosure_threshold is None
+
+
+@pytest.mark.parametrize("value", [0, -3, "many", True])
+def test_config_rejects_an_unusable_tool_disclosure_threshold(tmp_path, value):
+    config_path = tmp_path / "ark.toml"
+    literal = f'"{value}"' if isinstance(value, str) else str(value).lower() if isinstance(value, bool) else str(value)
+    config_path.write_text(
+        f'vault = "."\n\n[agent]\ntool_disclosure_threshold = {literal}\n', encoding="utf-8")
+
+    from ark_core.config import ConfigError, load_config
+
+    with pytest.raises(ConfigError, match="tool_disclosure_threshold must be a positive whole number"):
+        load_config(config_path)
+
+
 def test_tool_timeout_is_configurable_and_optional(tmp_path):
     """One tool call's time budget is `[agent] tool_timeout_seconds`, in seconds."""
     config_path = tmp_path / "ark.toml"

@@ -296,7 +296,12 @@ def test_ark_load_skill_never_asks_for_confirmation(start_serve, fake_model, tmp
 
     assert pendings(seen) == []
     results = [d["result"] for e, d in seen if e == "ark.tool_result"]
-    assert len(results) == 1 and "SKILL BODY MARKER" in results[0]
+    # The body goes into the session's `active_skills` system section (so a reload cannot duplicate
+    # it and folding cannot remove it); the tool message is only the short receipt.
+    assert len(results) == 1 and "已装载 Skill /demo" in results[0]
+    assert "SKILL BODY MARKER" not in results[0]
+    system = "\n".join(m["content"] for m in fake_model.requests[-1]["messages"] if m["role"] == "system")
+    assert "SKILL BODY MARKER" in system
 
 
 def test_tool_annotations_are_ignored_the_decision_is_by_name_only(start_serve, fake_model, tmp_path):
