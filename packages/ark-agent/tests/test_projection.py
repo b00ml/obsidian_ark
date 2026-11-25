@@ -164,6 +164,40 @@ async def test_a_folded_search_keeps_its_query_and_its_hit_paths(tmp_path: Path,
 
 
 @pytest.mark.anyio
+async def test_a_folded_collected_article_keeps_its_source_and_title(tmp_path: Path, fake_model):
+    """An article receipt's stub names where it came from and how long it was.
+
+    A collected article is read once and then re-read from the saved note; the stub is what tells
+    the model that the body it remembers came from this URL, under this title. A publish extension
+    is not in this vault, so the stub itself is exercised — it is a pure function of the tool, its
+    arguments, the receipt and Core's `_meta`, which is what makes folding free.
+    """
+    from ark_agent.projection import stub
+
+    receipt = json.dumps(
+        {
+            "title": "方舟计划的三月",
+            "author": "小林",
+            "canonical_url": "https://example.com/方舟计划",
+            "markdown": "正文" * 300,
+        },
+        ensure_ascii=False,
+    )
+
+    rendered = stub(
+        "mcp__ark-core__article_fetch",
+        {"url": "https://example.com/方舟计划"},
+        receipt,
+        meta=None,
+    )
+
+    assert "已折叠" in rendered
+    assert "https://example.com/方舟计划" in rendered  # the source
+    assert "方舟计划的三月" in rendered  # the title, so the note can be found again
+    assert f"原 {len(receipt)} 字符" in rendered  # the original length
+
+
+@pytest.mark.anyio
 async def test_a_read_inside_one_turn_stays_whole_until_the_recent_window_passes(
     tmp_path: Path, fake_model
 ):
