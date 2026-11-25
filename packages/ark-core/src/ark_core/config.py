@@ -38,6 +38,7 @@ class Config:
     agent_fold_char_threshold: int | None = None
     agent_max_tool_result_chars: int | None = None
     core_trace_keep_last: int = DEFAULT_TRACE_KEEP_LAST
+    agent_tool_timeout_seconds: float | None = None
 
 
 class ConfigError(Exception):
@@ -118,6 +119,13 @@ def load_config(path: Path) -> Config:
     fold_char_threshold = _positive(agent, "fold_char_threshold", path, "[agent]")
     max_tool_result_chars = _positive(agent, "max_tool_result_chars", path, "[agent]")
     trace_keep_last = _positive(core, "trace_keep_last", path, "[core]")
+    tool_timeout = agent.get("tool_timeout_seconds")
+    if tool_timeout is not None and (
+        isinstance(tool_timeout, bool) or not isinstance(tool_timeout, int | float) or tool_timeout <= 0
+    ):
+        raise ConfigError(
+            f"{path}: [agent] tool_timeout_seconds must be a positive number of seconds, got {tool_timeout!r}"
+        )
     try:
         if not isinstance(data_dir, str) or not data_dir.strip():
             raise PathGuardError("data_dir must be a nonempty vault directory")
@@ -148,4 +156,5 @@ def load_config(path: Path) -> Config:
         agent_fold_char_threshold=fold_char_threshold,
         agent_max_tool_result_chars=max_tool_result_chars,
         core_trace_keep_last=trace_keep_last if trace_keep_last is not None else DEFAULT_TRACE_KEEP_LAST,
+        agent_tool_timeout_seconds=tool_timeout,
     )

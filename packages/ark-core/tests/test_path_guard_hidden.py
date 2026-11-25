@@ -36,7 +36,7 @@ HIDDEN_WRITES = [
 
 def head(vault):
     return subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
+        ["git", "rev-parse", "HEAD"], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout.strip()
 
 

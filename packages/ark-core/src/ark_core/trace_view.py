@@ -62,6 +62,7 @@ def summarize(doc: dict) -> dict:
         "output_tokens": totals.get("output_tokens", 0),
         "commit": outcome.get("commit"),
         "files": outcome.get("files", 0),
+        "stop_reason": doc.get("stop_reason") or "completed",
         "error": doc.get("error"),
         "mode": doc.get("mode", ""),
     }
@@ -75,10 +76,12 @@ def list_lines(vault: Path, limit: int = 20) -> list[str]:
         started = row["started_at"][:19].replace("T", " ")
         mark = "!" if row["error"] else " "
         commit = row["commit"][:8] if row["commit"] else "-"
+        # A turn that stopped early is worth seeing before opening it.
+        stopped = "" if row["stop_reason"] == "completed" else f"  stop={row['stop_reason']}"
         lines.append(
             f"{mark}{row['turn_id'][:8]}  {started}  {row['duration_ms'] / 1000:5.1f}s  "
             f"steps={row['steps']:<2} tools={row['tools']:<2} "
-            f"tok={row['input_tokens']}/{row['output_tokens']}  commit={commit}  {row['prompt']}"
+            f"tok={row['input_tokens']}/{row['output_tokens']}  commit={commit}{stopped}  {row['prompt']}"
         )
     return lines
 
@@ -103,6 +106,8 @@ def render_trace(doc: dict) -> str:
         f"started={row['started_at']}  duration={row['duration_ms'] / 1000:.1f}s"
     )
     out.append(f"  tokens in/out = {row['input_tokens']}/{row['output_tokens']}")
+    if row["stop_reason"] != "completed":
+        out.append(f"  stop: {row['stop_reason']}")
     if row["error"]:
         out.append(f"  error: {row['error']}")
     out.append("")
@@ -128,7 +133,15 @@ def render_trace(doc: dict) -> str:
                 out.append(f"     ~ {_clip(line, 110)}")
 
         for call in step.get("tool_calls") or []:
-            ok = "ok " if call.get("success") else "ERR"
+            # `state` is the honest marker: a call whose effect is unknown is neither ok nor a
+            # plain failure, and a call that never ran must not read as an error it did not have.
+            state = call.get("state")
+            if state == "indeterminate":
+                ok = "unknown"
+            elif state == "not_run":
+                ok = "not-run"
+            else:
+                ok = "ok " if call.get("success") else "ERR"
             took = call.get("duration_ms")
             took_text = f"{took}ms" if isinstance(took, int) else "?"
             size = call.get("result_chars")

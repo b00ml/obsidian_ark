@@ -80,14 +80,14 @@ def start_collect(start_serve, fake_model, upstream, files=None):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
+    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
 
 
 def deleted_paths(server):
     """Every path any commit in this vault's history ever deleted."""
     out = subprocess.check_output(
         ["git", "log", "--diff-filter=D", "--pretty=format:", "--name-only"],
-        cwd=server.vault, text=True)
+        cwd=server.vault, text=True, encoding="utf-8")
     return {line for line in out.splitlines() if line.strip()}
 
 

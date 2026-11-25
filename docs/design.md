@@ -172,7 +172,7 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 | `edit` | `id, text?, status?, host` | 用户明确修改具体条目时原地更新 `text`；模型修订已确认内容时用 `remember` 的 `supersedes` 另存推断候选，不覆盖原条目。`status` 只接受 `inferred`，用于把已确认条目降回推断。修改前后的状态、文本和依据记入 `feedback.jsonl` |
 | `forget` | `id, host` | 停止把该条目作为当前记忆使用，并删除当前文件，在 `feedback.jsonl` 记 `reject`；历史副本仍可能存在（见下文），返回信息会说明这一点 |
 
-记忆抽取是 `checkpoint` 的可选步骤，独立于断点保存报告结果：一次 LLM 调用（LiteLLM，30 秒超时）读取 `checkpoint` 的 `excerpt` 和已有记忆文本（按预算截断），产出候选条目 `{text, kind, quote}`，丢弃与已有条目文本完全相同的，其余写入，状态一律是 `inferred`，`source` 记为 `extract (thread <slug>)`，同一次抽取的所有条目合成一个快照（`ark(<host>): extract <n> memories`）。`excerpt` 为空、没有配置抽取模型（`ark.toml` 的 `[model] extract`）、没有配置每日预算（`[budget.extract] daily_tokens`）或当天预算已用完时跳过；模型输出无法解析或调用失败时报告失败，不写任何条目。`excerpt` 只在内存里经过，不写入磁盘，抽取不以保存完整会话为前提。默认走 API，本地模型可选（配置见 §6）。这是 ark-core 唯一一处调用 LLM 的地方，调用纳入 Ark 自有预算（当天用量累计在 `.ark/extract-usage.json`，不进 git，最后一次调用可能略超）；断点保存和其他非模型功能不受影响。
+记忆抽取是 `checkpoint` 的可选步骤，独立于断点保存报告结果：一次 LLM 调用（LiteLLM，30 秒超时）读取 `checkpoint` 的 `excerpt` 和已有记忆文本（按预算截断），产出候选条目 `{text, kind, quote}`，丢弃与已有条目文本完全相同的，其余写入，状态一律是 `inferred`，`source` 记为 `extract (thread <slug>)`，同一次抽取的所有条目合成一个快照（`ark(<host>): extract <n> memories`）。`excerpt` 为空、没有配置抽取模型（`ark.toml` 的 `[model] extract`）、没有配置每日预算（`[budget.extract] daily_tokens`）或当天预算已用完时跳过；模型输出无法解析或调用失败时报告失败，不写任何条目。`excerpt` 只在内存里经过，不写入磁盘，抽取不以保存完整会话为前提。默认走 API，本地模型可选（配置见 §6）。这是 ark-core 唯一一处调用 LLM 的地方（自带 Agent 的断点整理复用同一次调用路径与同一个每日计数），调用纳入 Ark 自有预算（当天用量累计在 `.ark/extract-usage.json`，不进 git，最后一次调用可能略超）；断点保存和其他非模型功能不受影响。
 
 **忘记的承诺**：`forget` 停止将指定条目作为当前记忆使用并删除当前文件，不承诺删除 Git 历史、确认记录或会话记录中的既有文本副本。界面明确说明这一范围，普通记忆检索不把已删除条目的历史副本当作当前记忆；彻底清除所有历史副本不进入 MVP。
 
@@ -342,7 +342,7 @@ extract_api_base = ""        # 可选，本地模型的 OpenAI 兼容端点
 session_tokens = 200000
 daily_tokens = 2000000
 
-[budget.extract]              # 记忆抽取
+[budget.extract]              # 记忆抽取与自带 Agent 的断点整理
 daily_tokens = 300000
 
 [actions]
@@ -360,6 +360,8 @@ max_tool_result_chars = 10000 # 单步回执上限，超出按结构裁剪
 ```
 
 数字只是示例。两项预算分开计数，每日用量上限是两项之和。整份 `ark.toml` 由 ark-core 的 `load_config` 统一解析和校验，包括 `[plugins]`（`enabled` 名单与 `data_dir`）——它不属于 ark-agent；其中 `chat`、`[budget.agent]`、`[actions]`、`[plugins]` 的消费方是 ark-agent 的 serve 组合与插件宿主（M1 的 ark-core 只读 `vault`、`readonly`、`[core]`、`[model] extract`、`[model] extract_api_base` 和 `[budget.extract]`）。抽取需要的 API key 放在 vault 的 `.env`，`ark serve` 启动时把它载入进程环境；`.env` 里的 `ARK_TOKEN` 是 Core 的 Bearer token。
+
+自带 Agent 结束会话整理思考断点时的模型调用，配置了 `[model] extract` 与 `[budget.extract] daily_tokens` 就路由到抽取模型，与 Core 记忆抽取共用同一个每日计数的 `.ark/extract-usage.json`；两者任一缺失时没有抽取池可计，改用对话模型并计入 `[budget.agent]`，不因没配抽取而拒绝保存断点。
 
 ```json
 {
@@ -381,7 +383,7 @@ max_tool_result_chars = 10000 # 单步回执上限，超出按结构裁剪
 循环：
   调用模型 → 有 tool_call：需要确认的先暂停等用户批准 → 经 MCP 执行，结果回填 → 继续
   没有 tool_call 了，或者超出步数/token 预算 → 停止
-会话结束（或空闲 N 分钟）：checkpoint(state_patch, excerpt)
+会话结束（或空闲 N 分钟）：checkpoint(thread, state_patch, base_rev, excerpt, host="ark-agent")
 ```
 
 - **Skill 渐进加载**：启动时只读 `name` 和 `description`，被触发时才读全文。格式遵循 Agent Skills 规范。依次从仓库 `skills/`、`<项目>/.agents/skills/`、`~/.agents/skills/` 加载，所以为 Claude Code 或 dsh 写的 Skill 也能直接用。

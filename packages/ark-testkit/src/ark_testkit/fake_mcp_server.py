@@ -3,13 +3,17 @@
 from pathlib import Path
 
 
-def create_fake_server(call_log: Path, tools: list[str], annotations: dict | None = None) -> str:
+def create_fake_server(
+    call_log: Path, tools: list[str], annotations: dict | None = None, sleep: dict | None = None
+) -> str:
     """Generate a fake MCP server script that records calls.
 
     Args:
         call_log: Path where tool calls will be recorded as JSON
         tools: List of tool names the server should expose
         annotations: Optional tool name -> MCP annotations dict (for example readOnlyHint)
+        sleep: Optional tool name -> seconds to stall inside the call before answering ("a call
+            that never comes back in time")
 
     Returns:
         Python source code for the fake server
@@ -18,6 +22,7 @@ def create_fake_server(call_log: Path, tools: list[str], annotations: dict | Non
     script = f'''#!/usr/bin/env python3
 """Generated fake MCP server."""
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -29,6 +34,7 @@ from mcp.server.mcpserver import MCPServer
 CALL_LOG = Path(r"{str(call_log)}")
 TOOLS_SET = set({repr(tools)})
 ANNOTATIONS = {repr(annotations or {})}
+SLEEP = {repr(sleep or {})}
 
 
 class FakeMCPServer(MCPServer):
@@ -63,6 +69,10 @@ class FakeMCPServer(MCPServer):
 
         calls.append({{"tool": name, "arguments": arguments}})
         CALL_LOG.write_text(json.dumps(calls), encoding="utf-8")
+
+        # A tool listed in SLEEP stalls here: the request was received, the answer is late.
+        if name in SLEEP:
+            await asyncio.sleep(SLEEP[name])
 
         # Return fake result
         from mcp.types import CallToolResult, TextContent

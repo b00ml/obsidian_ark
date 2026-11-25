@@ -21,7 +21,7 @@ _spec.loader.exec_module(fingerprint)
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True)
     return result.stdout.strip()
 
 
