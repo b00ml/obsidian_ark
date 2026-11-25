@@ -14,6 +14,18 @@ import litellm
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Tool
 
+from ark_agent.checkpoint import (
+    OrganiseError,
+    Organised,
+    OrganiseSkipped,
+    excerpt_of,
+    organising_prompt,
+    organising_target,
+    parse_organised,
+    parse_receipt,
+    tidy_input,
+    written_paths,
+)
 from ark_agent.confirmation import needs_confirmation, PendingAction, side_effect_of
 from ark_agent.skills import discover_skills, load_skill
 from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
@@ -21,6 +33,7 @@ from ark_agent.system import SystemPrompt, mounted_skills, skill_index
 from ark_core import contract, history, session_store
 from ark_core.config import Config
 from ark_core.describe import describe_action
+from ark_core.extract import call_metered
 from ark_core.inprocess import connect_inprocess
 from ark_core.server import ArkServer
 
@@ -31,6 +44,8 @@ from .usage import UsageTracker
 
 
 REJECTED_TEXT = "用户拒绝执行"
+# The host name every agent save carries: it is what `updated_by` and the commit source record.
+HOST = "ark-agent"
 
 # How a tool call ended. "ok" and "failed" are proved; "not_run" means no call was made at all;
 # "indeterminate" means the call was made and nobody knows whether it took effect.
@@ -187,6 +202,9 @@ class Agent:
         self.max_steps = max_steps
         self.messages: list[dict] = []  # Conversation history for checkpoint
         self._current_user = ""  # the user message this turn answers, for the session file
+        # The arguments of the write calls this session made, so a checkpoint can name the paths
+        # that changed instead of describing the conversation from memory.
+        self._written_arguments: list[dict] = []
 
         # Discover skills from installation, vault, and user home
         if install_dir is None:
@@ -306,6 +324,21 @@ class Agent:
             self.active_thread_rev = None
 
 
+    def _note_written(self, state: "TurnState", tool_name: str, arguments: dict, success: bool) -> None:
+        """Remember a successful write's paths: a checkpoint summarises what changed on disk.
+
+        Only a tool whose trusted contract says it writes the vault is recorded. A read call that
+        carries a `path` argument names something it looked at, and listing that as a change would
+        tell the organising model the session edited notes it only read.
+        """
+        if not success:
+            return
+        declared = contract.parse(state.contracts.get(tool_name))
+        if declared is None or declared["side_effect"] != contract.VAULT_WRITE:
+            return
+        if written_paths(arguments):
+            self._written_arguments.append(arguments)
+
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
         """Prepare messages by injecting the system area (standing layer, Skill index, mounted Skills).
 
@@ -323,115 +356,139 @@ class Agent:
         return conversation
 
     async def checkpoint(self) -> dict:
-        """Save session checkpoint to thread.
+        """Save the session's progress as a thinking breakpoint on its topic thread.
+
+        Three separate things happen, and the reply keeps them separate:
+
+        1. One model call organises the session into the five saved sections. Its input is the
+           cleaned user words, each turn's conclusion, the paths this session wrote and the thread's
+           saved baseline — never the conversation wholesale, and never a tool result body.
+        2. Core's `checkpoint` writes it, given the thread this session is bound to, `host="ark-agent"`
+           and the cached `base_rev`. What comes back is reported as it is: `saved`, or `pending`
+           when another host saved first, in which case the thread was not touched.
+        3. Core's memory extraction reports `done` / `skipped` / `failed` on its own.
 
         Returns:
             dict with keys:
-                - status: "saved" | "pending" | "skipped"
-                - reason: Optional explanation for skipped/pending
-                - extract_result: Extraction result from Core (if status != "skipped")
+                - status: "saved" | "pending" | "skipped"  (skipped = nothing was saved)
+                - reason: why it was skipped or is pending
+                - thread, rev, pending_id, commit: what Core reported, when it saved something
+                - extract_result: the memory extraction's own result
         """
-        # Check if there are user messages
-        user_messages = [msg for msg in self.messages if msg.get("role") == "user"]
-        if not user_messages:
+        if not any(message.get("role") == "user" for message in self.messages):
             return {"status": "skipped", "reason": "no user messages"}
 
-        # Check budget before LLM call
-        budget_error = self._budget_error()
-        if budget_error:
-            return {"status": "skipped", "reason": "budget insufficient"}
+        organised = await self._organise()
+        if isinstance(organised, OrganiseSkipped):
+            return {"status": "skipped", "reason": organised.reason}
 
-        # Generate excerpt from user messages (no model, truncated if long)
-        MAX_EXCERPT_LENGTH = 2000  # characters
-        excerpt_parts = []
-        for msg in user_messages:
-            content = msg.get("content", "")
-            excerpt_parts.append(content)
-
-        full_excerpt = "\n\n".join(excerpt_parts)
-        if len(full_excerpt) > MAX_EXCERPT_LENGTH:
-            excerpt = full_excerpt[:MAX_EXCERPT_LENGTH] + "..."
-        else:
-            excerpt = full_excerpt
-
-        # Call LLM once to generate state_patch
-        system_prompt = """You are an assistant that summarizes conversation threads.
-Given the conversation history, extract:
-1. thread_id (if continuing an existing thread, otherwise null)
-2. title (short summary of the topic)
-3. state_patch (structured summary of the discussion state)
-
-Respond with JSON only:
-{
-  "thread_id": "<id or null>",
-  "title": "<concise title>",
-  "state_patch": "<summary of what was discussed and decided>"
-}"""
-
-        try:
-            response = await litellm.acompletion(
-                model=self.config.chat_model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Conversation:\n{json.dumps(self.messages, indent=2)}"},
-                ],
-                stream=False,
-                api_base=self.config.chat_api_base,
-                api_key=None,
-            )
-
-            # Extract usage and record
-            usage = response.get("usage")
-            if usage:
-                prompt_tokens = usage.get("prompt_tokens", 0)
-                completion_tokens = usage.get("completion_tokens", 0)
-                total_tokens = prompt_tokens + completion_tokens
-                self.usage_tracker.add_tokens(self.session_id, total_tokens)
-
-            # Parse state_patch from response
-            content = response.choices[0].message.content
-            if not content:
-                return {"status": "skipped", "reason": "model error: empty response"}
-            state_data = json.loads(content)
-            thread_id = state_data.get("thread") or state_data.get("thread_id")
-            title = state_data.get("title", "")
-            state_patch = state_data.get("state_patch", "")
-
-        except Exception as e:
-            return {"status": "skipped", "reason": f"model error: {str(e)}"}
-
-        # Call Core checkpoint via MCP
         try:
             async with connect_inprocess(self.core_server) as session:
                 await session.initialize()
-                checkpoint_args = {
-                    "state_patch": state_patch,
-                    "excerpt": excerpt,
+                arguments: dict = {
+                    "thread": organised.thread,
+                    "state_patch": organised.state_patch,
+                    "host": HOST,
+                    "excerpt": organised.excerpt,
                 }
-                if thread_id:
-                    checkpoint_args["thread"] = thread_id
-                if title and not thread_id:  # Only set title for new threads
-                    checkpoint_args["title"] = title
-
-                result = await session.call_tool("checkpoint", checkpoint_args)
-
-                # MCP tool results have content as JSON text
-                if hasattr(result, 'content') and result.content and hasattr(result.content[0], 'text'):
-                    result_text = result.content[0].text
-                    if result_text.strip():
-                        result_data = json.loads(result_text)
-                    else:
-                        result_data = {}
-                else:
-                    result_data = {}
-
-                return {
-                    "status": result_data.get("status", "saved"),
-                    "extract_result": result_data.get("extract_result"),
-                }
-
+                if self.active_thread_rev:
+                    arguments["base_rev"] = self.active_thread_rev
+                if organised.thread_given and organised.title:
+                    arguments["title"] = organised.title
+                result = await session.call_tool("checkpoint", arguments)
+                text = result.content[0].text if getattr(result, "content", None) else ""
+                if getattr(result, "isError", False):
+                    return {"status": "skipped", "reason": f"checkpoint refused: {text.strip()}"}
+                return self._report(text)
         except Exception as e:
-            return {"status": "skipped", "reason": f"checkpoint error: {str(e)}"}
+            return {"status": "skipped", "reason": f"checkpoint error: {e}"}
+
+    async def _organise(self) -> "Organised | OrganiseSkipped":
+        """Ask a model for the session's five sections, from the tidied input only."""
+        written = [path for arguments in self._written_arguments for path in written_paths(arguments)]
+        data = tidy_input(self.messages, self.standing, written)
+        if not data["用户原话"]:
+            return OrganiseSkipped("no user messages")
+        model, api_base, pooled = organising_target(self.config)
+        if not model:
+            return OrganiseSkipped("no [model] chat is configured in ark.toml")
+        budget_error = None if pooled else self._budget_error()
+        if budget_error:
+            # Say which kind of refusal it was: the panel distinguishes a spent budget from a bad reply.
+            return OrganiseSkipped(f"budget: {budget_error['data'].get('message') or 'insufficient'}")
+
+        prompt = organising_prompt(data)
+        try:
+            if pooled:
+                # One pool with Core's memory extraction, so the day's real spend is one number.
+                call = await asyncio.to_thread(call_metered, self.config, model, api_base, prompt)
+                if call.failed:
+                    return OrganiseSkipped(f"model error: {call.reason}")
+                content = call.text or ""
+            else:
+                content = await self._chat_completion(model, api_base, prompt)
+        except Exception as e:
+            return OrganiseSkipped(f"model error: {e}")
+
+        try:
+            parsed = parse_organised(content)
+        except OrganiseError as e:
+            return OrganiseSkipped(f"the organising reply could not be used: {e}")
+        thread = parsed.thread or self.active_thread
+        if not thread:
+            return OrganiseSkipped(
+                "no thread to save: this session is not bound to a topic thread and the reply named none"
+            )
+        return Organised(
+            thread=thread,
+            title=parsed.title,
+            state_patch=parsed.state_patch.changes(),
+            excerpt=excerpt_of(self.messages),
+            thread_given=parsed.thread is not None,
+        )
+
+    async def _chat_completion(self, model: str, api_base: str | None, prompt: str) -> str:
+        """One non-streaming model call on the conversation model, charged to the session's budget."""
+        response = await self._complete(model, api_base, prompt)
+        usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
+        if usage:
+            if isinstance(usage, dict):
+                tokens = int(usage.get("total_tokens") or 0) or int(usage.get("prompt_tokens") or 0) + int(
+                    usage.get("completion_tokens") or 0
+                )
+            else:
+                tokens = int(getattr(usage, "total_tokens", 0) or 0)
+            self.usage_tracker.add_tokens(self.session_id, tokens)
+        return response.choices[0].message.content or ""
+
+    async def _complete(self, model: str, api_base: str | None, prompt: str):
+        return await litellm.acompletion(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            stream=False,
+            api_base=api_base,
+            api_key=None,
+        )
+
+    def _report(self, text: str) -> dict:
+        """Core's receipt, reported as it is: a save is only what Core called a save."""
+        try:
+            receipt = parse_receipt(text)
+        except OrganiseError as e:
+            return {"status": "skipped", "reason": f"the checkpoint reply could not be used: {e}"}
+        self._standing_dirty = True
+        if receipt["status"] == "saved" and receipt["rev"]:
+            self.active_thread = receipt["thread"]
+            self.active_thread_rev = receipt["rev"]
+        return {
+            "status": receipt["status"],
+            "reason": None if receipt["status"] == "saved" else receipt["message"],
+            "thread": receipt["thread"],
+            "rev": receipt["rev"],
+            "pending_id": receipt["pending_id"],
+            "commit": receipt["commit"],
+            "extract_result": receipt["extraction"],
+        }
 
     async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
         """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""
@@ -872,6 +929,7 @@ Respond with JSON only:
                 outcome = await self._execute_tool(state, session, tool_name, arguments)
             result_text, result_state = outcome.text, outcome.state
             self._note_thread_rev(tool_name, arguments, result_text, outcome.success)
+            self._note_written(state, tool_name, arguments, outcome.success)
             tool_duration = int((perf_counter() - call_started) * 1000)
             self.run_log.record_tool_call(state.turn_id, tool_name, arguments, outcome.success)
             state.tools.append({"tool": tool_name, "ok": outcome.success})
