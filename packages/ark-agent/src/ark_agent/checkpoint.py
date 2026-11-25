@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -34,10 +35,56 @@ MAX_ITEM_CHARS = 1500
 # Tool arguments that name a place in the vault, under the names Core's write tools use.
 PATH_KEYS = ("path", "file", "note", "target", "src", "from", "dst", "to")
 MISSING_EXTRACTION = "the checkpoint reply carried no memory extraction result"
+ORGANISING_PROMPT = """你是话题线程的整理助手。下面是一次会话结束时的整理输入：用户自己的原话、\
+助手每轮的定稿结论、本轮写入的路径摘要，以及该线程已保存的断点基线。
+
+把它整理成对这个话题有用的思考断点。规则：
+- 五个段落，键名只能是 当前假设、未决问题、待定决策、下一步、已确认；
+- 只写有变化的段落，没变化就省略这个键；每段是简短的 Markdown 列表；
+- 写这个话题的进展，不是对话记录：不要复述寒暄，不要写谁说了什么；
+- 已有断点里已经正确的内容要保留，除非这次会话明确推翻了它；
+- thread 填这个话题的线程名（小写字母、数字、- 和 _，至多 64 字符）；\
+已有断点里给了 thread 就用它，不要另起新名；
+- title 只在新话题时给一个简短标题。
+
+只输出严格的 JSON，不要解释或 Markdown 围栏：
+{"thread": "<线程名>", "title": "<新话题的标题，可省略>", "state_patch": {"下一步": "- ..."}}
+
+## 整理输入
+__INPUT__
+"""
+
+
+def organising_prompt(data: dict[str, Any]) -> str:
+    """The organising prompt for one session; the input is substituted, never format-formatted.
+
+    `str.format` would read the JSON example above as fields — a `KeyError` at the first session
+    end — so the one placeholder is a literal token replaced here.
+    """
+    return ORGANISING_PROMPT.replace("__INPUT__", json.dumps(data, ensure_ascii=False, indent=2))
 
 
 class OrganiseError(Exception):
     """The model's reply cannot be used as an organising answer; the message says why."""
+
+
+@dataclass
+class OrganiseSkipped:
+    """Why this session's end was not organised at all: nothing was saved, and the reason says why."""
+
+    reason: str
+    status: Literal["skipped"] = "skipped"
+
+
+@dataclass
+class Organised:
+    """A usable organising answer: the thread to save to, and the sections that changed."""
+
+    thread: str
+    state_patch: dict[str, str]
+    excerpt: str
+    title: str | None = None
+    thread_given: bool = False  # the model named the thread itself, so a new one may get a title
 
 
 class StatePatch(BaseModel):
@@ -56,8 +103,8 @@ class StatePatch(BaseModel):
         return {name: text.strip() for name, text in self.model_dump().items() if text and text.strip()}
 
 
-class Organised(BaseModel):
-    """One usable organising answer: which thread, what to call it, and which sections changed."""
+class OrganisedReply(BaseModel):
+    """One usable organising answer as the model shaped it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -196,6 +243,22 @@ def tidy_input(messages: list[dict], standing: Any, written: list[str]) -> dict[
     }
 
 
+def organising_target(config: Any) -> tuple[str | None, str | None, bool]:
+    """(model, api_base, paid by the extraction pool) for one organising call.
+
+    The extraction pool is the pair (`[model] extract`, `[budget.extract] daily_tokens`): with both
+    configured, organising runs on the extraction model and its spend lands in the same day's count
+    as memory extraction, so one session end is one number rather than two pools that each look
+    affordable. With either half missing there is no extraction side to charge, so the conversation
+    model organises and the agent's own budget pays — a checkpoint must not be refused because the
+    vault was never set up for extraction.
+    """
+    pooled = bool(getattr(config, "extract_model", None)) and getattr(config, "extract_daily_tokens", None) is not None
+    if pooled:
+        return config.extract_model, config.extract_api_base, True
+    return config.chat_model, config.chat_api_base, False
+
+
 def excerpt_of(messages: list[dict], limit: int = 2000) -> str:
     """The user's own words, as the one-shot input of memory extraction; never stored."""
     text = "\n\n".join(user_words(messages))
@@ -224,11 +287,11 @@ def _json_object(text: str, what: str) -> dict[str, Any]:
     return payload
 
 
-def parse_organised(text: str) -> Organised:
+def parse_organised(text: str) -> OrganisedReply:
     """One organising reply, validated: five sections only, a real thread name, something to save."""
     payload = _json_object(text, "the organising reply")
     try:
-        organised = Organised.model_validate(payload)
+        organised = OrganisedReply.model_validate(payload)
     except ValidationError as error:
         raise OrganiseError(_describe(error)) from None
     if organised.is_empty():
