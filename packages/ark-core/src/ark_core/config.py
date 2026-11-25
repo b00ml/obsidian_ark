@@ -33,6 +33,7 @@ class Config:
     plugins_enabled: tuple[str, ...] = ()
     data_dir: str = "Ark 工作区"
     agent_standing_budget: int | None = None
+    agent_tool_disclosure_threshold: int | None = None
 
 
 class ConfigError(Exception):
@@ -93,6 +94,16 @@ def load_config(path: Path) -> Config:
         isinstance(standing_budget, bool) or not isinstance(standing_budget, int) or standing_budget < 1
     ):
         raise ConfigError(f"{path}: [agent] standing_budget must be a positive whole number, got {standing_budget!r}")
+    disclosure_threshold = agent.get("tool_disclosure_threshold")
+    if disclosure_threshold is not None and (
+        isinstance(disclosure_threshold, bool)
+        or not isinstance(disclosure_threshold, int)
+        or disclosure_threshold < 1
+    ):
+        raise ConfigError(
+            f"{path}: [agent] tool_disclosure_threshold must be a positive whole number, "
+            f"got {disclosure_threshold!r}"
+        )
     try:
         if not isinstance(data_dir, str) or not data_dir.strip():
             raise PathGuardError("data_dir must be a nonempty vault directory")
@@ -119,4 +130,5 @@ def load_config(path: Path) -> Config:
         plugins_enabled=tuple(dict.fromkeys(enabled)),
         data_dir=data_dir,
         agent_standing_budget=standing_budget,
+        agent_tool_disclosure_threshold=disclosure_threshold,
     )
