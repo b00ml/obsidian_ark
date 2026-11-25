@@ -35,6 +35,11 @@ export interface ArkToolResultEvent {
   type: 'ark.tool_result';
   call_id: string;
   ok: boolean;
+  /**
+   * How the call ended: `ok` and `failed` are proved, `not_run` means it never ran, and
+   * `indeterminate` means it ran but nobody knows whether it took effect.
+   */
+  state?: 'ok' | 'failed' | 'not_run' | 'indeterminate';
   result: string;
   /** How long the tool ran; the server reports it once it knows. */
   duration_ms?: number;
