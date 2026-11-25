@@ -198,7 +198,7 @@ def test_a_vault_write_with_an_unknown_result_is_not_replayed_and_points_at_the_
     assert turn["stop_reason"] == "completed" and turn["commit"]
     assert turn["indeterminate"] == ["mcp__ark-core__slowwrite_write"]  # the doubt stays on record
     subjects = subprocess.run(
-        ["git", "log", "--format=%s"], cwd=server.vault, capture_output=True, text=True, check=True
+        ["git", "log", "--format=%s"], cwd=server.vault, capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout
     assert sum("ark(ark-agent)" in line for line in subjects.splitlines()) == 1
 
@@ -270,13 +270,13 @@ def test_a_cut_stream_still_collapses_its_writes_into_one_snapshot(start_serve, 
     assert turn["stop_reason"] == "cancelled"
     assert turn["commit"]
     commits = subprocess.run(
-        ["git", "log", "--format=%H%x09%s"], cwd=server.vault, capture_output=True, text=True, check=True
+        ["git", "log", "--format=%H%x09%s"], cwd=server.vault, capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout.splitlines()
     agent_commits = [line for line in commits if "\tark(ark-agent)" in line]
     assert len(agent_commits) == 1
     paths = subprocess.run(
         ["git", "show", "--format=", "--name-only", agent_commits[0].split("\t")[0]],
-        cwd=server.vault, capture_output=True, text=True, check=True,
+        cwd=server.vault, capture_output=True, text=True, encoding="utf-8", check=True,
     ).stdout.split()
     assert sorted(paths) == ["a.md", "b.md"]
     (doc,) = traces(server)

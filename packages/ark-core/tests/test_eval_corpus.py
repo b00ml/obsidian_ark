@@ -144,9 +144,9 @@ def test_profiling_leaves_the_vault_and_its_git_state_untouched(tmp_path):
     def snapshot() -> tuple:
         files = {rel: (vault / rel).read_bytes() for rel in NOTES}
         status = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=vault,
-                                capture_output=True, text=True, check=True).stdout
+                                capture_output=True, text=True, encoding="utf-8", check=True).stdout
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=vault,
-                              capture_output=True, text=True, check=True).stdout
+                              capture_output=True, text=True, encoding="utf-8", check=True).stdout
         return head, status, files
 
     before = snapshot()

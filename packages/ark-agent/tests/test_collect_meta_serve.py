@@ -42,7 +42,7 @@ def server(start_serve):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
+    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
 
 
 def commits_since(server, count):
@@ -50,7 +50,7 @@ def commits_since(server, count):
     out = subprocess.check_output(
         ["git", "-c", "core.quotepath=false", "log",
          f"--max-count={commit_count(server) - count}", "--pretty=format:", "--name-only"],
-        cwd=server.vault, text=True)
+        cwd=server.vault, text=True, encoding="utf-8")
     return {line for line in out.splitlines() if line.strip()}
 
 
@@ -336,7 +336,7 @@ def test_meta_writes_never_touch_notes_outside_the_collect_directory(server, sav
     manual_after = (server.vault / MANUAL_NOTE).read_bytes()
     root_after = (server.vault / "note.md").read_bytes()
     touched = commits_since(server, seed_count)
-    status = subprocess.check_output(["git", "status", "--porcelain"], cwd=server.vault, text=True)
+    status = subprocess.check_output(["git", "status", "--porcelain"], cwd=server.vault, text=True, encoding="utf-8")
     assert diary_after == diary_before and manual_after == manual_before and root_after == root_before
     assert touched and all(path.startswith(f"{COLLECT_DIR}/") for path in touched), sorted(touched)
     assert status == ""  # every write was committed; nothing left dangling in the worktree

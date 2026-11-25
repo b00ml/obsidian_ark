@@ -114,7 +114,7 @@ def confirmations(server) -> list[dict]:
 
 def agent_commits(server) -> list[str]:
     out = subprocess.run(
-        ["git", "log", "--format=%H%x09%s"], cwd=server.vault, capture_output=True, text=True, check=True
+        ["git", "log", "--format=%H%x09%s"], cwd=server.vault, capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout
     return [line for line in out.splitlines() if "\tark(ark-agent)" in line]
 

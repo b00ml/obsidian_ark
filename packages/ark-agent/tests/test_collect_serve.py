@@ -31,7 +31,7 @@ def entry_stems(server):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
+    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
 
 
 def test_submit_persists_an_entry_that_survives_reload(start_serve, save_manifest):
