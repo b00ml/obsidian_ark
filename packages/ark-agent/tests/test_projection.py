@@ -182,3 +182,75 @@ async def test_a_write_receipt_and_a_short_read_are_never_folded(tmp_path: Path,
     short = tool_content(request, "call_read")
     assert "已折叠" not in short
     assert "有一句话。" in short
+
+
+@pytest.mark.anyio
+async def test_a_read_receipt_carries_the_line_navigation_core_reported(tmp_path: Path, fake_model):
+    """Core keeps the body pure Markdown and puts the numbers in `_meta`; the model view renders them.
+
+    Without the header a model that read lines 3–4 of a six-line note cannot tell whether the note
+    continues, so it re-reads the whole file or guesses.
+    """
+    vault, config = make_vault(tmp_path, fake_model.api_base)
+    (vault / "六行.md").write_text("\n".join(f"第 {i} 行" for i in range(1, 7)) + "\n", encoding="utf-8")
+    fake_model.script = [read("call_read", "六行.md", range=[3, 4]), {"content": "看到了。"}]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "只读第 3 到 4 行")
+
+    sent = tool_content(fake_model.requests[-1], "call_read")
+    assert sent.startswith("[read 六行.md 第 3–4 行 / 共 6 行]")
+    assert "第 3 行" in sent and "第 4 行" in sent
+    assert "第 5 行" not in sent
+
+
+@pytest.mark.anyio
+async def test_an_overlong_json_receipt_is_trimmed_by_items_not_by_characters(
+    tmp_path: Path, fake_model
+):
+    """A JSON receipt over the step cap keeps whole items: hits drop entire, the count is stated.
+
+    `search` answers with one hit per content item, so the receipt the agent holds is a row of
+    JSON documents joined by newlines. A character slice would cut the last hit in half.
+    """
+    vault, config = make_vault(tmp_path, fake_model.api_base, agent_table="max_tool_result_chars = 400")
+    for index in range(30):
+        (vault / f"命中{index:02d}.md").write_text(f"# 命中{index:02d}\n方舟计划第 {index} 条。\n", encoding="utf-8")
+    fake_model.script = [
+        tool_call("mcp__ark-core__search", "call_search", query="方舟计划", limit=30),
+        {"content": "搜到了。"},
+    ]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "搜一下方舟计划")
+
+    sent = tool_content(fake_model.requests[-1], "call_search")
+    assert len(sent) <= 400
+    payload = json.loads(sent)  # one parseable document: the envelope never leaves a half hit
+    assert isinstance(payload, list)
+    *hits, marker = payload
+    assert hits and all(isinstance(hit.get("path"), str) for hit in hits)
+    assert marker["_omitted"]["total"] == 30
+    assert marker["_omitted"]["omitted"] == 30 - len(hits)
+
+
+@pytest.mark.anyio
+async def test_an_overlong_text_receipt_keeps_its_head_and_its_closing_conclusion(
+    tmp_path: Path, fake_model
+):
+    """A long note keeps both ends: the head says what it is, the tail holds the conclusion that a
+    hard character slice used to cut off silently."""
+    vault, config = make_vault(tmp_path, fake_model.api_base, agent_table="max_tool_result_chars = 2000")
+    lines = [f"第 {i} 行：过程记录。" for i in range(1, 400)]
+    lines.append("结论：方舟计划在三月启动。")
+    (vault / "长过程.md").write_text("\n".join(lines), encoding="utf-8")
+    fake_model.script = [read("call_read", "长过程.md"), {"content": "读完了。"}]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "读一下长过程")
+
+    sent = tool_content(fake_model.requests[-1], "call_read")
+    assert len(sent) <= 2000
+    assert "第 1 行：过程记录。" in sent
+    assert "结论：方舟计划在三月启动。" in sent
+    assert "中间省略" in sent and "行" in sent

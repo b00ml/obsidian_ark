@@ -177,11 +177,35 @@ def envelope(text: str, limit: int) -> tuple[str, bool]:
     return _envelope_text(text, limit), True
 
 
+def _json_sequence(text: str) -> list | None:
+    """The values of a receipt that is several JSON documents in a row, or None.
+
+    A tool that answers with a Python list (`search`, `history`) reaches the agent as one JSON
+    document per content item, which is what a JSON-lines file looks like once the items are
+    joined. Trimming it by characters would leave a half-written hit behind.
+    """
+    decoder = json.JSONDecoder()
+    values: list = []
+    index, length = 0, len(text)
+    while True:
+        while index < length and text[index] in " \t\r\n":
+            index += 1
+        if index >= length:
+            break
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except ValueError:
+            return None
+        values.append(value)
+    return values if len(values) > 1 else None
+
+
 def _envelope_json(text: str, limit: int) -> str | None:
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError):
-        return None
+        sequence = _json_sequence(text)
+        return None if sequence is None else _trim_list(sequence, limit=limit)
     if isinstance(data, list):
         return _trim_list(data, limit=limit)
     if isinstance(data, dict):
