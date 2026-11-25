@@ -64,11 +64,13 @@ class ArkServer:
     `initialize` request so tests control Authorization, Host and Origin exactly.
     """
 
-    def __init__(self, vault: Path, port: int, token: str, log: Path, proc: subprocess.Popen):
+    def __init__(self, vault: Path, port: int, token: str, log: Path, proc: subprocess.Popen | None = None):
         self.vault = vault
         self.port = port
         self.token = token
         self.log = log
+        # Absent when a test drives a server it did not start through this fixture; `stop()` then
+        # has nothing to terminate, and the test owns the process's lifetime itself.
         self.proc = proc
         self.url = f"http://127.0.0.1:{port}/mcp"
 
@@ -84,13 +86,14 @@ class ArkServer:
 
     def stop(self) -> None:
         """Stop the server the way a user does, so cleanup has its chance to run."""
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=10)
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=10)
 
     @staticmethod
     def pid_alive(pid: int) -> bool:
