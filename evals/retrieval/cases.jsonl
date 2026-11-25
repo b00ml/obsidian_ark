@@ -1,0 +1,36 @@
+{"id": "tc-01", "kind": "two_char", "query": "记忆", "target": "笔记/记忆与断点.md", "rationale": "双字核心词直接命中标题"}
+{"id": "tc-02", "kind": "two_char", "query": "断点", "target": "笔记/记忆与断点.md", "rationale": "双字核心词直接命中标题"}
+{"id": "tc-03", "kind": "two_char", "query": "双链", "target": "笔记/双链笔记法.md", "rationale": "双字核心词直接命中标题"}
+{"id": "tc-04", "kind": "two_char", "query": "反链", "target": "笔记/双链笔记法.md", "rationale": "正文里唯一的双字术语"}
+{"id": "tc-05", "kind": "two_char", "query": "索引", "target": "学习/数据库索引.md", "rationale": "标题含该双字词的笔记"}
+{"id": "tc-06", "kind": "two_char", "query": "评审", "target": "项目/评审流程.md", "rationale": "双字核心词命中标题与正文"}
+{"id": "tc-07", "kind": "two_char", "query": "回滚", "target": "工具/Git 工作流.md", "rationale": "正文里的双字操作术语"}
+{"id": "tc-08", "kind": "two_char", "query": "术语", "target": "速记/术语表.md", "rationale": "双字词命中标题"}
+{"id": "tc-09", "kind": "two_char", "query": "睡眠", "target": "健康/睡眠记录.md", "rationale": "双字词命中标题"}
+{"id": "tc-10", "kind": "two_char", "query": "记账", "target": "财务/记账习惯.md", "rationale": "双字词命中标题"}
+{"id": "tc-11", "kind": "two_char", "query": "红叶", "target": "旅行/京都计划.md", "rationale": "正文里的双字季节词"}
+{"id": "tc-12", "kind": "two_char", "query": "声部", "target": "音乐/练习曲目.md", "rationale": "正文里唯一的双字音乐术语"}
+{"id": "mw-01", "kind": "multi_word", "query": "方舟计划 负责人", "target": "项目/方舟计划.md", "rationale": "标题词加正文细节"}
+{"id": "mw-02", "kind": "multi_word", "query": "评审流程 两轴", "target": "项目/评审流程.md", "rationale": "标题词加正文概念"}
+{"id": "mw-03", "kind": "multi_word", "query": "发布节奏 门禁", "target": "项目/发布节奏.md", "rationale": "标题词加正文里的做法"}
+{"id": "mw-04", "kind": "multi_word", "query": "咖啡 水温", "target": "生活/咖啡参数.md", "rationale": "主题词加参数名"}
+{"id": "mw-05", "kind": "multi_word", "query": "咖啡 粉水比", "target": "生活/咖啡参数.md", "rationale": "同一篇的第二个参数，验证不是靠标题侥幸"}
+{"id": "mw-06", "kind": "multi_word", "query": "跑步 间歇", "target": "生活/跑步计划.md", "rationale": "主题词加训练类型"}
+{"id": "mw-07", "kind": "multi_word", "query": "Rust 借用 所有权", "target": "学习/Rust 所有权.md", "rationale": "拉丁词加两个中文词"}
+{"id": "mw-08", "kind": "multi_word", "query": "Go 并发 channel", "target": "学习/Go 并发.md", "rationale": "两个语言词加一个技术词"}
+{"id": "mw-09", "kind": "multi_word", "query": "数据库 索引 B 树", "target": "学习/数据库索引.md", "rationale": "主题词加结构名"}
+{"id": "mw-10", "kind": "multi_word", "query": "深度工作 注意力", "target": "阅读/深度工作.md", "rationale": "标题词加核心论点词"}
+{"id": "mw-11", "kind": "multi_word", "query": "卡片盒 卡片 关系", "target": "阅读/卡片盒笔记法.md", "rationale": "标题词加正文重复词"}
+{"id": "mw-12", "kind": "multi_word", "query": "文档结构 结论", "target": "写作/文档结构.md", "rationale": "标题词加写作要求"}
+{"id": "mw-13", "kind": "multi_word", "query": "技术写作 检查清单", "target": "写作/技术写作清单.md", "rationale": "标题词加近义修饰"}
+{"id": "mw-14", "kind": "multi_word", "query": "Git 回滚 revert", "target": "工具/Git 工作流.md", "rationale": "工具名加操作名"}
+{"id": "cn-01", "kind": "cross_note", "query": "检索 排序 中文", "target": "笔记/检索排序.md", "rationale": "检索主题的入口笔记"}
+{"id": "cn-02", "kind": "cross_note", "query": "双链 目录型笔记", "target": "笔记/双链笔记法.md", "rationale": "双链与目录型笔记的关联"}
+{"id": "cn-03", "kind": "cross_note", "query": "记忆 推断 确认", "target": "笔记/记忆与断点.md", "rationale": "记忆主题的入口笔记"}
+{"id": "cn-04", "kind": "cross_note", "query": "断点 基版本 rev", "target": "笔记/记忆与断点.md", "rationale": "断点并发语义的入口笔记"}
+{"id": "cn-05", "kind": "cross_note", "query": "常驻层 按需检索", "target": "速记/术语表.md", "rationale": "两个术语同时在术语表里定义"}
+{"id": "cn-06", "kind": "cross_note", "query": "运行轨迹 操作 快照", "target": "速记/术语表.md", "rationale": "术语表里的第三个术语组"}
+{"id": "cn-07", "kind": "cross_note", "query": "门禁 阈值 实测", "target": "收件箱/想法碎片.md", "rationale": "门槛与阈值观点的原始笔记"}
+{"id": "cn-08", "kind": "cross_note", "query": "评测 尺子 检索", "target": "归档/2025 年度回顾.md", "rationale": "年度回顾里立的检索目标"}
+{"id": "cn-09", "kind": "cross_note", "query": "卡片盒 双链 关联", "target": "阅读/卡片盒笔记法.md", "rationale": "卡片盒与双链的关系入口"}
+{"id": "cn-10", "kind": "cross_note", "query": "回滚 历史 改写", "target": "工具/Git 工作流.md", "rationale": "Git 历史的规则入口"}
