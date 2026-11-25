@@ -77,3 +77,27 @@ daily_tokens = 1000
 
     with pytest.raises(ConfigError, match="session_tokens must be a positive whole number"):
         load_config(config_path)
+
+
+def test_standing_budget_is_configurable_and_optional(tmp_path):
+    """The standing layer's budget is `[agent] standing_budget`; unset means the agent default."""
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text('vault = "."\n\n[agent]\nstanding_budget = 3000\n', encoding="utf-8")
+
+    from ark_core.config import load_config
+
+    assert load_config(config_path).agent_standing_budget == 3000
+
+    config_path.write_text('vault = "."\n', encoding="utf-8")
+    assert load_config(config_path).agent_standing_budget is None
+
+
+def test_config_rejects_a_nonpositive_standing_budget(tmp_path):
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text('vault = "."\n\n[agent]\nstanding_budget = 0\n', encoding="utf-8")
+
+    from ark_core.config import ConfigError, load_config
+
+    with pytest.raises(ConfigError, match="standing_budget must be a positive whole number"):
+        load_config(config_path)
+
