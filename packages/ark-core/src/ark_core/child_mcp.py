@@ -64,25 +64,30 @@ class ChildFailure(Exception):
 
 
 # What must never reach a caller: an absolute local path, a credential-shaped token, and a launch
-# command line. Paths and credentials are replaced in place; anything command-shaped disqualifies
-# a child's own wording from being forwarded at all (see `safe_excerpt`), because a scrubbed command
-# line still tells the reader how this machine is set up.
+# command line. Each is replaced in place rather than dropped with the surrounding sentence - a
+# child's own words are usually the most useful thing it has ("the video has no subtitles", "the
+# optional dependency is not installed"), so what disappears is the machine-specific part only.
 _WINDOWS_PATH = re.compile(r"[A-Za-z]:\\[^\s\"'<>|]*")
 _POSIX_PATH = re.compile(r"(?<![\w.:/])/(?:[\w.@+-]+/)+[\w.@+-]*")
 _CREDENTIAL = re.compile(
     r"(?i)\b(?:sk|pk|ghp|gho|xox[baprs]|AKIA)[-_A-Za-z0-9]{6,}"
     r"|\b(?:token|secret|password|api[_-]?key|authorization)\b\s*[=:]\s*\S+"
 )
-_COMMAND = re.compile(r"(?i)(?:^|\s)(?:pythonw?|py|uv|node|npx|deno|bun)(?:\d+(?:\.\d+)*)?(?:\.exe)?(?=\s|$)")
-_FLAG = re.compile(r"(?:^|\s)--?[A-Za-z][\w-]*")
+# An interpreter, an optional `-m <module>`, and any flags it was given: how Ark launched the child,
+# which is this machine's business and not the caller's. It stops before a path (already replaced).
+_COMMAND = re.compile(
+    r"(?i)(?<![\w./\\-])(?:pythonw?|py|uv|node|npx|deno|bun)(?:\.exe)?"
+    r"(?:\s+-m\s+[\w.]+)?(?:\s+--?[A-Za-z][\w-]*)*"
+)
 MAX_SHOWN = 300
 
 
 def redact(text: str) -> str:
-    """`text` with local paths and credentials removed, so it can be shown to a user or a model."""
+    """`text` with local paths, credentials and command lines replaced, so it is safe to show."""
     cleaned = _WINDOWS_PATH.sub("<local path>", str(text))
     cleaned = _POSIX_PATH.sub("<local path>", cleaned)
     cleaned = _CREDENTIAL.sub("<credential>", cleaned)
+    cleaned = _COMMAND.sub("<command>", cleaned)
     cleaned = " ".join(cleaned.split())
     if len(cleaned) > MAX_SHOWN:
         cleaned = cleaned[:MAX_SHOWN].rstrip() + "…"
@@ -90,20 +95,19 @@ def redact(text: str) -> str:
 
 
 def safe_excerpt(text: str) -> str | None:
-    """`text` if a child's own words are safe to forward, else None.
+    """`text` redacted, or None if a leak survives redaction.
 
-    A child is a separate program with its own idea of what is worth saying; it may quote a local
-    path, a command line or a credential. Scrubbing keeps the shape of a command line legible
-    ("python -m ark_article --env-file <local path>"), which is itself information about this
-    machine, so a command-shaped message is withheld entirely and only the category travels.
+    Redaction is a substitution, so it preserves what a model needs to fix a request. The None path
+    is a net, not the mechanism: it catches a shape the patterns above do not know yet, and costs
+    the caller the child's wording rather than leaking this machine.
     """
-    raw = str(text)
-    if _COMMAND.search(raw) or _FLAG.search(raw) or _CREDENTIAL.search(raw):
+    cleaned = redact(text)
+    if not cleaned:
         return None
-    if _WINDOWS_PATH.search(raw) or _POSIX_PATH.search(raw):
-        return None
-    cleaned = redact(raw)
-    return cleaned or None
+    for leak in (_WINDOWS_PATH, _POSIX_PATH, _CREDENTIAL, _COMMAND):
+        if leak.search(cleaned):
+            return None
+    return cleaned
 
 
 def failed_tool(tool: str, failure: ChildFailure) -> CallToolResult:
