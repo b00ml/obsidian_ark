@@ -146,12 +146,17 @@ def register(mcp: MCPServer, config: Config) -> None:
 
     @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def recall(query: str, budget: int = 4000) -> dict[str, Any]:
-        """Look up the user's own preferences and past decisions: searches long-term memory and notes together.
+        """Remember what the user has already told you, or find the notes that say it.
 
-        Words are ANDed. Each result names its source (memory id or note path) and status; an
-        `inferred` memory text starts with [推测，未确认]. Read-only. The two sides get half the
-        `budget` each (estimated tokens), and one side's unused share goes to the other.
-        `truncated` is true when results were cut to fit.
+        Two sources in one answer: long-term memory (preferences, background, standing
+        decisions; `inferred` entries are unconfirmed and start with [推测，未确认]) and the
+        notes matching the query, with the same field-weighted matching as `search`. Use this
+        instead of `search` when the question is about the user rather than their notes, and
+        `search` alone when you only need note paths and snippets. Each result names its source
+        (memory id or note path) and status; note results carry `related_links`, up to a few
+        one-hop link pointers (path, title, direction) for the top hits — read them with `read`.
+        Read-only. The two sides get half the `budget` each (estimated tokens), and one side's
+        unused share goes to the other. `truncated` is true when results were cut to fit.
         """
         if not query.strip():
             raise ToolError("query is empty")
@@ -162,7 +167,8 @@ def register(mcp: MCPServer, config: Config) -> None:
             mark = f"{INFERRED_MARK} " if h["status"] == "inferred" else ""
             found.append({"source": "memory", "id": h["id"], "status": h["status"], "kind": h["kind"], "mark": mark, "text": _parse(h["content"])[1]})
         mentions = [
-            {"source": "note", "path": h["path"], "status": "note", "title": h["title"], "mark": "", "text": h["snippet"]}
+            {"source": "note", "path": h["path"], "status": "note", "title": h["title"], "mark": "",
+             "text": h["snippet"], "related_links": h["related_links"]}
             for h in notes.search(query, CANDIDATES)
         ]
         memory_cost = sum(estimate_tokens(r["mark"] + r["text"]) for r in found)
