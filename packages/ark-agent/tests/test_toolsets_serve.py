@@ -405,3 +405,41 @@ def test_an_activated_tool_still_answers_to_the_confirmation_rules(
         "still_confirmed": [p["tool"] for p in pending] == ["mcp__ext__write_file"],
         "did_not_run": not call_log.exists(),
     }) == {"mounted_by_activation": True, "still_confirmed": True, "did_not_run": True}
+
+
+def test_a_hidden_tool_is_refused_without_asking_the_user_to_approve_it(
+    start_serve, fake_model, tmp_path, save_manifest
+):
+    """A call that can never run must not spend the user's attention on a confirmation card.
+
+    The tool below is an `external_write` in a group nobody activated, so it is hidden from the
+    model. A model can still call it - a stale plan, a name from a Skill body. Asking the user to
+    approve a function that is not even loaded would be a decision that changes nothing, so the
+    refusal has to come first and the card must not appear at all.
+    """
+    call_log = tmp_path / "calls.jsonl"
+    script = tmp_path / "fake_server.py"
+    script.write_text(create_fake_server(call_log, ["write_file"]), encoding="utf-8")
+    mcp_json = {"mcpServers": {"ext": {"command": sys.executable, "args": [str(script)]}}}
+    fake_model.script = [
+        # Called without activating `mcp:ext` first.
+        tool_call("mcp__ext__write_file", call_id="call_hidden", path="a.md"),
+        {"content": "好。"},
+    ]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base) + DISCLOSE,
+        env=ENV, files={"mcp.json": json.dumps(mcp_json)})
+
+    seen = run_turn(server, "帮我写个文件")
+    outcomes = tool_results(seen)
+
+    assert [d for e, d in seen if e == "ark.pending_action"] == []
+    assert [o["state"] for o in outcomes] == ["failed"]
+    assert "ark_enable_toolset" in outcomes[0]["result"]  # it names the way forward
+    assert not call_log.exists()  # and the tool never ran
+
+    assert save_manifest({
+        "never_asked": [d for e, d in seen if e == "ark.pending_action"] == [],
+        "refused": [o["state"] for o in outcomes] == ["failed"],
+        "did_not_run": not call_log.exists(),
+    }) == {"never_asked": True, "refused": True, "did_not_run": True}

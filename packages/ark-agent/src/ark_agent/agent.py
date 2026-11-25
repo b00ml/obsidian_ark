@@ -1036,10 +1036,17 @@ class Agent:
                 arguments = {}
 
             decision, state.decided = state.decided, None
+            refused = None
             if decision is None:
                 yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
 
-                if needs_confirmation(
+                # A tool whose group is not mounted is refused before the user is asked to
+                # approve it: the call can never run, so a confirmation card would ask for a
+                # decision that changes nothing - and for an outside write, would spend the
+                # user's attention on a function that is not even loaded.
+                if not self.disclosure.available(tool_name):
+                    refused = ToolOutcome(self.disclosure.missing_message(tool_name), FAILED)
+                elif needs_confirmation(
                     tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)
                 ):
                     pending = PendingAction(tool_name, arguments, tool_call["id"], state)
@@ -1060,7 +1067,9 @@ class Agent:
 
             state.queue.pop(0)
             call_started = perf_counter()
-            if decision == "reject":
+            if refused is not None:
+                outcome = refused
+            elif decision == "reject":
                 outcome = ToolOutcome(REJECTED_TEXT, NOT_RUN)
             else:
                 outcome = await self._execute_tool(state, session, tool_name, arguments)
@@ -1138,12 +1147,6 @@ class Agent:
             return self._run_load_skill(arguments)
         if tool_name == "ark_enable_toolset":
             return self._run_enable_toolset(arguments)
-
-        # Checked again here, not only when the schemas were built: a model can call a tool it was
-        # not just offered (a stale plan, a name from a Skill body, an earlier step's tool list).
-        # A refusal is a proved non-execution, so it is FAILED rather than an unknown result.
-        if not self.disclosure.available(tool_name):
-            return ToolOutcome(self.disclosure.missing_message(tool_name), FAILED)
 
         side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
         try:
