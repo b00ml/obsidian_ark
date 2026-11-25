@@ -135,6 +135,35 @@ async def test_a_long_read_from_a_past_turn_reaches_the_model_as_a_stub(tmp_path
 
 
 @pytest.mark.anyio
+async def test_a_folded_search_keeps_its_query_and_its_hit_paths(tmp_path: Path, fake_model):
+    """A stub is only useful if it says what was asked and what came back.
+
+    The model must be able to decide "I already searched that and these notes matched", instead of
+    spending a step to rediscover it — and to re-run the same query when it needs the snippets.
+    """
+    vault, config = make_vault(tmp_path, fake_model.api_base, agent_table="fold_char_threshold = 200")
+    for index in range(4):
+        (vault / f"方舟{index}.md").write_text(f"# 方舟{index}\n方舟计划第 {index} 条记录。\n", encoding="utf-8")
+    fake_model.script = [
+        tool_call("mcp__ark-core__search", "c1", query="方舟计划", limit=4),
+        {"content": "搜到了。"},
+        {"content": "再答一次。"},
+    ]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "搜一下方舟计划")
+    await run_turn(agent, "接着说")
+
+    stub = tool_content(fake_model.requests[-1], "c1")
+    assert "已折叠" in stub
+    # The query, so the model knows what it already asked.
+    assert "方舟计划" in stub
+    # The hit paths, so it knows which notes matched without re-searching.
+    for index in range(4):
+        assert f"方舟{index}.md" in stub, index
+
+
+@pytest.mark.anyio
 async def test_a_read_inside_one_turn_stays_whole_until_the_recent_window_passes(
     tmp_path: Path, fake_model
 ):

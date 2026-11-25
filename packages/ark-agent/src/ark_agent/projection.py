@@ -110,7 +110,11 @@ def _json_anchors(text: str) -> list[str]:
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError):
-        return []
+        # A list-returning tool answers one content item per element, so the receipt is a row of
+        # JSON documents rather than one array. Its anchors are exactly what a stub needs most:
+        # the query's hit paths.
+        sequence = _json_sequence(text)
+        return [] if sequence is None else _list_anchors(sequence)
     if isinstance(data, list):
         return _list_anchors(data)
     if isinstance(data, dict):
