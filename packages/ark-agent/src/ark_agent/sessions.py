@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import AsyncExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -44,25 +43,21 @@ class SessionManager:
         self._sessions: dict[str, tuple[Agent, datetime]] = {}
         self._lock = asyncio.Lock()
 
-        # Shared external MCP manager - probed once at init
+        # Shared external MCP manager, owned by the service: its connections live as long as
+        # `ark serve`, so a turn that pauses for confirmation resumes on the same child process.
         self.external_mcp = ExternalMCPManager(vault)
-        self._mcp_probed = False
 
-    async def _probe_mcp_connections_once(self):
-        """Probe external MCP connections once at first use."""
-        if self._mcp_probed:
-            return
+    async def connect_external(self) -> None:
+        """Connect the vault's external MCP servers, once, at service start."""
+        await self.external_mcp.connect()
 
-        async with AsyncExitStack() as stack:
-            await self.external_mcp.connect_servers_in_stack(stack)
-        self._mcp_probed = True
+    async def close(self) -> None:
+        """Release the external MCP children when the service stops."""
+        await self.external_mcp.stop()
 
     async def get_or_create(self, session_id: str) -> Agent:
         """Get existing session or create new one."""
         async with self._lock:
-            # Probe MCP connections once
-            await self._probe_mcp_connections_once()
-
             # Clean up expired sessions first
             await self._cleanup_expired()
 

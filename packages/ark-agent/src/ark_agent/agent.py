@@ -842,10 +842,33 @@ class Agent:
             return None
         return {"type": "ark.error", "data": {"code": "budget", "message": reason}}
 
+    def _external_status_section(self) -> str:
+        """What the model must know about external MCP servers that are not serving.
+
+        A missing tool used to be indistinguishable from a tool that does not exist, so the model
+        improvised around an outage. Naming the server, the category and the next step lets it say
+        "this is unavailable" instead of quietly answering without the evidence.
+        """
+        status = self.external_mcp.status()
+        failed = status["failed"]
+        if not failed:
+            return ""
+        lines = [
+            "## 外部 MCP 状态",
+            "",
+            "以下外部 MCP 服务当前不可用，其工具不存在于可用工具列表中。不要假装调用它们，",
+            "也不要凭空推测它们本应返回的内容；如实告知用户，并给出下面的下一步。",
+            "",
+        ]
+        for name, failure in failed.items():
+            lines.append(f"- {name}（{failure['category'] or 'error'}）：{failure['message']}")
+        return "\n".join(lines)
+
     async def _run_steps(self, state: TurnState) -> AsyncIterator[dict]:
         conversation = state.conversation
 
-        # Connect to both inprocess and external MCP servers for this stretch of the turn
+        # The in-process Core connection is per turn (its task group must live and die with the
+        # request); external servers are held by the service and merely reported here.
         async with AsyncExitStack() as stack:
             # Connect inprocess ark-core tools
             session = await stack.enter_async_context(connect_inprocess(self.core_server))
@@ -862,8 +885,10 @@ class Agent:
             # registry declared `read`, never for a name that merely looks like a read.
             self._live_contracts = state.contracts
 
-            # Connect external MCP servers
-            await self.external_mcp.connect_servers_in_stack(stack)
+            # External servers are already connected, for the life of the service: a turn that
+            # pauses on a confirmation card resumes in another request and must reach the child
+            # that answered before. `connect` is a no-op when nothing has to change.
+            await self.external_mcp.connect()
 
             self._register_published(inprocess_tools.tools)
             # A link or a video id in the first message pre-mounts the group that can open it, so
@@ -873,6 +898,7 @@ class Agent:
             # The standing layer is assembled server-side before the first model request, and
             # refreshed before each step so a checkpoint/undo inside the turn cannot leave a rev behind.
             await self._load_standing(state, session)
+            self.system.set("external_mcp", self._external_status_section())
 
             while True:
                 if state.queue:
@@ -1249,18 +1275,19 @@ class Agent:
 
     async def _call_tool(self, state: TurnState, session, tool_name: str, arguments: dict) -> ToolOutcome:
         """Send one tool call and classify what came back."""
-        client = None
         mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
+        external_server = None
         if not tool_name.startswith("mcp__ark-core__"):
-            # mcp__<server>__<tool> from an external server connected for this turn
+            # mcp__<server>__<tool> from an external server held for the life of the service
             _, _, rest = tool_name.partition("mcp__")
             server_name, _, ext_tool = rest.partition("__")
-            entry = self.external_mcp.servers.get(server_name)
-            if entry:
-                client, mcp_tool_name = entry["client"], ext_tool
+            if self.external_mcp.client_for(server_name) is not None:
+                external_server, mcp_tool_name = server_name, ext_tool
         try:
-            if client:
-                result = await client.call_tool(mcp_tool_name, arguments)
+            if external_server is not None:
+                # Through the manager, so a broken connection is restored once and the call is
+                # never replayed: an external tool's effect is outside the vault and unknown.
+                result = await self.external_mcp.call(external_server, mcp_tool_name, arguments)
             else:
                 # ark-core writes of one turn share an operation, committed as one snapshot;
                 # the session rides along so plugin model calls count into this session's budget

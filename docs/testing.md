@@ -65,6 +65,19 @@ ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-te
 - ark-bili 用 bilibili-api-python 17.4.2 的 WBI 签名工具（私有函数 `_enc_wbi` 和表 `OE`，已固定版本），因为该库写死了 `api.bilibili.com`，所有请求改由 httpx 发往可覆盖的根地址。升级该库时先跑 `packages/ark-bili`。
 - ark-bili 的本地转写（`bili_transcribe_start/status`）自动测试从不下载模型、不跑 yt-dlp：`start_bili(transcriber=True)` 用环境变量 `ARK_BILI_TRANSCRIBER=fake_transcriber:transcribe`（仅用于测试）把真实流水线换成 `tests/fake_transcriber.py`，它等 `gate` 夹具的 `gate.open()` 才返回，所以测试能在任务运行中查进度。可选依赖（`transcribe` 组）不在 `--all-packages` 里，缺依赖时的“不可用”测试用 `skipif` 在装了依赖的环境里跳过。真实转写只做一次手工验证。
 
+### 扩展故障矩阵与子进程替身
+
+`packages/ark-core/tests/test_extensions_faults.py` 是 Core 内置扩展的故障矩阵，`packages/ark-agent/tests/test_external_mcp_lifecycle_serve.py` 是外部 `mcp.json` 的生命周期与断管矩阵。两者都用 `start_ark` / `start_serve` 起真的服务，**替身子进程自己写 PID**，所以「是不是同一个进程」「进程确实退出了」是断言而不是猜测。
+
+- **假扩展模块放在知识库根目录**：`start_ark(files={"ark_article.py": ...})`。扩展子进程用 `python -m ark_article` 启动，工作目录是知识库，`-m` 先搜工作目录，所以这个文件会盖住已安装的包——不用 `PYTHONPATH`，也不影响其他测试。替身可以只是 `sys.exit(0)`（启动即退）或 `time.sleep(600)`（启动超时），也可以是真的 `MCPServer`（走到调用路径）。
+- **替身的开关要走扩展自己的环境变量前缀**：Core 只把 `ARK_BILI_*` / `ARK_ARTICLE_*` 交给对应子进程，所以替身读的每个开关都要带那个前缀，否则永远读不到。
+- **外部 MCP 替身的环境变量要在 `mcp.json` 里声明**：外部子进程只继承 MCP 客户端的最小默认环境，不继承测试进程。替身需要的路径通过 `mcp.json` 的 `"env": {"K": "${K}"}` 声明、在 `.env` 里给值，由 `read_mcp_config` 展开。这也顺便证明 Core 的密钥不会漏给外部子进程。
+- **外部 MCP 工具没有受信声明**：`mcp.json` 的工具一律按 `external_write` 处理（票 05 的契约），调用会弹确认卡片。要让用例走到调用路径，在 `[actions] auto_approve` 里放行**具体那一个**工具名，别用 `mcp__*` 通配把正在被测的确认边界一起放行了。
+- **`FakeModel.script` 的游标不会自动重置**：多轮用例要把每一轮的回复一次性铺进同一个 script，不要在循环里反复赋值（第二轮下标已经走过去了，就拿不到 tool_call）。
+- **收尾用 `ServeHandle.stop()` / `ArkServer.stop()`**：它走的是和用户一样的终止路径，用来断言关闭时子进程被清理；`pid_alive()` 查活（Windows 用 `tasklist`）。
+
+**两条硬约束**（改这块之前必读，票 10 的 `## Comments` 有完整记录）：MCP `Client` 是 anyio cancel scope，必须同一个 task 进出，所以长连接由专职 keeper task 持有（`ark_core/child_mcp.py`），不能挂在请求的 `AsyncExitStack` 上；子进程的错误文本若含命令行形状、绝对路径或凭据，**整条不转发**，对外只给稳定类别 + 下一步。
+
 ## 前端（ark-obsidian）
 
 在 `packages/ark-obsidian` 下运行：`npm install`（新工作树先装）→ `npm test`（Vitest/jsdom）→ `npx tsc --noEmit` → `npm run build`（产出 `dist/`，esbuild 从包根 `styles.css` 拷贝样式）。部署与真机验收清单见 `docs/agents/deploy-checklist.md`。

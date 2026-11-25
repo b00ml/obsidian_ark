@@ -49,20 +49,20 @@ async def test_connection_failure_does_not_block_other_servers(tmp_path):
     config = load_config(vault / "ark.toml")
     agent = Agent(config=config, session_id="test", vault=vault, core_server=create_server(config, recover=False))
 
-    # Connect servers
-    from contextlib import AsyncExitStack
-    async with AsyncExitStack() as stack:
-        await agent.external_mcp.connect_servers_in_stack(stack)
+    # Connect servers the way the service does: once, held for the service's lifetime
+    await agent.external_mcp.connect()
 
-        # Check broken server recorded error
-        assert "broken-server" in agent.external_mcp.connection_errors
-        assert len(agent.external_mcp.connection_errors["broken-server"]) > 0
+    # Check broken server recorded an error with a stable category
+    assert "broken-server" in agent.external_mcp.connection_errors
+    assert any("exited" in line or "config" in line for line in agent.external_mcp.connection_errors["broken-server"])
 
-        # Check good server still connected
-        assert "good-server" in agent.external_mcp.servers
-        assert len(agent.external_mcp.tools) > 0
-        tool_names = [t.name for t in agent.external_mcp.tools]
-        assert "good_tool" in tool_names
+    # Check good server still connected
+    assert "good-server" in agent.external_mcp.servers
+    assert len(agent.external_mcp.tools) > 0
+    tool_names = [t.name for t in agent.external_mcp.tools]
+    assert "good_tool" in tool_names
+
+    await agent.external_mcp.stop()
 
 
 @pytest.mark.anyio
@@ -75,7 +75,6 @@ async def test_get_models_reports_connection_errors(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     import json
-
     vault = tmp_path / "vault"
     vault.mkdir()
 
@@ -107,6 +106,10 @@ async def test_get_models_reports_connection_errors(tmp_path):
     app = FastAPI()
     app.include_router(router)
 
+    # Connections are held by the service, so they are opened at start, not by the request that
+    # reports on them: /v1/models must never change what it is diagnosing.
+    await session_manager.connect_external()
+
     # Make request to /v1/models
     client = TestClient(app)
     response = client.get("/v1/models")
@@ -114,7 +117,10 @@ async def test_get_models_reports_connection_errors(tmp_path):
     assert response.status_code == 200
     data = response.json()
 
-    # Check external_mcp_errors field exists
+    # Check external_mcp_errors field exists, and carries the category a caller can act on
     assert "external_mcp_errors" in data
     assert "broken-server" in data["external_mcp_errors"]
-    assert len(data["external_mcp_errors"]["broken-server"]) > 0
+    lines = data["external_mcp_errors"]["broken-server"]
+    assert lines and any("exited" in line or "config" in line for line in lines)
+
+    await session_manager.close()
