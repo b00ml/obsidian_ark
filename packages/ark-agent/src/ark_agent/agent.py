@@ -838,10 +838,12 @@ Respond with JSON only:
         self.disclosure.activate(self.requested_groups)
 
     def _premount_from_signals(self) -> None:
-        """Mount the groups the first message's own signals point at, then re-render the summary.
+        """Mount the groups this turn's own message points at, then re-render the summary.
 
         Runs once the published surface is known: the groups are named by the registry, never by a
-        list kept here, so a signal can only mount a group that really exists this turn.
+        list kept here, so a signal can only mount a group that really exists this turn. Every turn
+        gets the same treatment — a link pasted into the second message deserves the same head start
+        as one pasted into the first.
         """
         self.disclosure.activate_for(self._current_user)
         self.requested_groups = list(dict.fromkeys([

@@ -1,9 +1,11 @@
 """Tool disclosure: group membership from the trusted registry, activation, and availability.
 
-These are the rules the agent applies to a `list_tools` answer. They are pure logic, so they are
-checked here without a model; the black-box behaviour through a real `ark serve` is in
-`test_toolsets_serve.py`.
+This module is pure logic, so it is checked here without a model; the black-box behaviour through
+a real `ark serve` is in `test_toolsets_serve.py`.
 """
+
+import re
+from pathlib import Path
 
 from ark_agent.toolsets import (
     DEFAULT_TOOL_DISCLOSURE_THRESHOLD,
@@ -259,3 +261,40 @@ def test_every_local_meta_tool_is_offered_a_schema_a_model_can_fill_in(tmp_path)
         assert isinstance(schema["properties"], dict) and schema["properties"]
         assert set(schema.get("required", [])) <= set(schema["properties"])
     assert payload["ark_enable_toolset"]["parameters"]["required"] == ["groups"]
+
+
+def test_a_shared_skills_declared_groups_use_the_compatible_string_form():
+    """The declaration must survive hosts that do not know it: `metadata` maps strings to strings.
+
+    Agent Skills allows only string values under `metadata`, so a list or a nested map would be
+    silently dropped (or rejected) by another host. Nothing here requires any Skill to declare
+    groups — but one that does must declare them in the form every host can carry.
+    """
+    import yaml
+
+    from ark_agent.skills import declared_toolsets
+
+    root = Path(__file__).resolve().parents[3]
+    declared_by: dict[str, list[str]] = {}
+    for path in sorted((root / "skills").glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith("---\n"), f"{path} has no frontmatter"
+        end = text.find("\n---", 4)
+        frontmatter = yaml.safe_load(text[4:end])
+        metadata = frontmatter.get("metadata")
+        if metadata is not None:
+            assert isinstance(metadata, dict), f"{path}: metadata must be a map"
+            assert all(isinstance(v, str) for v in metadata.values()), (
+                f"{path}: Agent Skills allows only string values under metadata, got "
+                f"{ {k: type(v).__name__ for k, v in metadata.items()} }"
+            )
+        if declared_toolsets(frontmatter):
+            declared_by[path.parent.name] = declared_toolsets(frontmatter)
+
+    # A group name must look like one the registry can publish; a typo here would silently
+    # mount nothing.
+    for skill, groups in declared_by.items():
+        for group in groups:
+            assert re.fullmatch(r"(core|ext:[a-z0-9-]+|plugin:[a-z0-9-]+|mcp:[a-z0-9-]+)", group), (
+                f"{skill} declares {group!r}, which is not a group name shape"
+            )

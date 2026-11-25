@@ -44,6 +44,8 @@ python -m uv run --all-packages --group dev ruff check packages plugins evals
 - 环境变量 `ARK_PLUGIN_LLM_TIMEOUT_SECONDS` 仅用于测试：缩短插件 `ctx.llm` 模型调用的超时（默认 60 秒），让插件模型挂起的用例不必等满。在 `start_serve(env=...)` 里传入，见 `packages/ark-agent/tests/test_tasks_plan_serve.py`。
 - 环境变量 `ARK_CLOCK_BASE` 仅用于测试：设为 ISO 时间戳后，调度器与插件上下文的时钟从该时刻起按真实速度推进（而不是墙钟），让跨日/临界时刻场景不必等到真实午夜。生产不设置它；`start_serve(env=...)` 传入，见 `packages/ark-agent/tests/test_today_context_serve.py` 的午夜场景。调度时间计算的纯逻辑用注入时钟，见 `test_scheduling_logic.py`。
 - `test_path_guard_all_tools.py` 对服务器发布的每个工具的每个路径参数（`path`、`src`、`dst`）尝试隐藏路径。新增带路径参数的工具会被自动覆盖；新增没有路径参数的工具要把名字加进该文件的 `NO_PATH_PARAMS`，否则测试失败。
+- 自带 Agent 自己的本地元工具（`ark_load_skill`、`ark_enable_toolset`）不走 MCP 发布，因此不在 `test_mcp_contract.py` 的枚举范围内；它们的契约与 schema 由 `packages/ark-agent/tests/test_toolsets.py` 覆盖。新增本地元工具时同步这两处：`ark_agent.confirmation.LOCAL_TOOLS` 与 `ark_agent.toolsets.META_TOOL_NAMES`。
+- 渐进披露与 Skill 驻留分两层测：`packages/ark-agent/tests/test_toolsets.py` 测纯规则（组归属、激活、可用性、摘要行），`test_toolsets_serve.py` 用真实 `ark serve` + `FakeModel` 测黑盒行为（阈值两侧的挂载、URL/斜杠预挂、`metadata.ark_toolsets` 联动、`ark_enable_toolset` 跨步刷新、执行期复核、Skill 正文驻留与去重）。这些用例通过 `[agent] tool_disclosure_threshold` 把阈值压小，不需要堆几十个工具。
 
 ## 扩展包：stdio 子进程 + 假上游
 
