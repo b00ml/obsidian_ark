@@ -106,6 +106,23 @@ def test_the_model_gets_the_excerpt_and_existing_memory_and_the_key_stays_out_of
     assert API_KEY not in server.log.read_text(encoding="utf-8", errors="replace")
 
 
+def test_the_prompt_names_the_noise_that_must_come_back_as_an_empty_list(start, fake_model):
+    """The negative boundary is the prompt itself: one-off orders, pleasantries and second-hand
+    accounts of someone else's text are named as empty-candidate cases, not left to taste."""
+    server = start()
+    fake_model.reply_with([])
+
+    save(server, excerpt="帮我查一下今天的天气。谢谢！这篇文章说 Rust 的所有权模型很严格。")
+
+    prompt = json.dumps(fake_model.requests[0]["body"], ensure_ascii=False)
+    assert "一次性临时任务指令" in prompt
+    assert "寒暄" in prompt
+    assert "转述" in prompt
+    assert "[]" in prompt
+    # What it must keep is stated as positively as what it must drop.
+    assert "偏好" in prompt and "背景" in prompt and "决策原则" in prompt
+
+
 @pytest.mark.parametrize("failure", ["not json", "{}", '[{"text": "", "kind": "fact"}]', '[{"kind": "fact"}]', "status", "hang"])
 def test_a_bad_model_reply_fails_the_extraction_but_not_the_checkpoint(start, fake_model, failure):
     server = start()
