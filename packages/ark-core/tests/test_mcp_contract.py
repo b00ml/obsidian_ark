@@ -15,7 +15,6 @@ import json
 import re
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SKILLS = ROOT / "skills"
@@ -83,24 +82,6 @@ def declared_tools(path: Path) -> set[str]:
     for group in re.findall(r"`?ark-core`?\s*的\s*MCP\s*工具[（(]([^）)]*)[）)]", frontmatter(path)):
         found |= set(re.findall(r"`?([a-z][a-z0-9_]*)`?", group))
     return found - {"等", "etc"}
-
-
-def test_every_tool_a_shared_skill_declares_in_its_description_is_published(ark_server):
-    """The description's ``ark-core 的 MCP 工具（a、b、c）`` list is the Skill's dependency claim.
-
-    It is what a host reads to decide whether the Skill applies at all, so a tool renamed out
-    from under it makes the Skill invisible instead of merely out of date.
-    """
-    published = set(catalog(ark_server))
-
-    missing = {}
-    for path in skill_files():
-        gone = sorted(declared_tools(path) - published)
-        if gone:
-            missing[path.parent.name] = gone
-    assert not missing, f"a Skill declares tools the server does not publish: {missing}"
-    total = sum(len(declared_tools(path)) for path in skill_files())
-    assert total >= 8, f"only {total} tool declarations were parsed: the check is not reading them"
 
 
 def test_every_tool_a_shared_skill_declares_in_its_description_is_published(ark_server):

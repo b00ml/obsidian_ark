@@ -227,6 +227,8 @@ python evals/gate.py --strict --json gate-report.json
 | 1 | 有用例失败（会打印 `- rubric 明细` 和 `~ 归因`） |
 | 2 | 门禁本身没跑起来：`--strict` 下缺模型配置、套件名写错、`--filter` 没匹配到任何用例 |
 
+报告里的 `summary` 把三种结局**分列**计数：`{"total", "passed", "failed", "skipped"}`，用例级记录带 `skipped` 布尔字段。`SKIP` 绝不计进 `passed`——「绿但什么也没证明」必须和「全过」在报告里长得不一样。报告的 `run` 字段记录实验指纹：`ark_version`（源码树 short hash）、`model`、`config_snapshot`（`[model]` 四项生效值加出现的 provider key **名字**，不记值）、`dataset_version`（`evals/cases/` 的字节哈希，未选中 loop 套件时为 `null`）。指纹由 `evals/fingerprint.py` 统一产出，语料剖析与离线检索复用同一份，所以三处的字段名不会各写各的。
+
 模型配置从环境变量读，也可以用仓库根目录的 `.env.eval`（已被 `.gitignore` 的 `.env.*` 覆盖，不会提交）：
 
 ```
