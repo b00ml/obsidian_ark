@@ -27,6 +27,15 @@ from ark_agent.checkpoint import (
     written_paths,
 )
 from ark_agent.confirmation import needs_confirmation, PendingAction, side_effect_of
+from ark_agent.projection import (
+    DEFAULT_FOLD_CHAR_THRESHOLD,
+    DEFAULT_KEEP_RECENT_STEPS,
+    DEFAULT_MAX_TOOL_RESULT_CHARS,
+    Origins,
+    Policy,
+    envelope,
+    fold,
+)
 from ark_agent.skills import discover_skills, load_skill, toolsets_of
 from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
 from ark_agent.system import (
@@ -46,7 +55,8 @@ from ark_core.server import ArkServer
 
 from .external_mcp import ExternalMCPManager
 from .run_log import RunLog
-from .trace import TraceRecorder
+from ark_agent.trace import DEFAULT_KEEP_LAST as DEFAULT_TRACE_KEEP_LAST
+from ark_agent.trace import TraceRecorder
 from .usage import UsageTracker
 
 
@@ -73,10 +83,15 @@ def _is_error(result) -> bool:
 
 @dataclass
 class ToolOutcome:
-    """One tool call's result text and whether it is known to have happened."""
+    """One tool call's result text and whether it is known to have happened.
+
+    `meta` is the `_meta` the tool published alongside its text (Core's `read` puts its line
+    navigation there), which the projection renders for the model.
+    """
 
     text: str
     state: str = OK
+    meta: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -209,6 +224,19 @@ class Agent:
         self.max_steps = max_steps
         self.messages: list[dict] = []  # Conversation history for checkpoint
         self._current_user = ""  # the user message this turn answers, for the session file
+        # The projection's knobs (`[agent] keep_recent_steps / fold_char_threshold /
+        # max_tool_result_chars`); a missing setting means the module's default.
+        self.policy = Policy(
+            keep_recent_steps=int(getattr(config, "agent_keep_recent_steps", None) or DEFAULT_KEEP_RECENT_STEPS),
+            fold_char_threshold=int(
+                getattr(config, "agent_fold_char_threshold", None) or DEFAULT_FOLD_CHAR_THRESHOLD
+            ),
+            max_tool_result_chars=int(
+                getattr(config, "agent_max_tool_result_chars", None) or DEFAULT_MAX_TOOL_RESULT_CHARS
+            ),
+        )
+        self.origins = Origins()  # call_id -> where that tool message came from, for folding
+        self._turn_ordinal = 0  # how many turns this agent has run, so `past turn` is answerable
         # The arguments of the write calls this session made, so a checkpoint can name the paths
         # that changed instead of describing the conversation from memory.
         self._written_arguments: list[dict] = []
@@ -436,6 +464,11 @@ class Agent:
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
         """Prepare messages by injecting the system area (standing layer, Skill index, mounted Skills).
 
+        The result is the *buffer* view of this turn: it is what `state.conversation` starts from
+        and what the trace records as the turn's input. Each model request is projected from it
+        separately (see `projection.fold`), so what the model reads and what the turn keeps are
+        two different objects.
+
         Args:
             messages: User-provided messages
 
@@ -448,6 +481,21 @@ class Agent:
             conversation.append({"role": "system", "content": system_prompt})
         conversation.extend(messages)
         return conversation
+
+    def _projection(self, conversation: list[dict], *, step: int) -> tuple[list[dict], dict]:
+        """The messages for one model request, plus an account of what the projection changed."""
+        return fold(
+            conversation,
+            current_turn=self._turn_ordinal,
+            current_step=step,
+            origins=self.origins,
+            policy=self.policy,
+            side_effect_of=lambda tool: side_effect_of(tool, self._contract_meta(tool)),
+        )
+
+    def _contract_meta(self, tool_name: str) -> dict | None:
+        """The trusted `_meta` last listed for a tool, for `side_effect_of`."""
+        return getattr(self, "_live_contracts", {}).get(tool_name)
 
     async def checkpoint(self) -> dict:
         """Save the session's progress as a thinking breakpoint on its topic thread.
@@ -604,6 +652,7 @@ class Agent:
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         self._current_user = last_user
         self._mount_slash_skill(last_user)
+        self._turn_ordinal += 1  # every tool message this turn produces is younger than the last turn's
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
@@ -614,7 +663,13 @@ class Agent:
             conversation=self._prepare_messages(self.messages),
             totals={"input": 0, "output": 0, "error": None},
         )
-        trace = TraceRecorder(self.vault, turn_id, self.session_id, mode=self.trace_mode)
+        trace = TraceRecorder(
+            self.vault,
+            turn_id,
+            self.session_id,
+            mode=self.trace_mode,
+            keep_last=int(getattr(self.config, "core_trace_keep_last", None) or DEFAULT_TRACE_KEEP_LAST),
+        )
         if trace.enabled:
             state.trace = trace
             trace.begin(
@@ -803,6 +858,9 @@ class Agent:
             state.contracts = {
                 f"mcp__ark-core__{tool.name}": tool.meta for tool in inprocess_tools.tools
             }
+            # The same table, reachable from the projection: a fold is only allowed for a tool the
+            # registry declared `read`, never for a name that merely looks like a read.
+            self._live_contracts = state.contracts
 
             # Connect external MCP servers
             await self.external_mcp.connect_servers_in_stack(stack)
@@ -846,11 +904,22 @@ class Agent:
 
                 state.step += 1
                 call_started = perf_counter()
+                # What this request actually carries: the buffer, projected. The buffer itself
+                # (`conversation`, and `self.messages` behind it) keeps every raw receipt.
+                request_messages, projected = self._projection(conversation, step=state.step)
+                if state.trace is not None and state.step == 1:
+                    # The trace's `prompt` is the view, not the buffer: a reader must see the same
+                    # system area and folded stubs the model saw on this turn's first request.
+                    state.trace.begin(
+                        messages=request_messages,
+                        model_name=self.config.chat_model or "",
+                        max_steps=self.max_steps,
+                    )
 
                 try:
                     response = await litellm.acompletion(
                         model=self.config.chat_model,
-                        messages=conversation,
+                        messages=request_messages,
                         tools=tools,
                         stream=True,
                         api_base=self.config.chat_api_base,
@@ -936,6 +1005,8 @@ class Agent:
                                 }
                                 for call in tool_calls
                             ],
+                            view=request_messages,
+                            projection=projected,
                         )
 
                     if tool_calls:
@@ -1079,6 +1150,17 @@ class Agent:
             tool_duration = int((perf_counter() - call_started) * 1000)
             self.run_log.record_tool_call(state.turn_id, tool_name, arguments, outcome.success)
             state.tools.append({"tool": tool_name, "ok": outcome.success})
+            # Where this receipt came from: the projection needs the age, the arguments and Core's
+            # `_meta` to decide between a stub, a navigation header and the raw body. It is kept on
+            # the agent, not on the turn, because a later turn still has to tell how old it is.
+            self.origins.record(
+                tool_call["id"],
+                turn=self._turn_ordinal,
+                step=state.step,
+                tool=tool_name,
+                arguments=arguments,
+                meta=outcome.meta,
+            )
             if state.trace is not None:
                 state.trace.tool_result(
                     state.trace_step,
@@ -1185,7 +1267,12 @@ class Agent:
                 result = await session.call_tool(
                     mcp_tool_name, arguments, meta={"ark/operation": state.op_id, "ark/session": self.session_id}
                 )
-            return ToolOutcome(self._format_tool_result(result), FAILED if _is_error(result) else OK)
+            return ToolOutcome(
+                self._format_tool_result(result),
+                FAILED if _is_error(result) else OK,
+                # Core's `read` puts its line navigation in `_meta`; the projection renders it.
+                getattr(result, "meta", None),
+            )
         except Exception as e:
             return ToolOutcome(f"Error: {str(e)}", FAILED)
 
@@ -1301,7 +1388,12 @@ class Agent:
         return tools
 
     def _format_tool_result(self, result) -> str:
-        """Format MCP tool result as string, truncating if needed."""
+        """Format one MCP result as the text the buffer holds, cut through the structure-aware envelope.
+
+        A hard character slice used to break JSON and silently drop a note's closing conclusion, so
+        an over-cap receipt is trimmed by shape instead: JSON loses whole trailing items and says
+        how many, plain text keeps its head and its closing tail with the omitted middle counted.
+        """
         if hasattr(result, "content"):
             parts = []
             for item in result.content:
@@ -1311,10 +1403,8 @@ class Agent:
         else:
             text = str(result)
 
-        if len(text) > 10000:
-            text = text[:10000] + "\n... (truncated)"
-
-        return text
+        capped, _ = envelope(text, self.policy.max_tool_result_chars)
+        return capped
 
 
     def _call_local_tool(self, tool_name: str, arguments: dict) -> str:

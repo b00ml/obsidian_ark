@@ -10,6 +10,7 @@ from ark_core.paths import PathGuardError, resolve_in_vault
 DEFAULT_LISTEN = "127.0.0.1:8650"
 DEFAULT_TRACE = "summary"
 TRACE_MODES = ("off", "summary", "full")
+DEFAULT_TRACE_KEEP_LAST = 500
 
 
 @dataclass(frozen=True)
@@ -34,11 +35,29 @@ class Config:
     data_dir: str = "Ark 工作区"
     agent_standing_budget: int | None = None
     agent_tool_disclosure_threshold: int | None = None
+    agent_keep_recent_steps: int | None = None
+    agent_fold_char_threshold: int | None = None
+    agent_max_tool_result_chars: int | None = None
+    core_trace_keep_last: int = DEFAULT_TRACE_KEEP_LAST
     agent_tool_timeout_seconds: float | None = None
 
 
 class ConfigError(Exception):
     """`ark.toml` is missing or unusable; the message says what to fix."""
+
+
+def _positive(table: dict, key: str, path: Path, table_name: str) -> int | None:
+    """A positive whole number from `table[key]`, or None when the key is absent.
+
+    `bool` is rejected even though it is an `int` subclass: `keep_recent_steps = true` reads
+    like a setting but would mean "1".
+    """
+    value = table.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{path}: {table_name} {key} must be a positive whole number, got {value!r}")
+    return value
 
 
 def load_config(path: Path) -> Config:
@@ -95,16 +114,13 @@ def load_config(path: Path) -> Config:
         isinstance(standing_budget, bool) or not isinstance(standing_budget, int) or standing_budget < 1
     ):
         raise ConfigError(f"{path}: [agent] standing_budget must be a positive whole number, got {standing_budget!r}")
-    disclosure_threshold = agent.get("tool_disclosure_threshold")
-    if disclosure_threshold is not None and (
-        isinstance(disclosure_threshold, bool)
-        or not isinstance(disclosure_threshold, int)
-        or disclosure_threshold < 1
-    ):
-        raise ConfigError(
-            f"{path}: [agent] tool_disclosure_threshold must be a positive whole number, "
-            f"got {disclosure_threshold!r}"
-        )
+    # The projection's knobs: how far back a step still counts as recent, how long a stale result
+    # has to be before it is worth folding, and the per-step safety cap (the old hardcoded 10000).
+    disclosure_threshold = _positive(agent, "tool_disclosure_threshold", path, "[agent]")
+    keep_recent_steps = _positive(agent, "keep_recent_steps", path, "[agent]")
+    fold_char_threshold = _positive(agent, "fold_char_threshold", path, "[agent]")
+    max_tool_result_chars = _positive(agent, "max_tool_result_chars", path, "[agent]")
+    trace_keep_last = _positive(core, "trace_keep_last", path, "[core]")
     tool_timeout = agent.get("tool_timeout_seconds")
     if tool_timeout is not None and (
         isinstance(tool_timeout, bool) or not isinstance(tool_timeout, int | float) or tool_timeout <= 0
@@ -139,5 +155,9 @@ def load_config(path: Path) -> Config:
         data_dir=data_dir,
         agent_standing_budget=standing_budget,
         agent_tool_disclosure_threshold=disclosure_threshold,
+        agent_keep_recent_steps=keep_recent_steps,
+        agent_fold_char_threshold=fold_char_threshold,
+        agent_max_tool_result_chars=max_tool_result_chars,
+        core_trace_keep_last=trace_keep_last if trace_keep_last is not None else DEFAULT_TRACE_KEEP_LAST,
         agent_tool_timeout_seconds=tool_timeout,
     )

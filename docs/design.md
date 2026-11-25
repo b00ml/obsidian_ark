@@ -351,6 +351,12 @@ auto_approve = []             # 仅对明确审过的工具按名放行；不把
 [plugins]
 enabled = ["tasks"]           # 不写或为空时不加载任何插件，Ark 照常可用
 data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一个子目录
+
+[agent]                       # 送模投影的窗口与阈值（见 §6.1）
+standing_budget = 2000        # 首轮常驻层预算（估计 token）
+keep_recent_steps = 3         # 几步以内仍算近期，不折叠
+fold_char_threshold = 1500    # 超过多少字符的陈旧只读回执才折叠成存根
+max_tool_result_chars = 10000 # 单步回执上限，超出按结构裁剪
 ```
 
 数字只是示例。两项预算分开计数，每日用量上限是两项之和。整份 `ark.toml` 由 ark-core 的 `load_config` 统一解析和校验，包括 `[plugins]`（`enabled` 名单与 `data_dir`）——它不属于 ark-agent；其中 `chat`、`[budget.agent]`、`[actions]`、`[plugins]` 的消费方是 ark-agent 的 serve 组合与插件宿主（M1 的 ark-core 只读 `vault`、`readonly`、`[core]`、`[model] extract`、`[model] extract_api_base` 和 `[budget.extract]`）。抽取需要的 API key 放在 vault 的 `.env`，`ark serve` 启动时把它载入进程环境；`.env` 里的 `ARK_TOKEN` 是 Core 的 Bearer token。
@@ -426,11 +432,13 @@ data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一�
 将四类对象严格分开：
 
 1. **会话记录**：当前实现写入 `<vault>/.ark/sessions/<session_id>.json`，保存轮次问答文字、工具调用摘要、提交和用量，供聊天会话跨重启恢复；不保存工具返回正文。它不是设计稿旧述的可选 Markdown 会话归档，也不是话题线程。
-2. **运行轨迹**：当前 Agent 每轮写入 `<vault>/.ark/traces/<date>/<turn_id>.json`，供本地用户、使用者和开发者回放调试及升格回归用例；轨迹留在本机，不是上传/共享的遥测。优化后记录模型实际收到的投影视图及未折叠工具原始结果（仍受轨迹字段安全上限约束），以便复盘。
+2. **运行轨迹**：当前 Agent 每轮写入 `<vault>/.ark/traces/<date>/<turn_id>.json`，供本地用户、使用者和开发者回放调试及升格回归用例；轨迹留在本机，不是上传/共享的遥测。`full` 记录模型实际收到的投影视图（每步的 `view` 与 `projection`）及未折叠的工具原始结果（仍受轨迹字段安全上限约束），以便复盘。
 3. **轮次原貌缓冲**：Agent 进程内的会话消息历史，供当前运行与检查点整理使用；保留工具调用及其原始结果，不等同于落盘会话记录或送模内容。
-4. **送模投影视图**：每次模型调用前由原貌缓冲及系统区生成的实际请求内容；旧工具结果可依窗口策略替换为确定性存根。Trace 中的 prompt 应记录该真实投影视图。
+4. **送模投影视图**：每次模型调用前由原貌缓冲及系统区生成的实际请求内容；旧工具结果可依窗口策略替换为确定性存根。Trace 中的 prompt 记录该真实投影视图。
 
 首轮预装配常驻上下文（已确认记忆、线程断点、今日插件上下文）和已加载 Skill 内容进入系统区；旧轮超长只读结果按近期窗口折叠，工具返回不得静默切掉 JSON 结构或尾部结论。所有预算、窗口、长度及阈值显式配置并经语料与 Evals 标定。
+
+折叠与截断的当前参数：`[agent] keep_recent_steps`（近期窗口，默认 3 步）、`[agent] fold_char_threshold`（折叠阈值，默认 1500 字符）、`[agent] max_tool_result_chars`（单步上限，默认 10000 字符，取代原先写死的常数）。折叠只认受信契约为 `read` 的工具，且已加载 Skill 正文永不折叠。
 
 Trace 保持 `off | summary | full` 三种模式，兼容现有默认 `summary`；本地开发/调试可用 `full`。不因隐私假设对本地轨迹额外脱敏；`full` 记录完整实际送模视图和原始工具结果（受既有单字段安全上限），`summary` 保留摘要模式。增加轨迹滚动保留配置 `core.trace_keep_last`，默认最近 500 条；已升格至 `evals/cases/` 的用例不随轨迹清理。
 
@@ -670,7 +678,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 
 验收靠人做，但「改动有没有把原来能用的弄坏」必须机器守。设计上是两个相接的闭环，细节和命令见 `docs/eval-loops.md`。
 
-- **trace loop（观测）**：`[core] trace = off | summary | full`（默认 `summary`）。每轮对话写一条 `.ark/traces/<日期>/<turn_id>.json`：请求上下文、每次模型调用的正文/推理/用量/耗时、每次工具调用的参数与返回正文、确认决定、这轮最终落到 git 的结果。`ark trace list` / `show <turn_id>` 把它渲染成时间线。`summary` 截断到 400 字，`full` 保留到 20000 字。轨迹只留在本机，供用户与开发者调试和回放，不是上传或共享的遥测；`full` 会把笔记正文写进 `.ark/`（不进 git），因此不因隐私假设要求降档，凭据仍按 §2 第 5 条不进日志。轨迹按 `core.trace_keep_last` 滚动清理。
+- **trace loop（观测）**：`[core] trace = off | summary | full`（默认 `summary`）。每轮对话写一条 `.ark/traces/<日期>/<turn_id>.json`：请求上下文、每次模型调用的正文/推理/用量/耗时、每次工具调用的参数与返回正文、确认决定、这轮最终落到 git 的结果。`ark trace list` / `show <turn_id>` 把它渲染成时间线。`summary` 截断到 400 字，`full` 保留到 20000 字。`full` 额外为每一步记下 `view`（实际送模的投影视图，含系统常驻区与折叠存根）和 `projection`（这一步折叠了哪些回执、原长多少），所以同一文件同时回答「模型看到了什么」和「工具回了什么」。轨迹只留在本机，供用户与开发者调试和回放，不是上传或共享的遥测；`full` 会把笔记正文写进 `.ark/`（不进 git），因此不因隐私假设要求降档，凭据仍按 §2 第 5 条不进日志。轨迹按 `core.trace_keep_last`（默认 500）在每轮结束后滚动清理；升格用例在 `evals/cases/` 自带 `turns` 与 `fixture`，不受清理影响。
 - **case loop（评测）**：一条真实轨迹可以 `evals/loop.py promote` 成 `evals/cases/<id>.json`，字段是 `turns` + `fixture` + `expected_behavior`（给人看）+ `rubric`（给机器判）。rubric 是二元检查：`no_error`、`called`、`not_called`、`no_write`、`file_exists`、`file_contains`、`commit_touches`；失败按归因表映射到规划与路由、工具执行、指令遵循、风险层。
 - **门禁**：统一入口是 `evals/gate.py`，跑手写用例 + 升格用例，退出码 0/1/2。pre-push 钩子（`scripts/hooks/pre-push`）跑升格用例，CI 的 `evals` job 跑全套。缺模型配置时默认跳过并在报告里标 `skipped`（CI 发 warning），`--strict` 下算失败。
 - **不做**：不自动判定「答得好不好」。一条轨迹要不要变成标准由人决定，机器只守已经人定的那几条 rubric；`expected_behavior` 只描述过程，不替代人评。
