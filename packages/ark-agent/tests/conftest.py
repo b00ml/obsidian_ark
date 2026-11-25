@@ -252,8 +252,9 @@ def save_manifest(tmp_path):
 
 
 class ServeHandle:
-    def __init__(self, vault, port, token, log, restart=None):
+    def __init__(self, vault, port, token, log, restart=None, stop=None):
         self._restart = restart
+        self._stop = stop
         self.vault = vault
         self.port = port
         self.token = token
@@ -264,6 +265,10 @@ class ServeHandle:
     def restart(self):
         """Stop the running `ark serve` and start a new process on the same vault and port."""
         self._restart()
+
+    def stop(self):
+        """Stop the running `ark serve`, so its cleanup has its chance to run."""
+        self._stop()
 
 
 @pytest.fixture
@@ -336,8 +341,18 @@ def start_serve(tmp_path):
             logfile.close()
             spawn()
 
+        def stop():
+            proc, logfile = running[-1]
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+            logfile.close()
+
         spawn()
-        return ServeHandle(vault, port, token, log, restart)
+        return ServeHandle(vault, port, token, log, restart, stop)
 
     yield start
 

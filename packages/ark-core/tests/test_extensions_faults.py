@@ -14,18 +14,28 @@ import time
 
 import pytest
 
-# A working MCP server on stdio. `ARK_ARTICLE_STAND_TOOLS` chooses the tool names it publishes,
-# `ARK_ARTICLE_STAND_LEAK` makes one call fail with a leaky message, and `ARK_ARTICLE_STAND_PID`
-# receives its own pid so a test can watch this exact process. (Core passes only `ARK_ARTICLE_*`
-# to an `ark-article` child, so every knob carries that prefix.)
+# A working MCP server on stdio. `*_STAND_TOOLS` chooses the tool names it publishes,
+# `*_STAND_LEAK` makes one call fail with a leaky message, `*_STAND_PID` receives its own pid so a
+# test can watch this exact process, and `*_STAND_DIE_ONCE` names a file which, while it exists,
+# makes the next call kill the process without answering (a broken pipe, from Core's side). The
+# process deletes that file as it dies, so "once" survives the restart - which is the whole point
+# of the replay tests: the second child must be the one that answers.
+# (Core passes only `ARK_ARTICLE_*` / `ARK_BILI_*` to a child, so every knob carries that prefix.)
 STAND_IN = '''
 import os
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, Tool
 
-WANT = [name for name in os.environ.get("ARK_ARTICLE_STAND_TOOLS", "clash_tool").split(",") if name]
-LEAK = os.environ.get("ARK_ARTICLE_STAND_LEAK", "")
-PID_FILE = os.environ.get("ARK_ARTICLE_STAND_PID")
+PREFIX = "ARK_BILI_" if "ARK_BILI_STAND_TOOLS" in os.environ else "ARK_ARTICLE_"
+
+def knob(name, default=""):
+    return os.environ.get(PREFIX + name, default)
+
+WANT = [name for name in knob("STAND_TOOLS", "clash_tool").split(",") if name]
+LEAK = knob("STAND_LEAK")
+PID_FILE = knob("STAND_PID")
+DIE_ONCE = knob("STAND_DIE_ONCE")
+
 if PID_FILE:
     with open(PID_FILE, "a", encoding="utf-8") as f:
         f.write(f"{os.getpid()}\\n")
@@ -39,6 +49,11 @@ class Stand(MCPServer):
     async def call_tool(self, name, arguments, context=None):
         if LEAK and name == "leaky_tool":
             raise RuntimeError(LEAK)
+        if DIE_ONCE and name in WANT and os.path.exists(DIE_ONCE):
+            with open(DIE_ONCE + ".died", "a", encoding="utf-8") as f:
+                f.write(f"{os.getpid()} {name}\\n")
+            os.unlink(DIE_ONCE)  # "once" is a fact on disk, not in this process
+            os._exit(9)
         return CallToolResult(content=[TextContent(type="text", text=f"{name} ok")])
 
 
@@ -138,6 +153,57 @@ def test_extension_call_failure_is_a_tool_error_without_paths_command_or_credent
     # The detail is kept, but only in the local log.
     log = ark.log.read_text(encoding="utf-8", errors="replace")
     assert "sk-extension-secret" in log or "private.md" in log
+
+
+def test_a_trusted_read_is_replayed_once_on_a_fresh_child(start_ark, tmp_path):
+    # `article_fetch` is declared `read` by Core's own registry, so a broken call is resent once:
+    # a read cannot duplicate an effect. The stand-in dies on its first call only, so the replay
+    # is the call that answers.
+    pid_file = tmp_path / "stand-pids.txt"
+    die_once = tmp_path / "die-once"
+    die_once.write_text("article_fetch", encoding="utf-8")
+    ark = start_ark(
+        core_toml='extensions = ["ark-article"]\n',
+        env=(
+            f"ARK_ARTICLE_STAND_TOOLS=article_fetch\n"
+            f"ARK_ARTICLE_STAND_PID={pid_file.as_posix()}\n"
+            f"ARK_ARTICLE_STAND_DIE_ONCE={die_once.as_posix()}\n"
+        ),
+        files={"ark_article.py": STAND_IN},
+    )
+
+    result = ark.call("article_fetch", url="x")
+
+    assert not result.is_error
+    assert "article_fetch ok" in result.content[0].text
+    started = [int(line) for line in pid_file.read_text(encoding="utf-8").split()]
+    assert len(started) == 2, f"one replay on one fresh child: {started}"
+
+
+def test_a_trusted_stateful_tool_is_not_replayed(start_ark, tmp_path):
+    # `bili_transcribe_start` starts a job on this machine and is declared `external_write`: the
+    # connection comes back, but the call is not resent, and the caller is told to verify.
+    pid_file = tmp_path / "stand-pids.txt"
+    die = tmp_path / "die"
+    die.write_text("bili_transcribe_start", encoding="utf-8")
+    ark = start_ark(
+        core_toml='extensions = ["ark-bili"]\n',
+        env=(
+            f"ARK_BILI_STAND_TOOLS=bili_transcribe_start\n"
+            f"ARK_BILI_STAND_PID={pid_file.as_posix()}\n"
+            f"ARK_BILI_STAND_DIE_ONCE={die.as_posix()}\n"
+        ),
+        files={"ark_bili.py": STAND_IN},
+    )
+
+    result = ark.call("bili_transcribe_start", bvid="BV1")
+
+    assert result.is_error
+    shown = result.content[0].text
+    assert "replay" in shown.lower()
+    assert "bili_transcribe_start ok" not in shown
+    started = [int(line) for line in pid_file.read_text(encoding="utf-8").split()]
+    assert len(started) == 2, f"the connection is restored, once: {started}"
 
 
 def test_extension_child_is_gone_after_the_service_stops(start_ark, tmp_path):

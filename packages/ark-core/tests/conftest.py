@@ -8,7 +8,6 @@ import asyncio
 import http.client
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -92,15 +91,6 @@ class ArkServer:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=10)
-
-    def extension_pids(self) -> list[int]:
-        """Pids of the extension children this server started, read from the local service log.
-
-        `ark serve` logs each child it starts; the test needs the identity to prove the process is
-        gone after a stop (and, elsewhere, that the same one was reused).
-        """
-        text = self.log.read_text(encoding="utf-8", errors="replace")
-        return [int(pid) for pid in re.findall(r"extension (\S+) started.*?pid=(\d+)", text) for pid in [pid]]
 
     @staticmethod
     def pid_alive(pid: int) -> bool:

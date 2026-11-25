@@ -8,7 +8,7 @@ nothing else concatenates prompt text.
 
 from __future__ import annotations
 
-SECTION_ORDER = ("standing", "skills", "active_skills")
+SECTION_ORDER = ("standing", "external_mcp", "skills", "active_skills")
 
 
 class SystemPrompt:
