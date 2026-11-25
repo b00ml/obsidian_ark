@@ -6,7 +6,7 @@
 - 可以独立使用（自带 agent 和 Obsidian 插件），也可以作为 MCP 服务给 Claude Code、AstrBot 等外部 Agent 调用
 - 多个宿主共用同一套记忆和思考断点，换设备、换宿主都能接着想
 
-当前阶段：设计。见 [docs/design.md](docs/design.md)。
+**当前状态（2026-11-24）**：M2a、M2b（含任务组织与洞察增量）已完成验收；M3 Collect 手动采集首版及 AstrBot 个人 QQ 私聊入口已交付并验收。邮件 MCP、产出工坊和订阅式采集尚未进入实施；后续范围见 [设计文档 §12](docs/design.md#12-mvp)，宿主验收记录见下方各接入清单。
 
 ## 运行测试
 
@@ -128,24 +128,7 @@ uv run pytest
 
 ## 接入 Obsidian（M2a）
 
-**状态：待验收。** 自带 agent 与 Obsidian 插件已实现，手动验收清单见 [docs/acceptance-obsidian-m2a.md](docs/acceptance-obsidian-m2a.md)，通过前不标"支持"。
-
-安装插件：
-
-```
-cd packages/ark-obsidian
-npm ci
-npm run build
-```
-
-把 `main.js`、`manifest.json`（有 `styles.css` 时一并）复制到 `<vault>/.obsidian/plugins/ark/`，在 Obsidian 里启用，设置 Core 地址（默认 `http://127.0.0.1:8650`）和 token（vault `.env` 里的 `ARK_TOKEN`）。
-
-聊天面板需要在 `ark.toml` 配 `[model] chat`（可选 `chat_api_base`），API key 放 `.env`；不配时记忆面板和历史面板仍可用，聊天面板提示未配置对话模型。不在 `[actions] auto_approve` 名单内的外部工具会弹出确认卡片。外部 MCP 服务写在 `ark.toml` 旁的 `mcp.json`。
-
-
-## 接入 Obsidian（M2a）
-
-**状态：待验收。** 自带 agent 与 Obsidian 插件已实现，手动验收清单见 [docs/acceptance-obsidian-m2a.md](docs/acceptance-obsidian-m2a.md)，通过前不标"支持"。
+**状态：已完成验收（2026-11-16，人工清单 8 步全部通过）。** 验收范围与记录见 [M2a 验收清单](docs/acceptance-obsidian-m2a.md)。
 
 安装插件：
 
