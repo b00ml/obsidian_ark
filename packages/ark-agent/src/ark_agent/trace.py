@@ -30,8 +30,11 @@ Shape (trace_version 1)::
     }
 
 `stop_reason` says why the turn ended: `completed`, `cancelled` (the reader went away),
-`error`, or `tool_indeterminate` (a tool call may or may not have taken effect, so nothing
-after it ran). A tool call's own `state` is `ok`, `failed`, `not_run` or `indeterminate`.
+`error`, `tool_indeterminate` (a tool call may or may not have taken effect, so nothing
+after it ran), `max_steps_graceful` (the step limit was reached and one tool-less summary was
+generated from the evidence) or `budget_exhausted` (the step limit was reached and the budget
+could not pay for that summary, so the user got the stage the turn did reach). A tool call's own
+`state` is `ok`, `failed`, `not_run` or `indeterminate`.
 
 Modes:
   off      - no trace written

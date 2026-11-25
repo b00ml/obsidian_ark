@@ -47,6 +47,7 @@ python -m uv run --all-packages --group dev ruff check packages plugins evals
 - 自带 Agent 自己的本地元工具（`ark_load_skill`、`ark_enable_toolset`）不走 MCP 发布，因此不在 `test_mcp_contract.py` 的枚举范围内；它们的契约与 schema 由 `packages/ark-agent/tests/test_toolsets.py` 覆盖。新增本地元工具时同步这两处：`ark_agent.confirmation.LOCAL_TOOLS` 与 `ark_agent.toolsets.META_TOOL_NAMES`。
 - 渐进披露与 Skill 驻留分两层测：`packages/ark-agent/tests/test_toolsets.py` 测纯规则（组归属、激活、可用性、摘要行），`test_toolsets_serve.py` 用真实 `ark serve` + `FakeModel` 测黑盒行为（阈值两侧的挂载、URL/斜杠预挂、`metadata.ark_toolsets` 联动、`ark_enable_toolset` 跨步刷新、执行期复核、Skill 正文驻留与去重）。这些用例通过 `[agent] tool_disclosure_threshold` 把阈值压小，不需要堆几十个工具。
 - 工具超时用例把 `[agent] tool_timeout_seconds` 设成 1 秒（`start_serve(toml=...)`），再让被测工具真的卡住：外部 `mcp.json` 假服务用 `create_fake_server(..., sleep={"工具名": 秒})` 在收到请求后停顿，插件工具则在 `ctx.tools` 里先写库再 `asyncio.sleep`。这样"请求已发出、结果不知道"是真实发生的，而不是被 mock 出来的。见 `packages/ark-agent/tests/test_tool_timeout_serve.py`。
+- 并发与护栏分两层测：`packages/ark-agent/tests/test_guard.py` 测 `ark_agent.guard.LoopGuard` 的纯规则（规范化参数匹配、失败/折叠后允许重读、写入后失效、空检索计数），`test_parallel_guard_serve.py` 用真实 `ark serve` + `FakeModel` + 记录起止的插件工具测黑盒行为。**并发不靠墙钟断言**：插件工具在 `asyncio.sleep` 前后各写一行 `start:` / `end:` 到调用日志，断言"所有 start 都在第一个 end 之前"（并发）或"start/end 严格交替"（串行）；serve 子进程的启动与 LiteLLM 取价目表会让整体耗时抖动几秒，按秒比较必然假失败。步数上限用 `[agent] max_steps` 压到 2，预算不足的场景用 `[budget.agent] session_tokens` 卡住，两步的 usage 由 `FakeModel` 脚本显式给。
 
 ## 扩展包：stdio 子进程 + 假上游
 

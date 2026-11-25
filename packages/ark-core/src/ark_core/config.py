@@ -45,6 +45,8 @@ class Config:
     agent_max_tool_result_chars: int | None = None
     core_trace_keep_last: int = DEFAULT_TRACE_KEEP_LAST
     agent_tool_timeout_seconds: float | None = None
+    agent_max_steps: int | None = None
+    agent_empty_search_threshold: int | None = None
 
 
 class ConfigError(Exception):
@@ -132,6 +134,10 @@ def load_config(path: Path) -> Config:
     fold_char_threshold = _positive(agent, "fold_char_threshold", path, "[agent]")
     max_tool_result_chars = _positive(agent, "max_tool_result_chars", path, "[agent]")
     trace_keep_last = _positive(core, "trace_keep_last", path, "[core]")
+    # The loop's own ceilings: how many model calls a turn may make, and how many empty
+    # retrievals in a row before the model is told to change its query.
+    max_steps = _positive(agent, "max_steps", path, "[agent]")
+    empty_search_threshold = _positive(agent, "empty_search_threshold", path, "[agent]")
     tool_timeout = agent.get("tool_timeout_seconds")
     if tool_timeout is not None and (
         isinstance(tool_timeout, bool) or not isinstance(tool_timeout, int | float) or tool_timeout <= 0
@@ -172,4 +178,6 @@ def load_config(path: Path) -> Config:
         agent_max_tool_result_chars=max_tool_result_chars,
         core_trace_keep_last=trace_keep_last if trace_keep_last is not None else DEFAULT_TRACE_KEEP_LAST,
         agent_tool_timeout_seconds=tool_timeout,
+        agent_max_steps=max_steps,
+        agent_empty_search_threshold=empty_search_threshold,
     )
