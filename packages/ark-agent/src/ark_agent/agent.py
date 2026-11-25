@@ -16,6 +16,8 @@ from mcp.types import Tool
 
 from ark_agent.confirmation import needs_confirmation, PendingAction
 from ark_agent.skills import discover_skills, load_skill
+from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
+from ark_agent.system import SystemPrompt, mounted_skills, skill_index
 from ark_core import history, session_store
 from ark_core.config import Config
 from ark_core.describe import describe_action
@@ -117,9 +119,113 @@ class Agent:
         # Store external tools list (will be populated per-turn)
         self.external_tools = []
 
+        # The system area, assembled from named sections so a part can be replaced, not appended.
+        self.system = SystemPrompt()
+        self.system.set("skills", skill_index(self.skills))
+        # Skill bodies the server read itself (`/<skill>`): they stay in the system area for the session.
+        self.mounted_skill_bodies: dict[str, str] = {}
+        # What the first `resume` returned, and the thread rev the next save must hand back.
+        self.standing: Standing | None = None
+        self.active_thread: str | None = None
+        self.active_thread_rev: str | None = None
+        self._standing_dirty = False
+
+    def _standing_budget(self) -> int:
+        """The standing-layer budget in estimated tokens (`[agent] standing_budget`)."""
+        return int(getattr(self.config, "agent_standing_budget", None) or DEFAULT_STANDING_BUDGET)
+
+    async def _load_standing(self, state: TurnState, session) -> None:
+        """Assemble the standing layer through the in-process `resume`, before the first model request.
+
+        This is what removes the model's first-round `resume` round trip: the layer is already in
+        the system area when the first request goes out. A failure is not fatal — the layer is
+        context, and a turn must still answer without it.
+        """
+        await self._refresh_standing(session, state=state, first=True)
+
+    async def _refresh_standing(self, session, *, state: TurnState | None = None, first: bool = False) -> None:
+        """Re-read the standing layer, keeping the thread this session bound itself to.
+
+        Called before every model request of a turn, so a `checkpoint` or an `undo` (inside the
+        turn or between turns) is reflected instead of leaving a stale `rev` in the system area.
+        """
+        budget = self._standing_budget()
+        arguments: dict = {"budget": budget}
+        if self.active_thread:
+            arguments["thread"] = self.active_thread
+        try:
+            data = await self._call_core_tool(session, "resume", arguments, meta={})
+        except Exception as e:  # best-effort layer; never a reason to fail a turn
+            if "thread" not in arguments:  # no thread bound yet: nothing to fall back to
+                if first:
+                    self.system.set("standing", f"## 常驻层\n\n预装配失败，需要时手动调 resume：{e}")
+                return
+            try:  # the bound thread is gone (an undo can remove the file): list what is active
+                data = await self._call_core_tool(session, "resume", {"budget": budget}, meta={})
+            except Exception as again:
+                if first:
+                    self.system.set("standing", f"## 常驻层\n\n预装配失败，需要时手动调 resume：{again}")
+                return
+        standing = Standing.from_resume(data)
+        self.standing = standing
+        self.active_thread, self.active_thread_rev = standing.thread, standing.rev
+        self.system.set("standing", standing.render())
+        self._standing_dirty = False
+        if first and state is not None:
+            # The trace opened in `run_turn` predates this layer; re-record so the evidence of
+            # "what the model actually saw" includes the system area it was given.
+            self._sync_system_message(state.conversation)
+            if state.trace is not None:
+                state.trace.begin(
+                    messages=state.conversation,
+                    model_name=self.config.chat_model or "",
+                    max_steps=self.max_steps,
+                )
+
+    def _mount_slash_skill(self, text: str) -> None:
+        """Mount the body of `/<skill_name>` into the system area before the first model request."""
+        found = slash_skill(text, self.skills)
+        if found is None:
+            return
+        name, body = found
+        if name not in self.mounted_skill_bodies:
+            self.mounted_skill_bodies[name] = body
+        self.system.set("active_skills", mounted_skills(self.mounted_skill_bodies))
+
+    async def _call_core_tool(self, session, tool_name: str, arguments: dict, *, meta: dict) -> dict:
+        """Call an ark-core tool and return its JSON body; raises on an error result."""
+        result = await session.call_tool(tool_name, arguments, meta=meta)
+        text = result.content[0].text if getattr(result, "content", None) else ""
+        if getattr(result, "isError", False):
+            raise RuntimeError(text)
+        return json.loads(text) if text.strip() else {}
+
+    def _note_thread_rev(self, tool_name: str, arguments: dict, result_text: str, success: bool) -> None:
+        """Keep the cached thread `rev` current after a save inside the turn.
+
+        `checkpoint` answers the new `rev`, so it replaces the cached one directly. An `undo`
+        rewrites the thread file (or removes it), so the cached `rev` is only known to be stale:
+        drop it and let the next step's `resume` hand back the current one. Ticket 03 owns the
+        `checkpoint` contract itself; this only tracks the `rev` it reports.
+        """
+        if not success:
+            return
+        if tool_name.endswith("__checkpoint") and arguments.get("thread"):
+            try:
+                data = json.loads(result_text)
+            except json.JSONDecodeError:
+                return
+            self._standing_dirty = True
+            if data.get("status") == "saved" and data.get("rev"):
+                self.active_thread = arguments["thread"]
+                self.active_thread_rev = data["rev"]
+        elif tool_name.endswith("__undo"):
+            self._standing_dirty = True
+            self.active_thread_rev = None
+
 
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
-        """Prepare messages by injecting system prompt with skill index.
+        """Prepare messages by injecting the system area (standing layer, Skill index, mounted Skills).
 
         Args:
             messages: User-provided messages
@@ -128,26 +234,10 @@ class Agent:
             Messages with system prompt prepended
         """
         conversation = []
-
-        # Add system prompt with skill index if skills exist
-        if self.skills:
-            skill_list = "\n".join([f"- {skill['name']}: {skill['description']}" for skill in self.skills])
-            system_prompt = f"""Available Skills:
-
-{skill_list}
-
-A Skill's description only says when it applies. The body says how the task must be done: which
-tools to call, in what order, and what must be written where. Before you act on any request that
-matches a Skill, call ark_load_skill with that Skill's name and follow its body. If the user names a
-Skill (for example "/summarize notes/a.md"), load that Skill before doing anything else. Never carry
-out a Skill's task from its description alone — in particular, do not read or write notes before the
-matching Skill is loaded."""
-
+        system_prompt = self.system.render()
+        if system_prompt:
             conversation.append({"role": "system", "content": system_prompt})
-
-        # Add user messages
         conversation.extend(messages)
-
         return conversation
 
     async def checkpoint(self) -> dict:
@@ -280,6 +370,7 @@ Respond with JSON only:
         turn_id = self.run_log.start_turn(self.session_id, messages)
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         self._current_user = last_user
+        self._mount_slash_skill(last_user)
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
@@ -453,6 +544,10 @@ Respond with JSON only:
             # Connect external MCP servers
             await self.external_mcp.connect_servers_in_stack(stack)
 
+            # The standing layer is assembled server-side before the first model request, and
+            # refreshed before each step so a checkpoint/undo inside the turn cannot leave a rev behind.
+            await self._load_standing(state, session)
+
             # Format all tools for LiteLLM
             tools = self._format_tools_for_litellm(inprocess_tools.tools, self.external_mcp.tools)
 
@@ -476,6 +571,10 @@ Respond with JSON only:
                 if budget_error:
                     yield budget_error
                     return
+
+                if self._standing_dirty:
+                    await self._refresh_standing(session)
+                self._sync_system_message(conversation)
 
                 state.step += 1
                 call_started = perf_counter()
@@ -606,6 +705,20 @@ Respond with JSON only:
 
             yield {"type": "ark.error", "data": {"error": f"max_steps ({self.max_steps}) reached", "category": "max_steps"}}
 
+    def _sync_system_message(self, conversation: list[dict]) -> None:
+        """Re-render the leading system message from the current sections.
+
+        A Skill mounted mid-turn (or a refreshed standing layer) changes what the model must see
+        from the next step on; mutating the one system message keeps a single copy of it.
+        """
+        rendered = self.system.render()
+        if not rendered:
+            return
+        if conversation and conversation[0].get("role") == "system":
+            conversation[0]["content"] = rendered
+        else:
+            conversation.insert(0, {"role": "system", "content": rendered})
+
     async def _run_queue(self, state: TurnState, session) -> AsyncIterator[dict]:
         """Run the queued tool calls in order; stop (paused) at the first one needing confirmation."""
         while state.queue:
@@ -643,6 +756,7 @@ Respond with JSON only:
                 result_text, success = REJECTED_TEXT, False
             else:
                 result_text, success = await self._execute_tool(state, session, tool_name, arguments)
+            self._note_thread_rev(tool_name, arguments, result_text, success)
             tool_duration = int((perf_counter() - call_started) * 1000)
             self.run_log.record_tool_call(state.turn_id, tool_name, arguments, success)
             state.tools.append({"tool": tool_name, "ok": success})
