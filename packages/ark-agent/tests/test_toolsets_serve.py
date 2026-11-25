@@ -5,6 +5,9 @@ events, and the system message of each request. Nothing here reads an agent attr
 """
 
 import json
+import sys
+
+from ark_testkit.fake_mcp_server import create_fake_server
 
 from test_confirmation import CORE_TOML, ENV, chat, events, tool_call, tool_calls
 
@@ -367,3 +370,38 @@ def test_the_meta_tools_are_local_and_need_no_confirmation(start_serve, fake_mod
         "no_pending_action": [d for e, d in seen if e == "ark.pending_action"] == [],
         "answered": bool(tool_results(seen)),
     }) == {"no_pending_action": True, "answered": True}
+
+
+def test_an_activated_tool_still_answers_to_the_confirmation_rules(
+    start_serve, fake_model, tmp_path, save_manifest
+):
+    """Activation decides what is *offered*. What may *run* is still the contract's decision.
+
+    The group here is a plugin that publishes an `external_write` tool. Mounting it must not be a
+    way around the confirmation card: enabling a group is not approving what is inside it.
+    """
+    call_log = tmp_path / "calls.jsonl"
+    script = tmp_path / "fake_server.py"
+    script.write_text(create_fake_server(call_log, ["write_file"]), encoding="utf-8")
+    mcp_json = {"mcpServers": {"ext": {"command": sys.executable, "args": [str(script)]}}}
+    fake_model.script = [
+        tool_call("ark_enable_toolset", groups=["mcp:ext"]),
+        tool_call("mcp__ext__write_file", call_id="call_write", path="a.md"),
+        {"content": "好。"},
+    ]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base) + DISCLOSE,
+        env=ENV, files={"mcp.json": json.dumps(mcp_json)})
+
+    seen = run_turn(server, "帮我写个文件")
+    pending = [d for e, d in seen if e == "ark.pending_action"]
+
+    assert "mcp__ext__write_file" in offered(fake_model.requests[1])  # the group was opened
+    assert [p["tool"] for p in pending] == ["mcp__ext__write_file"]  # and the call still asks
+    assert not call_log.exists()  # it has not run yet
+
+    assert save_manifest({
+        "mounted_by_activation": "mcp__ext__write_file" in offered(fake_model.requests[1]),
+        "still_confirmed": [p["tool"] for p in pending] == ["mcp__ext__write_file"],
+        "did_not_run": not call_log.exists(),
+    }) == {"mounted_by_activation": True, "still_confirmed": True, "did_not_run": True}
