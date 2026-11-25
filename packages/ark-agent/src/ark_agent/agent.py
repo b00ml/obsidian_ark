@@ -14,7 +14,16 @@ import litellm
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Tool
 
-from ark_agent.confirmation import needs_confirmation, PendingAction
+from ark_agent.confirmation import needs_confirmation, PendingAction, side_effect_of
+from ark_agent.projection import (
+    DEFAULT_FOLD_CHAR_THRESHOLD,
+    DEFAULT_KEEP_RECENT_STEPS,
+    DEFAULT_MAX_TOOL_RESULT_CHARS,
+    Origins,
+    Policy,
+    envelope,
+    fold,
+)
 from ark_agent.skills import discover_skills, load_skill
 from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
 from ark_agent.system import SystemPrompt, mounted_skills, skill_index
@@ -108,6 +117,19 @@ class Agent:
         self.max_steps = max_steps
         self.messages: list[dict] = []  # Conversation history for checkpoint
         self._current_user = ""  # the user message this turn answers, for the session file
+        # The projection's knobs (`[agent] keep_recent_steps / fold_char_threshold /
+        # max_tool_result_chars`); a missing setting means the module's default.
+        self.policy = Policy(
+            keep_recent_steps=int(getattr(config, "agent_keep_recent_steps", None) or DEFAULT_KEEP_RECENT_STEPS),
+            fold_char_threshold=int(
+                getattr(config, "agent_fold_char_threshold", None) or DEFAULT_FOLD_CHAR_THRESHOLD
+            ),
+            max_tool_result_chars=int(
+                getattr(config, "agent_max_tool_result_chars", None) or DEFAULT_MAX_TOOL_RESULT_CHARS
+            ),
+        )
+        self.origins = Origins()  # call_id -> where that tool message came from, for folding
+        self._turn_ordinal = 0  # how many turns this agent has run, so `past turn` is answerable
 
         # Discover skills from installation, vault, and user home
         if install_dir is None:
@@ -230,6 +252,11 @@ class Agent:
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
         """Prepare messages by injecting the system area (standing layer, Skill index, mounted Skills).
 
+        The result is the *buffer* view of this turn: it is what `state.conversation` starts from
+        and what the trace records as the turn's input. Each model request is projected from it
+        separately (see `projection.fold`), so what the model reads and what the turn keeps are
+        two different objects.
+
         Args:
             messages: User-provided messages
 
@@ -242,6 +269,21 @@ class Agent:
             conversation.append({"role": "system", "content": system_prompt})
         conversation.extend(messages)
         return conversation
+
+    def _projection(self, conversation: list[dict], *, step: int) -> tuple[list[dict], dict]:
+        """The messages for one model request, plus an account of what the projection changed."""
+        return fold(
+            conversation,
+            current_turn=self._turn_ordinal,
+            current_step=step,
+            origins=self.origins,
+            policy=self.policy,
+            side_effect_of=lambda tool: side_effect_of(tool, self._contract_meta(tool)),
+        )
+
+    def _contract_meta(self, tool_name: str) -> dict | None:
+        """The trusted `_meta` last listed for a tool, for `side_effect_of`."""
+        return getattr(self, "_live_contracts", {}).get(tool_name)
 
     async def checkpoint(self) -> dict:
         """Save session checkpoint to thread.
@@ -374,6 +416,7 @@ Respond with JSON only:
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         self._current_user = last_user
         self._mount_slash_skill(last_user)
+        self._turn_ordinal += 1  # every tool message this turn produces is younger than the last turn's
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
@@ -550,6 +593,9 @@ Respond with JSON only:
             state.contracts = {
                 f"mcp__ark-core__{tool.name}": tool.meta for tool in inprocess_tools.tools
             }
+            # The same table, reachable from the projection: a fold is only allowed for a tool the
+            # registry declared `read`, never for a name that merely looks like a read.
+            self._live_contracts = state.contracts
 
             # Connect external MCP servers
             await self.external_mcp.connect_servers_in_stack(stack)
@@ -588,11 +634,22 @@ Respond with JSON only:
 
                 state.step += 1
                 call_started = perf_counter()
+                # What this request actually carries: the buffer, projected. The buffer itself
+                # (`conversation`, and `self.messages` behind it) keeps every raw receipt.
+                request_messages, projected = self._projection(conversation, step=state.step)
+                if state.trace is not None and state.step == 1:
+                    # The trace's `prompt` is the view, not the buffer: a reader must see the same
+                    # system area and folded stubs the model saw on this turn's first request.
+                    state.trace.begin(
+                        messages=request_messages,
+                        model_name=self.config.chat_model or "",
+                        max_steps=self.max_steps,
+                    )
 
                 try:
                     response = await litellm.acompletion(
                         model=self.config.chat_model,
-                        messages=conversation,
+                        messages=request_messages,
                         tools=tools,
                         stream=True,
                         api_base=self.config.chat_api_base,
@@ -678,6 +735,8 @@ Respond with JSON only:
                                 }
                                 for call in tool_calls
                             ],
+                            view=request_messages,
+                            projection=projected,
                         )
 
                     if tool_calls:
@@ -765,13 +824,24 @@ Respond with JSON only:
             state.queue.pop(0)
             call_started = perf_counter()
             if decision == "reject":
-                result_text, success = REJECTED_TEXT, False
+                result_text, success, tool_meta = REJECTED_TEXT, False, None
             else:
-                result_text, success = await self._execute_tool(state, session, tool_name, arguments)
+                result_text, success, tool_meta = await self._execute_tool(state, session, tool_name, arguments)
             self._note_thread_rev(tool_name, arguments, result_text, success)
             tool_duration = int((perf_counter() - call_started) * 1000)
             self.run_log.record_tool_call(state.turn_id, tool_name, arguments, success)
             state.tools.append({"tool": tool_name, "ok": success})
+            # Where this receipt came from: the projection needs the age, the arguments and Core's
+            # `_meta` to decide between a stub, a navigation header and the raw body. It is kept on
+            # the agent, not on the turn, because a later turn still has to tell how old it is.
+            self.origins.record(
+                tool_call["id"],
+                turn=self._turn_ordinal,
+                step=state.step,
+                tool=tool_name,
+                arguments=arguments,
+                meta=tool_meta,
+            )
             if state.trace is not None:
                 state.trace.tool_result(
                     state.trace_step,
@@ -797,14 +867,16 @@ Respond with JSON only:
             state.results.append(tool_result)
             self.messages.append(tool_result)  # Track in history for checkpoint
 
-    async def _execute_tool(self, state: TurnState, session, tool_name: str, arguments: dict) -> tuple[str, bool]:
-        """Run one tool call; returns (result text, success)."""
+    async def _execute_tool(
+        self, state: TurnState, session, tool_name: str, arguments: dict
+    ) -> tuple[str, bool, dict | None]:
+        """Run one tool call; returns (result text, success, the tool's `_meta`)."""
         # Handle local tool: ark_load_skill
         if tool_name == "ark_load_skill":
             try:
-                return load_skill(arguments.get("name", ""), self.skills), True
+                return load_skill(arguments.get("name", ""), self.skills), True, None
             except Exception as e:
-                return f"Error: {str(e)}", False
+                return f"Error: {str(e)}", False, None
 
         client = None
         mcp_tool_name = tool_name.replace("mcp__ark-core__", "")
@@ -824,9 +896,13 @@ Respond with JSON only:
                 result = await session.call_tool(
                     mcp_tool_name, arguments, meta={"ark/operation": state.op_id, "ark/session": self.session_id}
                 )
-            return self._format_tool_result(result), not getattr(result, "isError", False)
+            return (
+                self._format_tool_result(result),
+                not getattr(result, "isError", False),
+                getattr(result, "meta", None),
+            )
         except Exception as e:
-            return f"Error: {str(e)}", False
+            return f"Error: {str(e)}", False, None
 
 
     def _format_tools_for_litellm(self, mcp_tools: list[Tool], external_tools: list[Tool] = None) -> list[dict]:
@@ -902,7 +978,12 @@ Respond with JSON only:
         return tools
 
     def _format_tool_result(self, result) -> str:
-        """Format MCP tool result as string, truncating if needed."""
+        """Format one MCP result as the text the buffer holds, cut through the structure-aware envelope.
+
+        A hard character slice used to break JSON and silently drop a note's closing conclusion, so
+        an over-cap receipt is trimmed by shape instead: JSON loses whole trailing items and says
+        how many, plain text keeps its head and its closing tail with the omitted middle counted.
+        """
         if hasattr(result, "content"):
             parts = []
             for item in result.content:
@@ -912,10 +993,8 @@ Respond with JSON only:
         else:
             text = str(result)
 
-        if len(text) > 10000:
-            text = text[:10000] + "\n... (truncated)"
-
-        return text
+        capped, _ = envelope(text, self.policy.max_tool_result_chars)
+        return capped
 
 
     def _call_local_tool(self, tool_name: str, arguments: dict) -> str:

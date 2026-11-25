@@ -1,0 +1,184 @@
+"""The projection view: what one model request carries, and what the buffer and trace keep.
+
+Every observation is public: the request bodies the FakeModel receives, the session file and the
+trace files. Nothing here imports `ark_agent.projection` or reads an `Agent` attribute, because the
+promise is about what the model saw, not about how the view was built.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ark_agent.agent import Agent
+from ark_core.config import load_config
+from ark_core.server import create_server
+
+NOTE_LINES = 200
+LONG_NOTE = "\n".join(f"第 {i} 行：方舟计划的第 {i} 段记录，用于测试折叠。" for i in range(1, NOTE_LINES + 1))
+
+
+def toml(api_base: str, *, agent_table: str = "", core_table: str = "") -> str:
+    return f'''vault = "."
+
+[core]
+listen = "127.0.0.1:8650"
+{core_table}
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{api_base}"
+
+[budget.agent]
+session_tokens = 100000
+daily_tokens = 1000000
+
+[agent]
+{agent_table}
+'''
+
+
+def tool_call(name: str, call_id: str, **arguments) -> dict:
+    """One scripted FakeModel reply carrying a single OpenAI-shaped tool call."""
+    return {
+        "tool_calls": [
+            {
+                "index": 0,
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+            }
+        ]
+    }
+
+
+def read(call_id: str, path: str, **extra) -> dict:
+    return tool_call("mcp__ark-core__read", call_id, path=path, **extra)
+
+
+def tool_content(request: dict, call_id: str) -> str:
+    """The tool message a request carries for one call, as the model received it."""
+    for message in request["messages"]:
+        if message.get("role") == "tool" and message.get("tool_call_id") == call_id:
+            return message["content"]
+    raise AssertionError(f"no tool message for {call_id}")
+
+
+def traces(vault: Path) -> list[dict]:
+    found = sorted((vault / ".ark" / "traces").rglob("*.json"), key=lambda path: path.stat().st_mtime)
+    return [json.loads(path.read_text(encoding="utf-8")) for path in found]
+
+
+def agent_for(vault: Path, config, session_id: str = "projection") -> Agent:
+    return Agent(config=config, session_id=session_id, vault=vault, core_server=create_server(config, recover=False))
+
+
+def make_vault(tmp_path: Path, api_base: str, *, agent_table: str = "", core_table: str = "") -> tuple[Path, object]:
+    """A git vault with `ark.toml`, so a turn's writes commit like they do under `ark serve`."""
+    import subprocess
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(toml(api_base, agent_table=agent_table, core_table=core_table), encoding="utf-8")
+    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+    subprocess.run([*git, "init", "-q"], cwd=vault, check=True, capture_output=True)
+    subprocess.run([*git, "add", "-A"], cwd=vault, check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "initial"], cwd=vault, check=True, capture_output=True)
+    return vault, load_config(vault / "ark.toml")
+
+
+async def run_turn(agent: Agent, text: str) -> None:
+    async for _ in agent.run_turn([{"role": "user", "content": text}]):
+        pass
+
+
+@pytest.mark.anyio
+async def test_a_long_read_from_a_past_turn_reaches_the_model_as_a_stub(tmp_path: Path, fake_model):
+    """The body stays in the buffer; the next turn's request carries a stub with its anchors.
+
+    `full` tracing keeps both sides: the turn that read the note records the raw receipt, and the
+    next turn's prompt records the folded stub the model actually saw.
+    """
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        toml(fake_model.api_base, core_table='trace = "full"', agent_table="fold_char_threshold = 500"),
+        encoding="utf-8",
+    )
+    (vault / "长笔记.md").write_text(LONG_NOTE, encoding="utf-8")
+    fake_model.script = [
+        read("call_read", "长笔记.md"),
+        {"content": "读完了。"},
+        {"content": "第二次回答。"},
+    ]
+    config = load_config(vault / "ark.toml")
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "读一下长笔记")
+    # The step that just read it still sees the body: it is inside the recent window.
+    assert "第 1 段记录" in tool_content(fake_model.requests[1], "call_read")
+
+    await run_turn(agent, "接着说")
+    later = tool_content(fake_model.requests[-1], "call_read")
+
+    assert "已折叠" in later
+    assert "第 1 段记录" not in later
+    # The anchors a re-read needs: which note, which lines of how many, and the original size.
+    assert "长笔记.md" in later
+    assert f"共 {NOTE_LINES} 行" in later
+    assert f"{len(LONG_NOTE)} 字符" in later
+
+    reading, answering = traces(vault)
+    assert "第 1 段记录" in reading["steps"][0]["tool_calls"][0]["result"]
+    folded_prompt = [m for m in answering["prompt"]["messages"] if m.get("role") == "tool"]
+    assert "已折叠" in folded_prompt[-1]["content"]
+
+
+@pytest.mark.anyio
+async def test_a_write_receipt_and_a_short_read_are_never_folded(tmp_path: Path, fake_model):
+    """Only stale *read* receipts fold: a write is the evidence something happened, and a short
+    receipt costs nothing. Both reach the later request as they were."""
+    vault, config = make_vault(tmp_path, fake_model.api_base, agent_table="fold_char_threshold = 50")
+    (vault / "短笔记.md").write_text("# 短\n有一句话。", encoding="utf-8")
+    long_body = "正文" * 400
+    fake_model.script = [
+        {
+            "tool_calls": [
+                {
+                    "index": 0,
+                    "id": "call_write",
+                    "type": "function",
+                    "function": {
+                        "name": "mcp__ark-core__write",
+                        "arguments": json.dumps(
+                            {"path": "新笔记.md", "content": long_body, "mode": "create"}, ensure_ascii=False
+                        ),
+                    },
+                },
+                {
+                    "index": 1,
+                    "id": "call_read",
+                    "type": "function",
+                    "function": {
+                        "name": "mcp__ark-core__read",
+                        "arguments": json.dumps({"path": "短笔记.md"}, ensure_ascii=False),
+                    },
+                },
+            ]
+        },
+        {"content": "建好了。"},
+        {"content": "再答一次。"},
+    ]
+    agent = agent_for(vault, config)
+
+    await run_turn(agent, "建一篇新笔记并读短的")
+    await run_turn(agent, "接着说")
+    request = fake_model.requests[-1]
+
+    written = tool_content(request, "call_write")
+    assert "已折叠" not in written
+    assert written == "wrote 新笔记.md"
+
+    short = tool_content(request, "call_read")
+    assert "已折叠" not in short
+    assert "有一句话。" in short

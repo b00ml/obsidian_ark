@@ -149,8 +149,15 @@ class TraceRecorder:
         text: str = "",
         reasoning: str = "",
         tool_calls: list[dict] | None = None,
+        view: list[dict] | None = None,
+        projection: dict | None = None,
     ) -> dict:
-        """Append one model call and return its step record for tool results."""
+        """Append one model call and return its step record for tool results.
+
+        `view` is the projection this request actually carried (design §6.1 — the trace's job is
+        to show what the model saw, not what the buffer held). `projection` is the account of what
+        changed on the way: folded stubs, navigation headers, per-message sizes.
+        """
         step = {
             "round": round,
             "started_at": utc_now(),
@@ -172,6 +179,17 @@ class TraceRecorder:
                 for call in (tool_calls or [])
             ],
         }
+        if view is not None:
+            step["view"] = self._clean(view)
+        if projection is not None:
+            step["projection"] = self._clean(
+                {
+                    "system_chars": projection.get("system_chars", 0),
+                    "messages": projection.get("messages", []),
+                    "folded": projection.get("folded", []),
+                    "navigated": projection.get("navigated", []),
+                }
+            )
         self._doc["steps"].append(step)
         self._doc["totals"]["model_calls"] += 1
         self._doc["totals"]["input_tokens"] += prompt_tokens
