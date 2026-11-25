@@ -119,7 +119,7 @@ def wait_for_scheduler_anchor(server):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
+    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
 
 
 def split_note(text):

@@ -128,3 +128,27 @@ def test_config_rejects_an_unusable_tool_disclosure_threshold(tmp_path, value):
     with pytest.raises(ConfigError, match="tool_disclosure_threshold must be a positive whole number"):
         load_config(config_path)
 
+
+def test_tool_timeout_is_configurable_and_optional(tmp_path):
+    """One tool call's time budget is `[agent] tool_timeout_seconds`, in seconds."""
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text('vault = "."\n\n[agent]\ntool_timeout_seconds = 15.5\n', encoding="utf-8")
+
+    from ark_core.config import load_config
+
+    assert load_config(config_path).agent_tool_timeout_seconds == 15.5
+
+    config_path.write_text('vault = "."\n', encoding="utf-8")
+    assert load_config(config_path).agent_tool_timeout_seconds is None
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "true"])
+def test_config_rejects_an_unusable_tool_timeout(tmp_path, value):
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text(f'vault = "."\n\n[agent]\ntool_timeout_seconds = {value}\n', encoding="utf-8")
+
+    from ark_core.config import ConfigError, load_config
+
+    with pytest.raises(ConfigError, match="tool_timeout_seconds must be a positive number"):
+        load_config(config_path)
+

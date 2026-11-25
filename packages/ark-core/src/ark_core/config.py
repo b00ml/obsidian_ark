@@ -34,6 +34,7 @@ class Config:
     data_dir: str = "Ark 工作区"
     agent_standing_budget: int | None = None
     agent_tool_disclosure_threshold: int | None = None
+    agent_tool_timeout_seconds: float | None = None
 
 
 class ConfigError(Exception):
@@ -104,6 +105,13 @@ def load_config(path: Path) -> Config:
             f"{path}: [agent] tool_disclosure_threshold must be a positive whole number, "
             f"got {disclosure_threshold!r}"
         )
+    tool_timeout = agent.get("tool_timeout_seconds")
+    if tool_timeout is not None and (
+        isinstance(tool_timeout, bool) or not isinstance(tool_timeout, int | float) or tool_timeout <= 0
+    ):
+        raise ConfigError(
+            f"{path}: [agent] tool_timeout_seconds must be a positive number of seconds, got {tool_timeout!r}"
+        )
     try:
         if not isinstance(data_dir, str) or not data_dir.strip():
             raise PathGuardError("data_dir must be a nonempty vault directory")
@@ -131,4 +139,5 @@ def load_config(path: Path) -> Config:
         data_dir=data_dir,
         agent_standing_budget=standing_budget,
         agent_tool_disclosure_threshold=disclosure_threshold,
+        agent_tool_timeout_seconds=tool_timeout,
     )

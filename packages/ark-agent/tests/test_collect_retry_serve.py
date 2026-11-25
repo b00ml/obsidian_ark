@@ -109,7 +109,7 @@ def start_collect(start_serve, fake_model, upstream, files=None):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
+    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
 
 
 def frontmatter(text):

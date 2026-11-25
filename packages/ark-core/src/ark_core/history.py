@@ -151,8 +151,19 @@ def operation_writes(vault: Path) -> list[str]:
     op_id = _current_operation_id.get()
     if not op_id:
         return []
+    return operation_writes_of(vault, op_id)
+
+
+def operation_writes_of(vault: Path, operation_id: str) -> list[str]:
+    """The paths one operation has written so far, by its id rather than by context.
+
+    A tool call runs in the server's task, so the agent that owns the turn cannot see the
+    operation through its own context; it asks by id instead. This is an observation, not a
+    verdict: a path listed here proves that path was written at some point, never that the
+    operation finished, and never that work still running in the background has stopped.
+    """
     with WRITE_LOCK:
-        state = _operations.get((vault.resolve(), op_id))
+        state = _operations.get((vault.resolve(), operation_id))
     if state is None:
         return []
     return sorted({write.rel_path for write in state.writes})

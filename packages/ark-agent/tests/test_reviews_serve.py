@@ -98,7 +98,7 @@ def wait_for_scan_anchor(server, timeout=60):
     the throttled contract that is the boot's only progress commit."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        log = subprocess.check_output(["git", "log", "--format=%s"], cwd=server.vault, text=True)
+        log = subprocess.check_output(["git", "log", "--format=%s"], cwd=server.vault, text=True, encoding="utf-8")
         if "scheduled scan progress" in log:
             return
         time.sleep(1)
@@ -289,7 +289,7 @@ def test_automatic_scheduling_is_gone_and_disabling_revokes_the_route_keeps_file
                          files=ALL_FILES)
     wait_for_scan_anchor(server)
     boot_subjects = subprocess.check_output(["git", "log", "--format=%s"],
-                                            cwd=server.vault, text=True)
+                                            cwd=server.vault, text=True, encoding="utf-8")
     schedule_note = mcp(server, "read", {"path": SCHEDULER_NOTE})
     keys_while_enabled = list(
         yaml.safe_load(schedule_note.content[0].text.split("---", 2)[1]).keys())
@@ -301,7 +301,7 @@ def test_automatic_scheduling_is_gone_and_disabling_revokes_the_route_keeps_file
     time.sleep(30)
     nothing_generated = not (server.vault / W48).is_file()
     subjects_after_restart = subprocess.check_output(["git", "log", "--format=%s"],
-                                                     cwd=server.vault, text=True)
+                                                     cwd=server.vault, text=True, encoding="utf-8")
 
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         manual = generate(http, "week")

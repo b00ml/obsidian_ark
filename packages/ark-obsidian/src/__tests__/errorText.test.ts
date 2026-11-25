@@ -34,6 +34,16 @@ describe('describeError', () => {
     expect(error.action).toBe('retry');
   });
 
+  it('offers no retry when an outside write may or may not have happened', () => {
+    // Re-sending is exactly what the server refused to do: the effect is unknown until a person
+    // has looked at the target system, so a one-click retry would be the wrong button.
+    const message = '外部写工具 ext/write_file 调用超时，结果未知：请到目标系统人工核实实际结果。';
+    const error = describeError('tool_indeterminate', message);
+    expect(error.action).toBeNull();
+    expect(error.hint).toContain('目标系统');
+    expect(error.hint).not.toContain('重试');
+  });
+
   it('still has a title when an unknown code carries no message', () => {
     expect(describeError('something-new', '').title).toBe('运行出错');
   });
