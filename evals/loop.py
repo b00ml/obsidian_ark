@@ -165,6 +165,9 @@ def _case_config(vault: Path) -> dict:
     actions = raw.get("actions") or {}
     if "auto_approve" in actions:
         config["auto_approve"] = list(actions["auto_approve"])
+    plugins = raw.get("plugins") or {}
+    if plugins.get("enabled"):
+        config["plugins"] = list(plugins["enabled"])
     return config
 
 

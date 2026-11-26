@@ -129,6 +129,10 @@ def ark_toml(vault: Path, port: int, config: dict | None = None) -> str:
               "", "[budget.extract]", "daily_tokens = 200000"]
     if "auto_approve" in config:
         lines += ["", "[actions]", f'auto_approve = {_toml_list(list(config["auto_approve"]))}']
+    # Opt-in per case: a case that names no plugin gets the byte-identical config it always got,
+    # so only a case whose rubric needs a plugin tool (tasks_*) changes what world it runs in.
+    if config.get("plugins"):
+        lines += ["", "[plugins]", f'enabled = {_toml_list(list(config["plugins"]))}']
     return "\n".join(lines) + "\n"
 
 
