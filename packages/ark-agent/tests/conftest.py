@@ -285,7 +285,8 @@ def start_serve(tmp_path):
 
     running = []
 
-    def start(toml: str = "", env: str = "", files: dict | None = None) -> ServeHandle:
+    def start(toml: str = "", env: str = "", files: dict | None = None,
+              seed_commit: bool = False) -> ServeHandle:
         vault = tmp_path / "vault"
         vault.mkdir()
         git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
@@ -307,6 +308,12 @@ def start_serve(tmp_path):
             path = vault / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
+        if seed_commit:
+            # Commit the seeded files *before* the service starts. Doing it afterwards races the
+            # service's own startup writes - the second `git commit` in one worktree loses on
+            # `index.lock` (exit 128), which shows up as a flake under parallel load.
+            subprocess.run([*git, "add", "-A"], cwd=vault, check=True, capture_output=True)
+            subprocess.run([*git, "commit", "-q", "-m", "seed"], cwd=vault, check=True, capture_output=True)
         token = next(
             line.partition("=")[2]
             for line in (vault / ".env").read_text(encoding="utf-8").splitlines()

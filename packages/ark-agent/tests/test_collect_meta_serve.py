@@ -33,12 +33,15 @@ MANUAL_TEXT = "---\nsource: https://example.com/manual\ntype: article\n---\n\næ‰
 
 @pytest.fixture
 def server(start_serve):
-    handle = start_serve(toml='\n[plugins]\nenabled = ["collect"]\n',
-                         files={DIARY_NOTE: DIARY_TEXT, MANUAL_NOTE: MANUAL_TEXT})
-    subprocess.run(["git", "add", "-A"], cwd=handle.vault, check=True, capture_output=True)
-    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
-                    "commit", "-q", "-m", "seed"], cwd=handle.vault, check=True, capture_output=True)
-    return handle
+    """The collect plugin's data seeded into git *before* the service can write to it.
+
+    Committing after `start_serve` races the running service: the plugin scans at startup and
+    commits `scheduler.md` on its own, and two `git commit`s in one worktree collide on
+    `index.lock` (exit 128). It surfaced only under parallel load, so `start_serve` takes a
+    `seed_commit` flag that commits the seeded files before the service starts.
+    """
+    return start_serve(toml='\n[plugins]\nenabled = ["collect"]\n',
+                       files={DIARY_NOTE: DIARY_TEXT, MANUAL_NOTE: MANUAL_TEXT}, seed_commit=True)
 
 
 def commit_count(server):
@@ -250,9 +253,9 @@ def test_partial_meta_update_keeps_the_other_key_and_legacy_entries_parse(server
     )
     (server.vault / COLLECT_DIR).mkdir(parents=True, exist_ok=True)
     (server.vault / COLLECT_DIR / f"{legacy_id}.md").write_text(legacy_note, encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=server.vault, check=True, capture_output=True)
-    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
-                    "commit", "-q", "-m", "legacy"], cwd=server.vault, check=True, capture_output=True)
+    # Not committed on purpose: this case is about the service *reading* an old-format note, and
+    # it asserts no commit history. Committing here would race the running service's own writes
+    # for `index.lock` - a collision that only shows up under parallel load.
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         listed = http.get(ENTRIES).json()
         legacy = next(item for item in listed["entries"] if item["id"] == legacy_id)

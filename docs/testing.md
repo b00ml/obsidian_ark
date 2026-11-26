@@ -9,12 +9,12 @@ python -m uv run --all-packages --group dev python -m pytest packages -q --no-he
 ```
 
 - 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。
-- **全量请加 `-n 8` 并行**（需 `--with pytest-xdist`）：1084 个用例从约 2 小时降到 **约 28 分钟**。每个用例都用临时 vault 和随机端口，互不干扰；实测 8 个 worker 稳定。命令：
+- **全量请加 `-n 8` 并行**（`pytest-xdist` 已是 dev 依赖）：1084 个用例从约 2 小时降到 **约 28 分钟**。每个用例都用临时 vault 和随机端口，互不干扰；实测 8 个 worker 稳定。命令：
   ```bash
-  python -m uv run --all-packages --group dev --with pytest-xdist python -m pytest packages -q --no-header -p no:cacheprovider -n 8
+  python -m uv run --all-packages --group dev python -m pytest packages -q --no-header -p no:cacheprovider -n 8
   ```
 - 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件（单文件不必并行）。
-- 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。
+- 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --group dev --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。**反过来也要注意**：不带 `--extra transcribe` 的 `uv sync` 会把转写依赖（`numpy`、`onnxruntime`、`yt-dlp` 等）从环境里移除，之后跑 ark-bili 会走"依赖不可用"的分支。改完 `pyproject.toml` 需要重新同步时，带上这个 extra。
 - pytest 若显示 `no tests ran in 0.00s` 并以退出码 4 结束，先核对测试文件路径；不要让管道或 `;` 后续命令掩盖 pytest 的退出码。
 - Bash 工具每次调用都会重置工作目录；组合命令中途失败后也不要依赖之前的 `cd`。跨工作树操作优先用绝对路径、`git -C <repo>` 或 `uv --project <repo>`，避免命令实际落到错误仓库。
 
