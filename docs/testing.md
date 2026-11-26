@@ -9,8 +9,11 @@ python -m uv run --all-packages --group dev python -m pytest packages -q --no-he
 ```
 
 - 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。
-- 全量约 25 分钟（402 个用例）：每个用例都启动真实的 `ark serve` 子进程，并通过 MCP 客户端调用。Bash 工具 10 分钟就会把命令转入后台，所以直接放到后台运行，用输出文件查进度，不要等。
-- 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件。
+- **全量请加 `-n 8` 并行**（需 `--with pytest-xdist`）：1084 个用例从约 2 小时降到 **约 28 分钟**。每个用例都用临时 vault 和随机端口，互不干扰；实测 8 个 worker 稳定。命令：
+  ```bash
+  python -m uv run --all-packages --group dev --with pytest-xdist python -m pytest packages -q --no-header -p no:cacheprovider -n 8
+  ```
+- 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件（单文件不必并行）。
 - 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。
 - pytest 若显示 `no tests ran in 0.00s` 并以退出码 4 结束，先核对测试文件路径；不要让管道或 `;` 后续命令掩盖 pytest 的退出码。
 - Bash 工具每次调用都会重置工作目录；组合命令中途失败后也不要依赖之前的 `cd`。跨工作树操作优先用绝对路径、`git -C <repo>` 或 `uv --project <repo>`，避免命令实际落到错误仓库。
@@ -18,8 +21,9 @@ python -m uv run --all-packages --group dev python -m pytest packages -q --no-he
 ### 执行注意
 
 - **前台 600 秒阈值**：Bash 前台命令超 600 秒自动转后台。serve 级场景单文件常到 5-15 分钟（分钟级 cron、重启、补跑等待）——长命令主动加输出文件后台跑，或接受自动转后台并轮询输出文件。
-- **单次长进程会被终止**：本机环境终止过 36/50/75 分钟进度的单次全测（分离进程同样被杀）。需要全量结果时**按文件切成 ≤16 分钟的块顺序执行**，逐块核验合计；不要并发，不要重跑凑数。
+- **单次长进程会被终止**：本机环境终止过 36/50/75 分钟进度的单次全测（分离进程同样被杀）。并行跑全量已落到约 28 分钟，仍在单次上限内；若再增长，按文件切成 ≤16 分钟的块。
 - **判断"卡死"**：serve 场景的分钟级 cron/重启/补跑等待属正常而非卡死。判据：无新模型请求且无工具完成，且时长远超该文件的既往基线——再介入。
+- **时钟敏感的用例**：依赖真实 `datetime.now()` 计算等待时长会随真实时间漂移。等待一律从现在起算（如 `60 - now.second + 80`），不要用测试开头记录的 `base`——前面的等待可能已经吃掉几分钟。
 
 ## 静态检查
 

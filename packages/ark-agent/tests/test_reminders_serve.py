@@ -332,11 +332,15 @@ def test_one_scan_covers_many_tasks_and_each_due_confirms_alone(start_serve, sav
         (server.vault / "Ark 工作区/tasks/task-c.md").unlink()
         assert served(server, http) == []
 
-        # the next scan drops the dead pendings from the persisted state and stays silent after
+        # The next scan drops the dead pendings from the persisted state and stays silent after.
         text = wait_channel_until(server, gone=ids[1], present=["state: confirmed"], timeout=120)
         assert "state: pending" not in text
         settled = commits(server, "plugin:tasks")
-        time.sleep((base - datetime.now(timezone.utc)).total_seconds() % 60 + 80)
+        # Wait past the *next* minute boundary measured from now, not from `base`: the waits above
+        # can consume minutes, so a sleep computed from `base` may not even reach one more scan -
+        # and borrowing an extra scan's commit reads as a failure that has nothing to do with the
+        # behaviour under test.
+        time.sleep((60 - datetime.now(timezone.utc).second) + 80)
         later_silent = commits(server, "plugin:tasks") == settled
         assert later_silent
         invalidated_immediately = served(server, http) == []

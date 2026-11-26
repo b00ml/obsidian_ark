@@ -405,3 +405,15 @@ def fake_model():
     model = FakeModel()
     yield model
     model.close()
+
+
+@pytest.fixture(autouse=True)
+def offline_model_costs(monkeypatch):
+    """Keep LiteLLM from fetching its price catalogue over the network during a test.
+
+    Without this, the first model call in each server process tries to download the cost map
+    from raw.githubusercontent.com and waits through retries before falling back to the bundled
+    copy. That is minutes of pure waiting across a suite, and it turns any network hiccup into a
+    timing-sensitive failure. The agent-side fixtures pin the same variable for the same reason.
+    """
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
