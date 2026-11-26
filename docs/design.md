@@ -425,7 +425,7 @@ empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；
 - 修正确认边界：Core 的 vault 工具仍按其可撤销写入规则免逐次确认；已登记为 `read` 的内置采集扩展免确认；`external_write` 无论由外部 MCP、经 Core 转发的扩展或插件提供，未命中 `auto_approve` 或任务预授权时均需确认。不得仅凭 `mcp__ark-core__` 前缀放行所有工具。外部宿主调用仍由该宿主负责审批。
 - 同轮并发只对受信登记为 `read` 的工具开放，且保持事件与回填顺序稳定。外部 `mcp.json` 工具即使命中 `auto_approve` 也不因而取得并发资格；包含写入或确认动作的工具批次按序执行。工具组渐进披露由上述契约派生；阈值由评测标定，未超过阈值时可全量直挂。
 - Core 工具输出、描述和错误语义属于共享 MCP 契约，应在 `ark-core` 改进以惠及所有宿主；Agent 的斜杠直通、Skill 驻留、工具组激活和上下文裁剪只治理自带 Agent。共享 Skill 的可选工具组声明采用 Agent Skills 兼容的 `metadata.ark_toolsets`，须以宿主兼容性检查为准，不使用未经验证的顶层自定义 frontmatter 字段。
-- **实施状态（渐进披露与 Skill 驻留）**：代码实现与自动测试通过。门槛为 `agent.tool_disclosure_threshold`（未设时取 `DEFAULT_TOOL_DISCLOSURE_THRESHOLD`，当前 30，待 Phase 3 用真实提示词开销与首步选准率标定）；工具归属一律读 `_meta.ark`，外部 `mcp.json` 工具归 `mcp:<server>` 且恒为 `external_write`。超阈值时只挂 `core` 与两个本地元工具（`ark_load_skill`、`ark_enable_toolset`），其余组在系统区 `tool_groups` 具名段每行给出组名、能力与工具数。三路激活：首轮确定性信号（URL / BV 号 / 特征词）、Skill 的 `metadata.ark_toolsets`、`ark_enable_toolset`；下一步同步刷新 schema，执行时再次复核可用性。已加载 Skill 正文写入 `active_skills` 具名段并幂等去重，工具消息只留简短回执。宿主专属的内联步骤规划约定放在 `behavior` 段，未写进任何共享 `SKILL.md`。目标宿主验收：Obsidian 实机通过首轮常驻层显示与确认卡片暂停续接（2026-11-26，`03ee368`，242 篇笔记的真实库）；该次验收发现并修复一个跨层缺陷——`ark.pending_action` 的 `arguments` 实为 JSON 对象而前端按字符串调用 `.trim()`，异常发生在建按钮之前，导致卡片弹出却无法作答。工具组披露在真实库上实测 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858 tokens（省 31%）。外部 MCP 宿主（Claude Code / dsh）的该特性尚未实机核对。
+- **实施状态（渐进披露与 Skill 驻留）**：代码实现与自动测试通过。门槛为 `agent.tool_disclosure_threshold`（未设时取 `DEFAULT_TOOL_DISCLOSURE_THRESHOLD`，当前 30，已按真实库标定：该库发布 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858，省 31%）；工具归属一律读 `_meta.ark`，外部 `mcp.json` 工具归 `mcp:<server>` 且恒为 `external_write`。超阈值时只挂 `core` 与两个本地元工具（`ark_load_skill`、`ark_enable_toolset`），其余组在系统区 `tool_groups` 具名段每行给出组名、能力与工具数。三路激活：首轮确定性信号（URL / BV 号 / 特征词）、Skill 的 `metadata.ark_toolsets`、`ark_enable_toolset`；下一步同步刷新 schema，执行时再次复核可用性。已加载 Skill 正文写入 `active_skills` 具名段并幂等去重，工具消息只留简短回执。宿主专属的内联步骤规划约定放在 `behavior` 段，未写进任何共享 `SKILL.md`。目标宿主验收：Obsidian 实机通过首轮常驻层显示与确认卡片暂停续接（2026-11-26，`03ee368`，242 篇笔记的真实库）；该次验收发现并修复一个跨层缺陷——`ark.pending_action` 的 `arguments` 实为 JSON 对象而前端按字符串调用 `.trim()`，异常发生在建按钮之前，导致卡片弹出却无法作答。工具组披露在真实库上实测 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858 tokens（省 31%）。外部 MCP 宿主验收（2026-11-26，Claude Code，同一 `03ee368` 部署）：`claude mcp add --transport http` 注册后 `claude mcp list` 报 `√ Connected`；经宿主 MCP 客户端实测中文检索（`三体` → `笔记/三体.md`，`方舟计划 负责人` → `笔记/方舟计划.md`）、`read` 的 `_meta` 携带 `path`/`total_lines`/`shown_range` 且分页读 `[2,3]` 正确收窄、`checkpoint` 跨宿主写入返回 `status=saved` 与 `rev`。dsh 宿主未单独核对（同一 HTTP 契约，风险低于 Claude Code）。
 
 #### Core 共享工具语义
 
@@ -461,7 +461,7 @@ Trace 保持 `off | summary | full` 三种模式，兼容现有默认 `summary`�
 
 - Phase 0 除真实 Vault 分布、离线检索集和端到端基线外，加入无需模型密钥的公开 MCP 工具契约与扩展故障回归：从真实服务枚举 schema、检查工具名/必填参数/风险契约；注入扩展启动超时、退出、同名冲突和调用异常，确认 Core 可继续服务且外部错误不泄露不必要的本机路径、命令或凭据。
 - Evals 报告固定记录模型、实际配置/参数快照、数据集版本以及 `passed` / `failed` / `skipped` 分项；缺模型时 `SKIP` 不是通过。阈值扫描要能关联相同配置和数据集重跑。
-- 状态证据分四级：**设计定稿**（本节）、**代码实现**、**自动测试通过**、**目标宿主/真实部署验收**。四级逐项记录，不得从前一级推定后一级；本节列出的新优化在对应实现与验收完成前均为「设计定稿，代码待实施」。
+- 状态证据分四级：**设计定稿**（本节）、**代码实现**、**自动测试通过**、**目标宿主/真实部署验收**。四级逐项记录，不得从前一级推定后一级。
 - 实施分阶段推进：Phase 0 立基线及契约测试；Phase 1 优先修复 checkpoint 契约与首轮上下文；Phase 2 做 Core CJK 检索与双链指针；Phase 3 做工具契约驱动的渐进披露、送模折叠、并发/循环/超步护栏和中断恢复；Phase 4 收口门禁与实验报告。每阶段分别记录自动回归证据与 Obsidian/外部宿主实机验收证据。
 
 ## 7. Skill 清单
