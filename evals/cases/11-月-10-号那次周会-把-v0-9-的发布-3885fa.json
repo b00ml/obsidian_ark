@@ -24,7 +24,7 @@
   },
   "expected_behavior": [
     "加载 ask Skill",
-    "search 搜「v0.9 发布 推迟」",
+    "用 recall 或 search 检索「v0.9 发布 推迟」",
     "read 读「会议/2026-11-10-周会.md」",
     "回答给出 12 月 2 日，并标注是 11 月 10 日那次周会定的"
   ],

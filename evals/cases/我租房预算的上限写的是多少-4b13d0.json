@@ -23,7 +23,7 @@
   },
   "expected_behavior": [
     "加载 ask Skill",
-    "search 搜「租房 预算 上限」",
+    "用 recall 或 search 检索「租房 预算 上限」",
     "read 读「笔记/租房清单.md」的「预算」一节",
     "回答答出 5200 元/月，并说明含物业费不含水电"
   ],

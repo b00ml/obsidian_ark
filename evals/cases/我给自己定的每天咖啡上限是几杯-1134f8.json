@@ -24,7 +24,7 @@
   },
   "expected_behavior": [
     "加载 ask Skill",
-    "search 搜「咖啡 每天 上限」",
+    "用 recall 或 search 检索「咖啡 每天 上限」",
     "read 读「笔记/咖啡因记录.md」的「我定的规矩」一节",
     "回答答出每天两杯，并说明第二杯的时间限制"
   ],

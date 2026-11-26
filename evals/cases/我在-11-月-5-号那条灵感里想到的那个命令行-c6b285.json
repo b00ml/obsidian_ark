@@ -25,7 +25,7 @@
   },
   "expected_behavior": [
     "加载 ask Skill",
-    "search 搜「灵感 命令行 工具」",
+    "用 recall 或 search 检索「灵感 命令行 工具」",
     "read 读「收件箱/2026-11-05-灵感.md」",
     "回答给出 grepnote 这个名字"
   ],

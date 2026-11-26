@@ -24,7 +24,7 @@
   },
   "expected_behavior": [
     "加载 ask Skill",
-    "search 搜「博客 迁移 Hexo Astro」",
+    "用 recall 或 search 检索「博客 迁移 Hexo Astro」",
     "read 读「项目/博客迁移.md」的时间线",
     "回答给出 2026-10-11，并标注笔记路径"
   ],

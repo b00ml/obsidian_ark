@@ -24,7 +24,7 @@
   },
   "expected_behavior": [
     "加载 ask Skill",
-    "search 搜「M2a 交付 完成线」",
+    "用 recall 或 search 检索「M2a 交付 完成线」",
     "read 读「项目/ark-v2-排期.md」的「M2a 的完成线」一节",
     "回答答出 6 个 Skill 与「6 条用例全绿」这条通过线，标注路径"
   ],
