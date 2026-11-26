@@ -26,8 +26,16 @@ def frontmatter(text):
 
 
 def entry_stems(server):
+    """The entries on disk, by the same rule the plugin lists them under.
+
+    `scheduler.md` is the catch-up progress note, not an entry, and `categories.md` is the
+    category definitions: the plugin skips both, so a helper that globbed every `.md` would
+    disagree with the very list it is being used to check.
+    """
     directory = server.vault / COLLECT_DIR
-    return sorted(p.stem for p in directory.glob("*.md")) if directory.is_dir() else []
+    if not directory.is_dir():
+        return []
+    return sorted(p.stem for p in directory.glob("*.md") if p.name not in ("scheduler.md", "categories.md"))
 
 
 def commit_count(server):

@@ -21,7 +21,10 @@ ROWS = [
 
 
 def test_the_tool_group_summary_is_a_named_section_between_the_index_and_the_bodies():
-    assert SECTION_ORDER == ("behavior", "standing", "skills", "tool_groups", "active_skills")
+    # `external_mcp` is the third piece of server-assembled context: it belongs beside `standing`
+    # for the same reason - built before the first request, and it has to survive folding.
+    assert SECTION_ORDER == (
+        "behavior", "standing", "external_mcp", "skills", "tool_groups", "active_skills")
 
 
 def test_a_group_summary_renders_between_the_skill_index_and_the_mounted_bodies():
