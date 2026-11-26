@@ -4,12 +4,12 @@ The collect plugin (issue 01) persists one pending 采集条目 per normalized w
 link under `<data_dir>/collect/`; the Markdown file is the authority, the same as tasks.
 """
 
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import httpx
 import yaml
+from conftest import work_commits
 
 ENTRIES = "/v1/plugins/collect/entries"
 COLLECT_DIR = "Ark 工作区/collect"
@@ -39,7 +39,8 @@ def entry_stems(server):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
+    """Work snapshots, not the schedule's own progress ticks (see `work_commits`)."""
+    return work_commits(server.vault)
 
 
 def test_submit_persists_an_entry_that_survives_reload(start_serve, save_manifest):

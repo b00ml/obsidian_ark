@@ -370,3 +370,30 @@ def start_serve(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
         logfile.close()
+
+
+def work_commits(vault) -> int:
+    """Ark snapshots that did work, ignoring a schedule's own progress note.
+
+    A plugin with a minute-level schedule commits `scheduler.md` when it ticks, so a raw
+    `rev-list --count` can report two snapshots for one operation whenever a tick lands inside
+    the window. That is a timing accident, not a second write, so it is excluded everywhere a
+    test asserts "exactly one snapshot".
+    """
+    import subprocess as _subprocess
+
+    out = _subprocess.check_output(
+        ["git", "-c", "core.quotepath=off", "log", "--format=%H%x09%s", "--name-only"],
+        cwd=vault, text=True, encoding="utf-8")
+    total, files = 0, []
+    for line in out.splitlines():
+        sha, tab, _subject = line.partition("\t")
+        if tab and len(sha) == 40:
+            if files and not (len(files) == 1 and files[0].endswith("/scheduler.md")):
+                total += 1
+            files = []
+        elif line:
+            files.append(line)
+    if files and not (len(files) == 1 and files[0].endswith("/scheduler.md")):
+        total += 1
+    return total

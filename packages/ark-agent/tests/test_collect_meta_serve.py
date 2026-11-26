@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import pytest
 import yaml
+from conftest import work_commits
 
 ENTRIES = "/v1/plugins/collect/entries"
 CATEGORIES = "/v1/plugins/collect/categories"
@@ -45,7 +46,8 @@ def server(start_serve):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
+    """Work snapshots, not the schedule's own progress ticks (see `work_commits`)."""
+    return work_commits(server.vault)
 
 
 def commits_since(server, count):

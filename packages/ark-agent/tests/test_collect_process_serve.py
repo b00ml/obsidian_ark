@@ -92,7 +92,28 @@ def start_collect(start_serve, fake_model, upstream, files=None):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
+    """Ark's commits that did work, ignoring the schedule's own progress note.
+
+    The collect plugin registers a minute-level schedule and commits `scheduler.md` when it
+    ticks. Counting `rev-list --count` therefore reports two snapshots for one submission
+    whenever a scan happens to land inside the window - a timing accident, not a second write
+    of the entry. A snapshot touching only a `scheduler.md` is progress, not work.
+    """
+    out = subprocess.check_output(
+        ["git", "-c", "core.quotepath=off", "log", "--format=%H%x09%s", "--name-only"],
+        cwd=server.vault, text=True, encoding="utf-8")
+    total, files = 0, []
+    for line in out.splitlines():
+        sha, tab, subject = line.partition("\t")
+        if tab and len(sha) == 40:
+            if files and not (len(files) == 1 and files[0].endswith("/scheduler.md")):
+                total += 1
+            files = []
+        elif line:
+            files.append(line)
+    if files and not (len(files) == 1 and files[0].endswith("/scheduler.md")):
+        total += 1
+    return total
 
 
 def split_note(text):

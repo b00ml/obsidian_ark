@@ -17,6 +17,7 @@ import httpx
 import pytest
 import yaml
 from ark_testkit import FakeUpstream, Response
+from conftest import work_commits
 
 ENTRIES = "/v1/plugins/collect/entries"
 COLLECT_DIR = "Ark 工作区/collect"
@@ -80,7 +81,8 @@ def start_collect(start_serve, fake_model, upstream, files=None):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"))
+    """Work snapshots, not the schedule's own progress ticks (see `work_commits`)."""
+    return work_commits(server.vault)
 
 
 def deleted_paths(server):
