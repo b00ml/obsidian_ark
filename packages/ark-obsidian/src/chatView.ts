@@ -38,6 +38,7 @@ import { linkifyNotePaths } from './markdownRender';
 import { planStreamAction } from './streamUpdate';
 import { ACTION_LABELS, describeError, type ErrorAction } from './errorText';
 import { sessionAge, sessionMeta, sessionTitle } from './sessionText';
+import { renderPendingAction as renderPendingActionCard } from './pendingActionCard';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -451,27 +452,11 @@ export class ChatView extends ItemView {
   }
 
   private renderPendingAction(container: HTMLElement, action: PendingAction): void {
-    const card = container.createDiv({ cls: `ark-pending-action ark-pending-action-${action.state}` });
-    // The sentence the server composed is what the reader decides on; the tool id is the footnote.
-    const summary = action.summary?.trim();
-    card.createDiv({
-      cls: 'ark-pending-action-title',
-      text: summary !== undefined && summary !== '' ? summary : `确认：${action.tool}`,
+    // The card itself lives in its own module so it can be tested without an Obsidian workspace.
+    renderPendingActionCard(container, action, {
+      approve: (id) => void this.approveAction(id),
+      reject: (id) => void this.rejectAction(id),
     });
-    card.createDiv({ cls: 'ark-pending-action-tool', text: action.tool });
-    if (action.arguments.trim() !== '' && action.arguments.trim() !== '{}') {
-      const details = card.createEl('details', { cls: 'ark-pending-action-details' });
-      details.createEl('summary', { text: '查看参数' });
-      details.createEl('pre', { cls: 'ark-pending-action-args', text: action.arguments });
-    }
-
-    if (action.state === 'pending') {
-      const buttons = card.createDiv({ cls: 'ark-pending-action-buttons' });
-      buttons.createEl('button', { text: '批准', cls: 'mod-cta' }).onclick = () => void this.approveAction(action.action_id);
-      buttons.createEl('button', { text: '拒绝' }).onclick = () => void this.rejectAction(action.action_id);
-    } else {
-      card.createDiv({ cls: 'ark-pending-action-status', text: action.state });
-    }
   }
 
   /**

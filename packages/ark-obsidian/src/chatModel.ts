@@ -24,7 +24,14 @@ export interface ToolCall {
 export interface PendingAction {
   action_id: string;
   tool: string;
-  arguments: string;
+  /**
+   * The call's arguments, as the server sent them.
+   *
+   * The server sends a JSON object here (the same shape `ark.tool_call` carries), not a string.
+   * The type says `unknown` so every reader has to render it deliberately instead of calling a
+   * string method on it - doing the latter is what broke the card's buttons.
+   */
+  arguments: unknown;
   /** What the call will do, in one sentence, when the server sends it. */
   summary?: string;
   state: 'pending' | 'approved' | 'rejected' | 'expired';

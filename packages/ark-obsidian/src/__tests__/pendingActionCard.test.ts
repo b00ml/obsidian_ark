@@ -1,0 +1,85 @@
+import { JSDOM } from 'jsdom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PendingAction } from '../chatModel';
+import { APPROVE_LABEL, REJECT_LABEL, renderPendingAction } from '../pendingActionCard';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>');
+const doc = dom.window.document;
+
+function action(overrides: Partial<PendingAction> = {}): PendingAction {
+  return {
+    action_id: 'a1',
+    tool: 'mcp__demo__append_record',
+    arguments: { text: 'x' },
+    summary: '调用外部工具 demo/append_record，请确认是否执行。',
+    state: 'pending',
+    ...overrides,
+  };
+}
+
+function draw(pending = action()) {
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const approve = vi.fn();
+  const reject = vi.fn();
+  renderPendingAction(container, pending, { approve, reject });
+  return { container, approve, reject };
+}
+
+beforeEach(() => {
+  doc.body.replaceChildren();
+});
+
+describe('the confirmation card', () => {
+  it('offers both decisions, and reports the one that was clicked', () => {
+    const { container, approve, reject } = draw();
+
+    const buttons = [...container.querySelectorAll('button')];
+    expect(buttons.map((b) => b.textContent)).toEqual([APPROVE_LABEL, REJECT_LABEL]);
+
+    buttons[0].click();
+    buttons[1].click();
+    expect(approve).toHaveBeenCalledWith('a1');
+    expect(reject).toHaveBeenCalledWith('a1');
+  });
+
+  // The regression this file exists for: the server sends `arguments` as a JSON object, the card
+  // called `.trim()` on it, and the exception happened before the buttons were built - so the
+  // user saw a card they could not answer.
+  it('keeps its buttons when the arguments are the object the server really sends', () => {
+    const { container } = draw(action({ arguments: { path: '笔记/三体.md', mode: 'create' } }));
+
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    const shown = container.querySelector('.ark-pending-action-args')?.textContent ?? '';
+    expect(shown).toContain('笔记/三体.md');
+  });
+
+  it('keeps its buttons when the arguments are missing entirely', () => {
+    const { container } = draw(action({ arguments: undefined }));
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    expect(container.querySelector('.ark-pending-action-details')).toBeNull();
+  });
+
+  it('keeps its buttons when the arguments are an empty object', () => {
+    const { container } = draw(action({ arguments: {} }));
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    expect(container.querySelector('.ark-pending-action-details')).toBeNull();
+  });
+
+  it('leads with the summary, and falls back to the tool name without one', () => {
+    const withSummary = draw();
+    expect(withSummary.container.querySelector('.ark-pending-action-title')?.textContent)
+      .toContain('append_record');
+
+    const without = draw(action({ summary: undefined }));
+    expect(without.container.querySelector('.ark-pending-action-title')?.textContent)
+      .toBe('确认：mcp__demo__append_record');
+  });
+
+  it('shows the decided state instead of buttons once the call is settled', () => {
+    const { container } = draw(action({ state: 'approved' }));
+
+    expect(container.querySelectorAll('button')).toHaveLength(0);
+    expect(container.querySelector('.ark-pending-action-status')?.textContent).toBe('approved');
+  });
+});

@@ -49,7 +49,8 @@ export interface ArkPendingActionEvent {
   type: 'ark.pending_action';
   action_id: string;
   tool: string;
-  arguments: string;
+  /** A JSON object, the same shape `ark.tool_call` carries - not a pre-rendered string. */
+  arguments?: unknown;
   /** One sentence describing what the call will do, when the server sends one. */
   summary?: string;
 }
