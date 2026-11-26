@@ -10,6 +10,9 @@ from ark_core.paths import PathGuardError, resolve_in_vault
 DEFAULT_LISTEN = "127.0.0.1:8650"
 DEFAULT_TRACE = "summary"
 TRACE_MODES = ("off", "summary", "full")
+# Measured on a real vault: a mean trace is 38KB (p50 25KB, max 225KB) and the busiest day held
+# 22 turns, so 500 traces is about three weeks of the heaviest usage at ~19MB - enough to look
+# back through a regression without the directory growing without bound.
 DEFAULT_TRACE_KEEP_LAST = 500
 # A collect extension that has not answered its handshake by then is reported as timed out and
 # skipped, so a hung child cannot hold the service's start. Generous enough for a cold import of

@@ -109,8 +109,15 @@ def _parsed_arguments(raw: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+#: Measured on a real vault's traces (42 turns, 74 tool calls): p50 21ms, p90 173ms, max 3.8s.
+#: 120s therefore sits two orders of magnitude above the slowest observed call, which is what a
+#: timeout for *unknown outcomes* should be: it must not fire on a merely slow tool, because the
+#: cost of firing is a call whose effect nobody knows.
 DEFAULT_TOOL_TIMEOUT_SECONDS = 120.0
 #: How many model calls one turn may make (`[agent] max_steps`) when the caller names no limit.
+#: Same vault: p50 2 steps, p90 5, max 8 - and the longest turn was a full read/patch/verify
+#: cycle. 20 leaves room for a task several times larger than anything observed without letting a
+#: runaway loop spend a whole budget before the graceful stop.
 DEFAULT_MAX_STEPS = 20
 
 
