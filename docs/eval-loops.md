@@ -201,7 +201,7 @@ FAIL 方舟计划的负责人是谁-4a708c
 | 观测 | 每轮一条完整轨迹，含环境结果（commit/files），可人工回放，可被脚本解析 | L2（结构化埋点可自动提取）→ 接近 L3 |
 | 评测集 | 端到端种子用例（6 个手写 skill case + 可升格的真实轨迹），但没有分层黄金集／错题集版本化 | L1 |
 | 评测标准 | 结果层二元 rubric + 过程层 `called`/`no_write`；人工一致率未统计 | L1→L2 |
-| 回测门禁 | `evals/gate.py` 一条命令跑两套用例；pre-push 钩子 + CI `evals` job 都已接上，但 CI 需要配密钥，没配时是「跳过 + 告警」而不是失败 | L2（缺无密钥环境下的确定性回归） |
+| 回测门禁 | `evals/gate.py` 一条命令跑三套用例：离线检索（无密钥，能判红）、手写用例与升格用例（需密钥）。pre-push 钩子 + CI `evals` job 都已接上 | L2→L3（无密钥下已有确定性判据） |
 | 在线评测 | 无 | L0 |
 | 在线监控 | 只有 usage 聚合和 serve access log | L0→L1 |
 | Case 挖掘 | 靠人用 `promote`；没有自动挖掘／分类入池 | L1 |
@@ -211,15 +211,18 @@ FAIL 方舟计划的负责人是谁-4a708c
 
 ## 六、门禁：什么改动可以出门
 
-`evals/gate.py` 是唯一入口，跑两套用例、给一个退出码：
+`evals/gate.py` 是唯一入口，跑三套用例、给一个退出码：
 
 ```bash
-python evals/gate.py                  # 手写用例 + 升格用例
+python evals/gate.py                  # 离线检索 + 手写用例 + 升格用例
+python evals/gate.py --only offline   # 只跑离线检索：不需要模型，无密钥机器上也能真跑
 python evals/gate.py --only loop      # 只跑升格用例（pre-push 用这个）
 python evals/gate.py --only handwritten
 python evals/gate.py --filter 方舟
 python evals/gate.py --strict --json gate-report.json
 ```
+
+`offline`（离线检索基线）**不需要模型**：它起真实的 Core、调 `search`，但不调模型，所以它是无密钥机器上唯一还能把构建判红的套件。阈值写在 `evals/gate.py` 的 `MIN_*` 常量里（当前 36 条查询、Recall≥0.95、MRR≥0.90、双字命中≥0.95，基线实测 1.000 / 0.986 / 1.000）；查询集少于 30 条也算失败，因为缩小的集合会让阈值覆盖面变小。下调阈值是一个决定而非修法：提交信息里要写清放弃了哪些用例、为什么。
 
 | 退出码 | 含义 |
 |---|---|
