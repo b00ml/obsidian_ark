@@ -24,8 +24,15 @@ import json
 from dataclasses import dataclass, field
 
 DEFAULT_KEEP_RECENT_STEPS = 3
-DEFAULT_FOLD_CHAR_THRESHOLD = 1500
-DEFAULT_MAX_TOOL_RESULT_CHARS = 10000
+# Measured on a real 242-note vault (median 5,199 chars, p90 22,360, p99 43,236): at 1,500
+# three quarters of the notes fold the moment they go stale, so a turn that still needs one
+# gets anchors instead of content. 8,000 keeps the top 40% folding - the genuinely long notes,
+# which is what folding is for - and leaves the median note whole.
+DEFAULT_FOLD_CHAR_THRESHOLD = 8000
+# Same vault: at 10,000 a `read` clips 30% of the notes and the model sees 65% of the text.
+# 24,000 clips 8%, and the few notes above it stay reachable because `read` takes a line range
+# and `_meta` carries the total - the cut costs one more call, not the content.
+DEFAULT_MAX_TOOL_RESULT_CHARS = 24000
 
 # A loaded Skill's body is an operating instruction, not evidence: it must never be folded away.
 UNCUT_TOOLS = frozenset({"ark_load_skill"})
