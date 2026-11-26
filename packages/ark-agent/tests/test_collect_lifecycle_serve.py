@@ -108,8 +108,18 @@ def entry_frontmatter(server, entry_id):
 
 
 def entry_stems(server):
+    """The entry notes on disk, by the same rule the plugin lists them under.
+
+    The plugin reserves `categories.md` (category definitions) and `scheduler.md` (catch-up
+    progress) and skips both; a helper that globbed every `.md` would disagree with the very
+    list it is being used to check. Kept here as one function so the other collect suites can
+    share the same rule instead of restating it.
+    """
     directory = server.vault / COLLECT_DIR
-    return sorted(p.stem for p in directory.glob("*.md")) if directory.is_dir() else []
+    if not directory.is_dir():
+        return []
+    reserved = {"categories.md", "scheduler.md"}
+    return sorted(p.stem for p in directory.glob("*.md") if p.name not in reserved)
 
 
 def notes(server):

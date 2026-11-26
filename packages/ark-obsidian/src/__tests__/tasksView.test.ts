@@ -512,6 +512,9 @@ it('renders the focus bar for overdue and due-today tasks with relative times', 
 });
 
 it('hides the focus bar when nothing is overdue or due today', async () => {
+  // Without this the fixture's "future" due date drifts into the past and the bar appears on its
+  // own - which is exactly what happened once the wall clock passed 2026-11-25.
+  vi.useFakeTimers({ now: FROZEN_NOW(), shouldAdvanceTime: true });
   const offset = localOffset();
   const calm = { tasks: focusFixture(offset).tasks.filter(t => ['t4', 't5', 't6'].includes(t.id)), problems: [] };
   const h = harness(async url => {

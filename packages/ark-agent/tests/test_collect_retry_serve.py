@@ -382,7 +382,15 @@ def test_a_retry_clicked_while_one_is_in_flight_is_refused_as_processing(start_s
     }
 
 
-def test_a_note_write_failure_on_retry_keeps_the_entry_with_its_reason(start_serve, fake_model, upstream, save_manifest):
+def test_a_retry_onto_an_existing_summary_note_refuses_before_writing_anything(start_serve, fake_model, upstream, save_manifest):
+    """A retry whose summary note already exists is refused up front, not after a failed write.
+
+    The plugin checks `_summary_exists` before it re-runs the pipeline, so the answer is a
+    refusal that names the note and changes nothing: no note write, no second model call, and the
+    record stays `failed` with the reason the user needs. Asserting the older "write then report"
+    path would pin a sequence the code deliberately no longer follows - the check exists so a
+    user's own note is never a target to overwrite in the first place.
+    """
     fake_model.content = MODEL_REPLY
     flaky_route(upstream, "/blog/python-tips", ARTICLE_HTML)
     existing = "pre-existing note content, not collect's"
@@ -391,23 +399,24 @@ def test_a_note_write_failure_on_retry_keeps_the_entry_with_its_reason(start_ser
         failed = http.post(ENTRIES, json={"url": SHORT_LINK}).json()["entry"]
         entry_id = failed["id"]
         assert failed["status"] == "failed"
+        calls_before = len(fake_model.requests)
         code, result = retry(http, entry_id)
-        record = result["entry"]
         listed = http.get(ENTRIES).json()["entries"]
-    assert code == 200
-    assert record["status"] == "failed" and record["id"] == entry_id
-    assert "摘要笔记写入失败" in record["error"] and "note already exists" in record["error"]
-    assert record["note_path"] is None and record["summary"] is None
-    assert record["url"] == CANONICAL  # the fetch succeeded; only the note write broke
+    assert code == 400
+    assert "摘要笔记已存在" in result["error"]  # names the reason, not a path
+    assert len(fake_model.requests) == calls_before  # refused before re-running the pipeline
     assert (server.vault / NOTE_PATH).read_text(encoding="utf-8") == existing  # never overwritten
     assert [item["id"] for item in listed] == [entry_id] and listed[0]["status"] == "failed"
     assert save_manifest({
-        "status": record["status"], "error": record["error"], "same_id": record["id"] == entry_id,
+        "refused": code == 400,
+        "names_the_reason": "摘要笔记已存在" in result["error"],
+        "no_new_model_call": len(fake_model.requests) == calls_before,
         "preexisting_kept": (server.vault / NOTE_PATH).read_text(encoding="utf-8") == existing,
     }) == {
-        "status": "failed",
-        "error": f"摘要笔记写入失败：note already exists: {NOTE_PATH}",
-        "same_id": True, "preexisting_kept": True,
+        "refused": True,
+        "names_the_reason": True,
+        "no_new_model_call": True,
+        "preexisting_kept": True,
     }
 
 

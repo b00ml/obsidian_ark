@@ -113,6 +113,16 @@ CATEGORY_MAX_NAME = 80
 TEMPLATES_DIR = "模板"
 DEFAULT_TEMPLATE = "简要摘要"
 
+# Notes in the plugin's data directory that are not entries: the category definitions and the
+# catch-up progress of the transcription schedule. A reader that lists entries applies this, so
+# it lives here rather than in each reader - a second copy drifts the moment one side changes.
+RESERVED_NOTES = (CATEGORIES_FILE, "scheduler.md")
+
+
+def is_entry_note(name):
+    """Whether a top-level `.md` in the data directory is one entry (not a reserved note)."""
+    return PurePosixPath(name).name not in RESERVED_NOTES
+
 # Category definitions and per-entry references are read-modify-write pairs (rename
 # rewrites definitions plus every referencing entry; set_meta validates against the
 # definitions). One process serves one vault (the instance lock), so this in-process
@@ -429,7 +439,7 @@ async def list_entries(vault):
     entries and never problems."""
     records, problems, duplicate = {}, [], set()
     for path in vault.paths():
-        if PurePosixPath(path).name in (CATEGORIES_FILE, "scheduler.md"):
+        if not is_entry_note(path):
             continue  # category definitions and scheduler progress are not entries
         if vault.relative(path).startswith(f"{TEMPLATES_DIR}/"):
             continue  # the reserved note templates: same reserved-name treatment
