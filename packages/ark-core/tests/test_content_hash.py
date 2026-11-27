@@ -263,6 +263,7 @@ def test_two_writers_with_one_shared_hash_leave_exactly_one_edit(ark_server):
     rel = "笔记/方舟计划.md"
     shared = content_hash(ark_server, rel)
     log_before = subjects(ark_server.vault)
+    original = read(ark_server.vault, rel)
 
     def edit(i: int):
         return ark_server.call(
@@ -275,6 +276,7 @@ def test_two_writers_with_one_shared_hash_leave_exactly_one_edit(ark_server):
     errors = [r for r in results if r.is_error]
     assert len(errors) == 1, [r.content for r in results]
     assert tool_message(errors[0]).startswith("VAULT_CONTENT_CONFLICT:")
-    note = read(ark_server.vault, rel)
-    assert note.count("第三行：风险") == 1, note  # the winner's edit, and only it
+    # The note holds the winner's edit and nothing else: no second write landed on top of it.
+    winner = next(i for i, r in enumerate(results) if not r.is_error)
+    assert read(ark_server.vault, rel) == original.replace("第三行：风险", f"第三行：风险-{winner}")
     assert len(subjects(ark_server.vault)) == len(log_before) + 1  # one edit, one commit
