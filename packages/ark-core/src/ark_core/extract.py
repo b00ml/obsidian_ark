@@ -17,7 +17,7 @@ from typing import Any
 from ark_core.config import Config
 from ark_core.context import estimate_tokens
 from ark_core.history import WRITE_LOCK, commit_paths
-from ark_core.memory import _entry_rel, _now, entry_texts, new_id, save_entry
+from ark_core.memory import FEEDBACK_REL, _entry_rel, _now, entry_texts, new_id, save_entry
 
 TIMEOUT_SECONDS = 30
 # Only tests shorten the timeout, to avoid waiting 30 seconds for a hung fake model.
@@ -53,9 +53,19 @@ PROMPT = """从下列用户原话摘录中提取长期记忆候选。只保留�
 ## 已有记忆
 {memory}
 
-## 用户原话摘录
+{rejected}## 用户原话摘录
 {excerpt}
 """
+
+REJECT_ACTIONS = ("reject", "downgrade")
+# The negative examples are a separate budget from MEMORY_TOKENS: they steer the call, they are not context.
+REJECTED_ENTRIES = 15
+REJECTED_TOKENS = 600
+REJECTED_HEADING = "## 历史否决反例（勿重复提取同类内容）"
+REJECTED_NOTE = (
+    "用户删除或降级过下面这些候选，它们对用户没有长期价值：不要重复提取同一类内容，"
+    "也不要换个说法重提。这只是反例清单，不是用户现在的偏好。"
+)
 
 
 def preload(config: Config) -> None:
@@ -73,6 +83,51 @@ def _memory_block(vault) -> str:
             break
         lines.append(f"- {text}")
     return "\n".join(lines) or "（无）"
+
+
+def _one_line(text: str) -> str:
+    """A record's text as one bullet: an embedded newline would otherwise add lines to the prompt."""
+    return " ".join(text.split())
+
+
+def _rejected_block(vault) -> str:
+    """The prompt section listing the candidates the user deleted or downgraded, or nothing.
+
+    `ark/feedback.jsonl` is appended by the memory tools, so a missing file, an empty one, a corrupted
+    line or a record without `before.text` is an ordinary state, not an error: each is skipped and
+    extraction proceeds as if that record were not there. The newest records come first, each text
+    once, within `REJECTED_ENTRIES` and `REJECTED_TOKENS`, so a long history cannot crowd out the
+    excerpt it is supposed to steer.
+    """
+    try:
+        lines = (vault / FEEDBACK_REL).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    texts: list[str] = []
+    for line in reversed(lines):  # the log is append-only, so the last line is the newest record
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("action") not in REJECT_ACTIONS:
+            continue
+        before = row.get("before")
+        text = before.get("text") if isinstance(before, dict) else None
+        if isinstance(text, str) and text.strip():
+            flat = _one_line(text)
+            if flat and flat not in texts:
+                texts.append(flat)
+    kept: list[str] = []
+    used = 0
+    for text in texts[:REJECTED_ENTRIES]:
+        cost = estimate_tokens(text) + 1  # the "- " prefix
+        if used + cost > REJECTED_TOKENS:
+            break
+        kept.append(text)
+        used += cost
+    if not kept:
+        return ""
+    return f"{REJECTED_HEADING}\n{REJECTED_NOTE}\n" + "\n".join(f"- {text}" for text in kept) + "\n\n"
 
 
 def _usage_path(config: Config):
@@ -195,7 +250,9 @@ def extract(config: Config, thread: str, host: str, excerpt: str | None) -> dict
     """Run one extraction for a checkpoint of `thread`; returns `{status, ids}` or `{status, reason}`."""
     if not excerpt or not excerpt.strip():
         return _skipped("no excerpt was given")
-    prompt = PROMPT.format(memory=_memory_block(config.vault), excerpt=excerpt.strip())
+    prompt = PROMPT.format(
+        memory=_memory_block(config.vault), rejected=_rejected_block(config.vault), excerpt=excerpt.strip()
+    )
     call = call_metered(config, config.extract_model, config.extract_api_base, prompt)
     if not call.ok:
         return _failed(call.reason) if call.failed else _skipped(call.reason)
