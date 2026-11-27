@@ -112,7 +112,7 @@ def recover_incomplete_operations(vault: Path) -> None:
                 rel_path = write_data["rel_path"]
                 expected_hash = write_data["content_hash"]
                 try:
-                    current_hash = _compute_content_hash(vault, rel_path)
+                    current_hash = content_hash(vault, rel_path)
                     if current_hash == expected_hash:
                         valid_writes.append(write_data)
                 except FileNotFoundError:
@@ -204,8 +204,12 @@ def resume_operation(operation_id: str) -> bool:
     return pause_operation(operation_id)
 
 
-def _compute_content_hash(vault: Path, rel_path: str) -> str:
-    """Compute SHA256 hash of file content, or "" when the path no longer exists.
+def content_hash(vault: Path, rel_path: str) -> str:
+    """SHA-256 of the file's raw bytes, or "" when the path no longer exists.
+
+    The one definition of a note's content hash: `read` publishes it in `_meta.content_hash`
+    and writes compare it against `expected_hash`. Hashing the raw bytes rather than the
+    decoded text keeps every caller's answer identical.
 
     A write may legitimately remove a path: `move` renames its source, and a delete tool would do
     the same. That is recorded as "no content" rather than failing — otherwise every such write
@@ -216,6 +220,38 @@ def _compute_content_hash(vault: Path, rel_path: str) -> str:
         return ""
     content = path.read_bytes()
     return hashlib.sha256(content).hexdigest()
+
+
+# The stable, machine-checkable prefix of a concurrency refusal. A host (or the agent that read
+# `_meta.content_hash` a moment ago) keys off it to tell "the note changed under me" apart from
+# "I searched for the wrong words", which is a different fix.
+CONTENT_CONFLICT = "VAULT_CONTENT_CONFLICT:"
+HASH_HEAD = 8
+
+
+def verify_expected_hash(vault: Path, rel_path: str, expected: str | None) -> None:
+    """Refuse with `VAULT_CONTENT_CONFLICT:` unless `rel_path` still hashes to `expected`.
+
+    Must be called inside `WRITE_LOCK`, before anything locates or touches the file: that is
+    what makes the comparison hold for the write it guards. A no-op when `expected` is empty,
+    which is how every caller stays backward compatible.
+    """
+    if not expected:
+        return
+    current = content_hash(vault, rel_path)
+    if current == expected:
+        return
+    if not current:
+        raise ToolError(
+            f"{CONTENT_CONFLICT} expected content hash {expected[:HASH_HEAD]}..., but {rel_path} does not "
+            f"exist now. Read the note again before writing, and drop `expected_hash` if it is meant to "
+            f"be created."
+        )
+    raise ToolError(
+        f"{CONTENT_CONFLICT} expected content hash {expected[:HASH_HEAD]}..., but the note's current hash is "
+        f"{current[:HASH_HEAD]}...: it changed since you read it. Read {rel_path} again to see the note as it "
+        f"is now, then retry with the `content_hash` that read returns."
+    )
 
 
 def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, any]:
@@ -245,7 +281,7 @@ def finish_operation(vault: Path, operation_id: str, summary: str) -> dict[str, 
         latest = {write.rel_path: write for write in state.writes}
         for write in latest.values():
             try:
-                current_hash = _compute_content_hash(vault, write.rel_path)
+                current_hash = content_hash(vault, write.rel_path)
                 if current_hash == write.content_hash:
                     valid_writes.append(write)
             except FileNotFoundError:
@@ -355,6 +391,7 @@ def commit_paths(
     label: str,
     rels: list[str],
     apply: Callable[[], None],
+    precheck: Callable[[], None] | None = None,
 ) -> None:
     """Run one write touching `rels` (vault-relative, already guarded) and commit it.
 
@@ -363,12 +400,20 @@ def commit_paths(
     conflicted revert is pending. If the write or its commit fails, `rels` go back to the
     last commit, so a refused call leaves no half-done state.
 
+    `precheck` refuses the write too, but from *inside* `WRITE_LOCK` and before any snapshot,
+    transform or byte is touched. That is the only place a precondition can be held against
+    the file the write will actually land on: a check run outside this lock can pass, another
+    writer can slip in, and the write then lands on content the check never saw.
+
     When an operation ID is active (in-process only), the write executes but commits
     are deferred until `finish_operation` is called.
     """
     with WRITE_LOCK:
         if revert_in_progress(config.vault):
             raise ToolError(REVERT_PENDING)
+
+        if precheck:
+            precheck()
 
         op_id = get_operation_id()
 
@@ -394,7 +439,7 @@ def commit_paths(
             latest = {write.rel_path: write for write in state.writes}
             for rel in rels:
                 if rel in latest:
-                    current_hash = _compute_content_hash(config.vault, rel)
+                    current_hash = content_hash(config.vault, rel)
                     expected_hash = latest[rel].content_hash
                     if current_hash != expected_hash:
                         raise ToolError(
@@ -421,13 +466,12 @@ def commit_paths(
                 apply()
                 # Record the write with content hash
                 for rel in rels:
-                    content_hash = _compute_content_hash(config.vault, rel)
                     state.writes.append(
                         OperationWrite(
                             rel_path=rel,
                             tool=tool,
                             label=label,
-                            content_hash=content_hash
+                            content_hash=content_hash(config.vault, rel)
                         )
                     )
                 # Persist operation state for crash recovery
@@ -461,14 +505,25 @@ def commit_write(
     path: str,
     apply: Callable[[Path], None],
     check: Callable[[Path], None] | None = None,
+    expected_hash: str | None = None,
 ) -> None:
     """Run one write: guard the path (outside the vault, readonly dirs), check preconditions, apply the change, commit it.
 
-    `check` runs after the guard and before anything touches the vault; it raises to
-    refuse the write. The commit message is `ark(<host>): <tool> <path>`.
+    `check` runs after the guard and, like `expected_hash`, inside `WRITE_LOCK` before anything
+    touches the vault; it raises to refuse the write. The commit message is
+    `ark(<host>): <tool> <path>`.
+
+    `expected_hash`, when given, is the `content_hash` of a previous `read`: if the note's bytes
+    no longer hash to it, the write is refused with `VAULT_CONTENT_CONFLICT:` and nothing is
+    written — so it must be answered before `check` can report a `find`/`heading` miss that the
+    concurrent edit actually caused.
     """
     target = resolve_for_write(config.vault, path, config.readonly)
-    if check:
-        check(target)
     rel = target.relative_to(config.vault.resolve()).as_posix()
-    commit_paths(config, host, tool, rel, [rel], lambda: apply(target))
+
+    def precheck() -> None:
+        verify_expected_hash(config.vault, rel, expected_hash)
+        if check:
+            check(target)
+
+    commit_paths(config, host, tool, rel, [rel], lambda: apply(target), precheck)

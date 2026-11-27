@@ -15,11 +15,19 @@ from ark_core.history import commit_write
 from ark_core.paths import PathGuardError
 
 
-def _edit(config: Config, host: str, tool: str, path: str, transform: Callable[[str], str]) -> None:
+def _edit(
+    config: Config,
+    host: str,
+    tool: str,
+    path: str,
+    transform: Callable[[str], str],
+    expected_hash: str | None = None,
+) -> None:
     """Run `transform` over an existing note's text and commit the result.
 
     The new text is computed in `check`, so a failed transform refuses the call before
-    any snapshot or write happens.
+    any snapshot or write happens. `expected_hash` is checked first and inside the write
+    lock, so a concurrent edit is reported as a conflict rather than as a missing `find`.
     """
     new_text = ""
 
@@ -38,7 +46,7 @@ def _edit(config: Config, host: str, tool: str, path: str, transform: Callable[[
             f.write(new_text)
 
     try:
-        commit_write(config, host, tool, path, apply, check)
+        commit_write(config, host, tool, path, apply, check, expected_hash)
     except PathGuardError as e:
         raise ToolError(str(e)) from e
 
@@ -141,6 +149,7 @@ def register(mcp: MCPServer, config: Config) -> None:
         replace: str | None = None,
         heading: str | None = None,
         content: str | None = None,
+        expected_hash: str | None = None,
         host: str = "unknown",
     ) -> str:
         """Edit part of a note, in one of two forms. One git commit per call.
@@ -148,6 +157,10 @@ def register(mcp: MCPServer, config: Config) -> None:
         `find` + `replace`: replace the one occurrence of `find`.
         `heading` + `content`: replace the content under a heading (give it as `Title` or
         `## Title` to pick a level); its subsections are kept.
+
+        Pass the `content_hash` from your last `read` as `expected_hash` to be refused with
+        `VAULT_CONTENT_CONFLICT` instead of editing a note that changed in between; a stale
+        hash is reported as a conflict, not as a missing `find`.
 
         Use this rather than `write` whenever the note keeps anything you are not rewriting.
         """
@@ -178,13 +191,19 @@ def register(mcp: MCPServer, config: Config) -> None:
                 )
             return text.replace(old, new)
 
-        _edit(config, host, "patch", path, transform)
+        _edit(config, host, "patch", path, transform, expected_hash)
         return f"patched {path}"
 
     @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
-    def set_props(path: str, props: dict[str, Any], host: str = "unknown") -> str:
-        """Set frontmatter properties of a note; other fields and the body are kept. One git commit per call."""
+    def set_props(
+        path: str, props: dict[str, Any], expected_hash: str | None = None, host: str = "unknown"
+    ) -> str:
+        """Set frontmatter properties of a note; other fields and the body are kept. One git commit per call.
+
+        Pass the `content_hash` from your last `read` as `expected_hash` to be refused with
+        `VAULT_CONTENT_CONFLICT` instead of setting properties on a note that changed in between.
+        """
         if not props:
             raise ToolError("props must not be empty")
-        _edit(config, host, "set_props", path, lambda text: set_frontmatter(text, props, path))
+        _edit(config, host, "set_props", path, lambda text: set_frontmatter(text, props, path), expected_hash)
         return f"updated properties of {path}"

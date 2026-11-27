@@ -6,6 +6,7 @@ from mcp.types import CallToolResult, TextContent
 
 from ark_core import contract
 from ark_core.config import Config
+from ark_core.history import content_hash
 from ark_core.paths import PathGuardError, resolve_in_vault
 
 
@@ -17,13 +18,19 @@ def register(mcp: MCPServer, config: Config) -> None:
         The text is the note exactly as stored, with nothing added. `_meta` carries `path`,
         `total_lines` and `shown_range`, so the whole file can be navigated in more than one
         call; read again with `range` to see a part, or with no `range` for all of it.
+
+        `_meta.content_hash` is the SHA-256 of the whole file's raw bytes, whatever `range`
+        showed. Pass it back as `expected_hash` to `patch`, `write` or `set_props` to have that
+        write refused instead of applied if the note changed in between.
         """
         try:
-            text = resolve_in_vault(config.vault, path).read_text(encoding="utf-8")
+            target = resolve_in_vault(config.vault, path)
+            text = target.read_text(encoding="utf-8")
         except PathGuardError as e:
             raise ToolError(str(e)) from e
         except FileNotFoundError as e:
             raise ToolError(f"note not found: {path}") from e
+        rel = target.relative_to(config.vault.resolve()).as_posix()
         lines = text.splitlines(keepends=True)
         total = len(lines)
         if range is None:
@@ -42,5 +49,10 @@ def register(mcp: MCPServer, config: Config) -> None:
             shown_range = [start, min(end, total)] if start <= total else [start, start - 1]
         return CallToolResult(
             content=[TextContent(type="text", text=shown)],
-            meta={"path": path, "total_lines": total, "shown_range": shown_range},
+            meta={
+                "path": path,
+                "total_lines": total,
+                "shown_range": shown_range,
+                "content_hash": content_hash(config.vault, rel),
+            },
         )
