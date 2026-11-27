@@ -339,10 +339,12 @@ class Restartable:
     """`ark serve` over one temp vault that a test can stop and start again."""
 
     def __init__(self, tmp_path):
-        from conftest import _free_port, make_vault
+        from support import core_conftest
 
-        self.vault = make_vault(tmp_path)
-        self.port = _free_port()
+        fixtures = core_conftest()
+
+        self.vault = fixtures.make_vault(tmp_path)
+        self.port = fixtures._free_port()
         (self.vault / "ark.toml").write_text(
             f'vault = "{self.vault.as_posix()}"\n\n[core]\nlisten = "127.0.0.1:{self.port}"\n',
             encoding="utf-8",
@@ -359,15 +361,19 @@ class Restartable:
         import subprocess
         import sys
 
-        from conftest import ArkServer, _read_token, _wait_until_listening
+        from support import core_conftest
+
+        fixtures = core_conftest()
 
         logfile = self.log.open("ab")
         proc = subprocess.Popen(
             [sys.executable, "-m", "ark_core", "serve"], cwd=self.vault, stdout=logfile, stderr=subprocess.STDOUT
         )
         logfile.close()
-        _wait_until_listening(proc, self.port, self.log)
-        return ArkServer(self.vault, self.port, _read_token(self.vault), self.log, proc)
+        fixtures._wait_until_listening(proc, self.port, self.log)
+        return fixtures.ArkServer(
+            self.vault, self.port, fixtures._read_token(self.vault), self.log, proc
+        )
 
 
 def test_notes_meta_rebuilds_itself_from_the_markdown_after_the_index_is_deleted(tmp_path):

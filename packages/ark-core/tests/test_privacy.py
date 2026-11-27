@@ -366,10 +366,12 @@ def test_the_privacy_decision_is_remembered_so_an_unchanged_vault_is_not_reread(
 
 def test_a_note_dropped_from_ai_exclude_comes_back_on_the_next_sync(tmp_path):
     """Turning the valve off is a config change; a restart re-indexes the directory."""
-    from conftest import ArkServer, _free_port, _read_token, _wait_until_listening, make_vault
+    from support import core_conftest
 
-    vault = make_vault(tmp_path)
-    port = _free_port()
+    fixtures = core_conftest()
+
+    vault = fixtures.make_vault(tmp_path)
+    port = fixtures._free_port()
 
     def write_config(exclude: str) -> None:
         (vault / "ark.toml").write_text(
@@ -386,15 +388,17 @@ def test_a_note_dropped_from_ai_exclude_comes_back_on_the_next_sync(tmp_path):
     (vault / "公开").mkdir()
     (vault / "公开/研究.md").write_text("# 研究\n\n量子纠缠实验。\n", encoding="utf-8")
 
-    def serve() -> tuple[ArkServer, sp.Popen]:
+    def serve():
         logfile = (tmp_path / "ark-serve.log").open("ab")
         proc = sp.Popen(
             [sys.executable, "-m", "ark_core", "serve"],
             cwd=vault, stdout=logfile, stderr=sp.STDOUT,
         )
         logfile.close()
-        _wait_until_listening(proc, port, tmp_path / "ark-serve.log")
-        return ArkServer(vault, port, _read_token(vault), tmp_path / "ark-serve.log", proc), proc
+        fixtures._wait_until_listening(proc, port, tmp_path / "ark-serve.log")
+        return fixtures.ArkServer(
+            vault, port, fixtures._read_token(vault), tmp_path / "ark-serve.log", proc
+        ), proc
 
     server, proc = serve()
     try:
