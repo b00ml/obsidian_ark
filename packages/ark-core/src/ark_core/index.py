@@ -22,17 +22,18 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ark_core import contract, links
+from ark_core import contract, links, notes
+from ark_core import config as config_module
 from ark_core.config import Config
 from ark_core.paths import PathGuardError, resolve_in_vault
 
 SNIPPET_RADIUS = 40
-SCHEMA = 2  # bump to make every existing index rebuild itself on the next query
+SCHEMA = 3  # bump to make every existing index rebuild itself on the next query
 CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af"
 INLINE_TAG = re.compile(r"(?:^|\s)#([\w/-]+)")
 _WORD = re.compile(f"[{CJK}]+|[A-Za-z0-9_]+")
@@ -138,7 +139,7 @@ def connect(vault: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
     (vault / ".ark").mkdir(exist_ok=True)
     db = sqlite3.connect(vault / ".ark" / "index.db", timeout=timeout)
     if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
-        for table in ("notes", "memories", "edges"):
+        for table in ("notes", "memories", "edges", "notes_meta", "ai_flags"):
             db.execute(f"DROP TABLE IF EXISTS {table}")
         db.execute(f"PRAGMA user_version = {SCHEMA}")
     db.execute(
@@ -154,13 +155,26 @@ def connect(vault: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
     db.execute("CREATE TABLE IF NOT EXISTS edges(source TEXT NOT NULL, target TEXT NOT NULL)")
     db.execute("CREATE INDEX IF NOT EXISTS edges_source ON edges(source)")
     db.execute("CREATE INDEX IF NOT EXISTS edges_target ON edges(target)")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS notes_meta("
+        "path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, content_hash TEXT NOT NULL, "
+        "folder TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, status TEXT NOT NULL, "
+        "order_pos REAL, frontmatter_json TEXT NOT NULL, tags_json TEXT NOT NULL, "
+        "out_degree INTEGER NOT NULL, in_degree INTEGER NOT NULL, parse_error TEXT NOT NULL)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS notes_meta_folder ON notes_meta(folder)")
+    db.execute("CREATE INDEX IF NOT EXISTS notes_meta_status ON notes_meta(status)")
+    # The `ark_ai` decision per note, remembered against the note's mtime so an unchanged vault is
+    # never re-read just to find out that it is still visible.
+    db.execute("CREATE TABLE IF NOT EXISTS ai_flags(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, excluded INTEGER NOT NULL)")
     return db
 
 
 class Index:
-    def __init__(self, vault: Path):
+    def __init__(self, vault: Path, excluded: config_module.ExcludeDirs | None = None):
         self.vault = vault
         self.db_path = vault / ".ark" / "index.db"
+        self.excluded_dirs = excluded if excluded is not None else config_module.ExcludeDirs()
         self._lock = threading.Lock()
 
     def sync(self) -> None:
@@ -187,45 +201,125 @@ class Index:
     def _connect(self) -> sqlite3.Connection:
         return connect(self.vault)
 
+    def notes_meta(self, **filters) -> list[notes.NoteRecord]:
+        """Answer one `query_notes` call from the derived `notes_meta` table (see `ark_core.notes`)."""
+        self.sync()
+        with self._lock:
+            db = self._connect()
+            try:
+                return notes.run(db, **filters)
+            finally:
+                db.close()
+
     def _sync(self, db: sqlite3.Connection) -> None:
         known = {path: (rowid, mtime) for rowid, path, mtime in db.execute("SELECT rowid, path, mtime FROM notes")}
-        seen, changed, removed, stamps = set(), [], set(known), {}
-        for path, mtime in self._scan():
+        # (mtime, excluded) per note: the *decision* is cached with the stamp, not just the stamp,
+        # so an unchanged private note stays out on every later sync instead of being re-included.
+        cached = {path: (mtime, bool(excluded)) for path, mtime, excluded in
+                  db.execute("SELECT path, mtime, excluded FROM ai_flags")}
+        meta_stamps = {path: mtime for path, mtime in db.execute("SELECT path, mtime FROM notes_meta")}
+        seen, walked, changed, stamps, texts, digests = set(), set(), [], {}, {}, {}
+        for path, mtime in self._walk():
+            walked.add(path)
+            if self.excluded_dirs.matches(path):
+                continue  # decided from the path alone; the file is never opened for a hidden dir
+            # A note this sync has to index anyway pays for one read, not two: the same bytes
+            # decide `ark_ai`, become the row's text, and hash to its `content_hash`.
+            owes_text = path not in known or known[path][1] != mtime or meta_stamps.get(path) != mtime
+            remembered = cached.get(path)
+            if remembered is not None and remembered[0] == mtime:
+                if remembered[1]:
+                    continue  # still private: the cached decision holds while the file is unchanged
+                raw = None
+            elif owes_text:
+                raw = self._read_bytes(path)
+                text = raw.decode("utf-8") if raw is not None else None
+                if text is None:
+                    continue  # unreadable now; it keeps whatever the index last knew
+                if notes.is_ai_excluded(notes.parse(text)[0]):
+                    self._cache_flag(db, path, mtime, excluded=True)
+                    continue
+                self._cache_flag(db, path, mtime, excluded=False)
+            else:
+                continue  # unchanged and visible; nothing left to decide and no row to rewrite
             seen.add(path)
-            removed.discard(path)
             stamps[path] = mtime
-            if path in known and known[path][1] == mtime:
+            if not owes_text:
                 continue
+            texts[path] = text
+            digests[path] = raw
             changed.append(path)
+        for path in set(cached) - walked:
+            db.execute("DELETE FROM ai_flags WHERE path = ?", (path,))
+        removed = set(known) - seen
         added = [path for path in changed if path not in known]
-        texts: dict[str, str] = {}
         for path in changed:
-            try:
-                texts[path] = (self.vault / path).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue  # unreadable now; it keeps whatever the index last knew
-        link_index = links.Index(sorted(seen))
-        for path in changed:
-            if path not in texts:
-                continue
             if path in known:
                 db.execute("DELETE FROM notes WHERE rowid = ?", (known[path][0],))
                 db.execute("DELETE FROM edges WHERE source = ?", (path,))
             # Store the stamp just scanned, not the one the index held: writing the old value back
             # made every note look changed forever, so each search re-read and re-inserted the vault.
             self._insert_note(db, path, stamps[path], texts[path])
-            self._put_edges(db, path, link_index, texts[path])
+            self._put_meta(db, notes.describe(path, digests[path], texts[path], stamps[path]))
         for path in removed:
             db.execute("DELETE FROM notes WHERE rowid = ?", (known[path][0],))
+            db.execute("DELETE FROM notes_meta WHERE path = ?", (path,))
             db.execute("DELETE FROM edges WHERE source = ? OR target = ?", (path, path))
+        for path in changed:
+            self._put_edges(db, path, links.Index(sorted(seen)), texts[path])
         if added or removed:
-            # A note appearing or vanishing changes what existing `[[links]]` resolve to.
-            db.execute("DELETE FROM edges")
-            for path in sorted(seen):
-                text = texts.get(path) or self._read(path)
-                if text is not None:
-                    self._put_edges(db, path, link_index, text)
+            # A note appearing or vanishing changes what existing `[[links]]` resolve to - and a
+            # note the valve just excluded vanishes in exactly this sense, taking every edge that
+            # pointed at it with it.
+            self._put_edges_all(db, seen, texts)
+        if changed or removed:
+            self._put_degrees(db)
         db.commit()
+
+    def _cache_flag(self, db: sqlite3.Connection, path: str, mtime: int, *, excluded: bool) -> None:
+        db.execute(
+            "INSERT OR REPLACE INTO ai_flags(path, mtime, excluded) VALUES (?, ?, ?)",
+            (path, mtime, 1 if excluded else 0),
+        )
+
+    def _put_edges_all(self, db: sqlite3.Connection, seen: set[str], texts: dict[str, str]) -> None:
+        """Rebuild `edges` from every visible note.
+
+        Edges are rebuilt whenever any note or the set of notes changed, because a resolved
+        `[[link]]` depends on which notes exist: a note the valve excludes takes its outgoing
+        edges and every edge that pointed at it with it, and no reader of `edges` can then see a
+        private path in either direction.
+        """
+        db.execute("DELETE FROM edges")
+        link_index = links.Index(sorted(seen))
+        for path in sorted(seen):
+            text = texts.get(path)
+            if text is None:
+                text = self._read(path)
+            if text is None:
+                continue
+            for target in sorted(links.outgoing(link_index, path, text)):
+                if target != path:
+                    db.execute("INSERT INTO edges(source, target) VALUES (?, ?)", (path, target))
+
+    @staticmethod
+    def _put_meta(db: sqlite3.Connection, meta: notes.NoteMeta) -> None:
+        db.execute(
+            "INSERT OR REPLACE INTO notes_meta(path, mtime, content_hash, folder, title, summary, "
+            "status, order_pos, frontmatter_json, tags_json, out_degree, in_degree, parse_error) "
+            "VALUES (:path, :mtime, :content_hash, :folder, :title, :summary, :status, :order_pos, "
+            ":frontmatter_json, :tags_json, :out_degree, :in_degree, :parse_error)",
+            meta,
+        )
+
+    @staticmethod
+    def _put_degrees(db: sqlite3.Connection) -> None:
+        """Refresh both link degrees from the settled `edges`, so they always agree with it."""
+        db.execute(
+            "UPDATE notes_meta SET "
+            "out_degree = (SELECT COUNT(*) FROM edges WHERE edges.source = notes_meta.path), "
+            "in_degree = (SELECT COUNT(*) FROM edges WHERE edges.target = notes_meta.path)"
+        )
 
     def _read(self, path: str) -> str | None:
         try:
@@ -233,8 +327,17 @@ class Index:
         except (OSError, UnicodeDecodeError):
             return None
 
+    def _read_bytes(self, path: str) -> bytes | None:
+        """The note's raw file bytes, which are both its text and its content hash."""
+        try:
+            return (self.vault / path).read_bytes()
+        except OSError:
+            return None
+
     def _insert_note(self, db: sqlite3.Connection, path: str, mtime: int, text: str) -> None:
-        title, note_tags = _title(path, text), " ".join(_tags(text))
+        frontmatter, _ = notes.parse(text)
+        title = notes.title(path, text)
+        note_tags = " ".join(notes.note_tags(text, frontmatter))
         db.execute(
             "INSERT INTO notes(path, title, tags, mtime, body, f_title, f_tags, f_path, f_body) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -248,21 +351,41 @@ class Index:
             if target != path:
                 db.execute("INSERT INTO edges(source, target) VALUES (?, ?)", (path, target))
 
-    def _scan(self):
-        """Yield (vault-relative posix path, mtime_ns) for every indexable note."""
-        for dirpath, dirnames, filenames in os.walk(self.vault):
-            at_root = Path(dirpath) == self.vault
-            dirnames[:] = [d for d in dirnames if not d.startswith(".") and not (at_root and d == "ark")]
-            for name in filenames:
-                if name.endswith(".md"):
-                    full = Path(dirpath) / name
-                    if full.is_symlink() and not full.resolve().is_relative_to(self.vault.resolve()):
-                        continue  # a link to a file outside the vault is not part of it
-                    try:
-                        mtime = full.stat().st_mtime_ns
-                    except OSError:
+    def _walk(self):
+        """Yield (vault-relative posix path, mtime_ns) for every `.md` file, in a stable order.
+
+        Two things are missing from what a human sees in the vault, and both are deliberate:
+        directories beginning with `.` and the root `ark/` are Ark's own state. The privacy valve
+        is applied by `_sync` on top of this, so a note it excludes never reaches `notes`,
+        `notes_meta` or `edges` at all — which is what makes `search`, `query_notes`, `recall` and
+        every `related_links` pointer leak-free by construction, in both edge directions.
+        """
+        root = self.vault.resolve()
+
+        def visit(directory: Path, prefix: str):
+            at_root = directory == root
+            try:
+                entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
+            except OSError:
+                return
+            for entry in entries:
+                name = entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    if name.startswith(".") or (at_root and name == "ark"):
                         continue
-                    yield full.relative_to(self.vault).as_posix(), mtime
+                    yield from visit(Path(entry.path), f"{prefix}{name}/")
+                    continue
+                if not name.endswith(".md"):
+                    continue
+                try:
+                    mtime = entry.stat().st_mtime_ns
+                except OSError:
+                    continue  # vanished between listing and stat
+                if entry.is_symlink() and not Path(entry.path).resolve().is_relative_to(root):
+                    continue  # a link to a file outside the vault is not part of it
+                yield f"{prefix}{name}", mtime
+
+        yield from visit(root, "")
 
     def _query(self, db, query: str, limit: int, under: str, tags: list[str]) -> list[Hit]:
         terms = query_terms(query)
@@ -338,35 +461,8 @@ def _titles(db, paths: list[str]) -> dict[str, str]:
     return dict(db.execute(f"SELECT path, title FROM notes WHERE path IN ({holes})", paths))
 
 
-def _title(path: str, text: str) -> str:
-    for line in text.splitlines():
-        if line.startswith("# "):
-            return line[2:].strip()
-    return Path(path).stem
-
-
 def _norm_tag(tag: str) -> str:
     return tag.strip().lstrip("#").lower()
-
-
-def _tags(text: str) -> list[str]:
-    """Tags from the frontmatter `tags:` property (inline or block list) and inline `#tags`."""
-    found: list[str] = []
-    body = text
-    if text.startswith("---\n") and (end := text.find("\n---", 4)) != -1:
-        body = text[end + 4 :]
-        block = False
-        for line in text[4:end].splitlines():
-            if line.startswith("tags:"):
-                value = line[5:].strip().strip("[]")
-                found += [t for t in re.split(r"[,\s]+", value) if t]
-                block = not value
-            elif block and line.lstrip().startswith("- "):
-                found.append(line.lstrip()[2:].strip())
-            elif not line.startswith((" ", "\t")):
-                block = False
-    found += [t for t in INLINE_TAG.findall(body) if not t.isdigit()]
-    return sorted({n for t in found if (n := _norm_tag(t))})
 
 
 def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
@@ -383,7 +479,7 @@ def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
 
 
 def register(mcp: MCPServer, config: Config) -> None:
-    index = Index(config.vault)
+    index = Index(config.vault, config.ai_exclude)
 
     @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def search(
@@ -409,3 +505,52 @@ def register(mcp: MCPServer, config: Config) -> None:
                 raise ToolError(str(e)) from e
             under = target.relative_to(config.vault.resolve()).as_posix().removesuffix(".")
         return index.search(query, limit, under, tags or [])
+
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
+    def query_notes(
+        folder: str | None = None,
+        tags_all: list[str] | None = None,
+        tags_any: list[str] | None = None,
+        where_props: dict[str, Any] | None = None,
+        status: str | None = None,
+        orphan: bool | None = None,
+        sort_by: str = "path",
+        descending: bool = False,
+        limit: int = notes.DEFAULT_LIMIT,
+    ) -> list[notes.NoteRecord]:
+        """List notes by their metadata, without reading their text. Use it to take stock.
+
+        Filters combine with AND: `folder` (a directory, subdirectories included), `tags_all`
+        (every tag), `tags_any` (at least one), `where_props` (frontmatter equality, or
+        membership when the property is a list), `status` (a note's `status`, normalised), and
+        `orphan` (`true`: no links either way, `false`: only notes that have some).
+        `sort_by` is one of path, mtime, title, order_pos, in_degree; `descending` reverses it,
+        and ties break by path so the answer is reproducible. Each row carries the note's path,
+        title, folder, summary, status, tags, order_pos, out_degree, in_degree, content_hash and
+        `parse_error` (why its frontmatter could not be read, "" when it is fine).
+        """
+        if sort_by not in notes.SORT_COLUMNS:
+            raise ToolError(f"sort_by must be one of {', '.join(notes.SORT_COLUMNS)}, got {sort_by!r}")
+        if limit < 1:
+            raise ToolError(f"limit must be at least 1, got {limit}")
+        under = ""
+        if folder:
+            try:
+                target = resolve_in_vault(config.vault, folder)
+            except PathGuardError as e:
+                raise ToolError(str(e)) from e
+            under = target.relative_to(config.vault.resolve()).as_posix().removesuffix(".")
+            if under == ".":
+                under = ""
+        index.sync()
+        return index.notes_meta(
+            folder=under,
+            tags_all=tags_all,
+            tags_any=tags_any,
+            where_props=where_props,
+            status=status,
+            orphan=orphan,
+            sort_by=sort_by,
+            descending=descending,
+            limit=min(limit, notes.MAX_LIMIT),
+        )

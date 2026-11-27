@@ -1,7 +1,7 @@
 """`ark.toml` loading."""
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ark_core.init import read_token
@@ -18,6 +18,67 @@ DEFAULT_TRACE_KEEP_LAST = 500
 # skipped, so a hung child cannot hold the service's start. Generous enough for a cold import of
 # the Bilibili client on a slow machine.
 DEFAULT_EXTENSION_START_TIMEOUT = 60.0
+
+
+class ExcludeDirs(tuple):
+    """The `[core] ai_exclude` directory prefixes, compared the way a vault path is written.
+
+    A prefix selects a directory and everything under it, and nothing whose name merely starts
+    with the same characters: `私人` excludes `私人/日记.md` but not `私人档案.md`. Comparison is
+    case-insensitive and separator-normalized, because the same directory arrives spelled `私人\\`
+    on one machine and `私人/` on another, and Windows cannot tell `RAW` from `raw` either.
+    """
+
+    def __new__(cls, prefixes: tuple[str, ...] = ()):
+        return super().__new__(cls, prefixes)
+
+    def matches(self, path: str) -> bool:
+        """Whether a vault-relative note path falls under any excluded directory."""
+        candidate = _normalize(path)
+        return any(candidate == prefix or candidate.startswith(prefix + "/") for prefix in self)
+
+    def __bool__(self) -> bool:
+        return len(self) > 0
+
+
+def _normalize(path: str) -> str:
+    """A path in the one spelling prefixes are compared in."""
+    return path.strip().strip("/").replace("\\", "/").casefold()
+
+
+def parse_exclude(value: object, path: Path) -> ExcludeDirs:
+    """Validate `[core] ai_exclude` into prefixes, refusing what cannot be a vault directory.
+
+    Each entry must be a non-empty string naming a directory inside the vault. An absolute path,
+    an escape (`..`), a hidden segment or Ark's own `ark/` / `ark.toml` is refused at load time,
+    where the message can name the entry, rather than silently excluding nothing at run time.
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(
+            f'{path}: [core] ai_exclude must be a list of vault-relative directory prefixes, '
+            f'e.g. ["私人", "日记/账本"]'
+        )
+    prefixes: list[str] = []
+    for item in value:
+        stripped = item.strip()
+        if not stripped:
+            raise ConfigError(f"{path}: [core] ai_exclude entries must not be empty")
+        parts = [part for part in _normalize(stripped).split("/") if part]
+        if stripped.startswith(("/", "\\")) or ":" in stripped.split("/")[0]:
+            raise ConfigError(f"{path}: [core] ai_exclude entry must be vault-relative, got {item!r}")
+        if not parts or ".." in parts or any(part.startswith(".") for part in parts):
+            raise ConfigError(
+                f"{path}: [core] ai_exclude entry must name a directory inside the vault, "
+                f"never Ark's own state or a parent, got {item!r}"
+            )
+        if parts[0] == "ark" or parts[0] == "ark.toml":
+            raise ConfigError(
+                f"{path}: [core] ai_exclude cannot cover Ark's own state directory, got {item!r}"
+            )
+        prefix = "/".join(parts)
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    return ExcludeDirs(tuple(prefixes))
 
 
 @dataclass(frozen=True)
@@ -50,6 +111,8 @@ class Config:
     agent_tool_timeout_seconds: float | None = None
     agent_max_steps: int | None = None
     agent_empty_search_threshold: int | None = None
+    #: Vault-relative directory prefixes whose notes the AI must never discover (`[core] ai_exclude`).
+    ai_exclude: ExcludeDirs = field(default_factory=ExcludeDirs)
 
 
 class ConfigError(Exception):
@@ -103,6 +166,7 @@ def load_config(path: Path) -> Config:
     extensions = core.get("extensions", [])
     if not isinstance(extensions, list) or not all(isinstance(x, str) for x in extensions):
         raise ConfigError(f'{path}: [core] extensions must be a list of names, e.g. ["ark-bili", "ark-article"]')
+    ai_exclude = parse_exclude(core.get("ai_exclude", []), path)
     start_timeout = core.get("extension_start_timeout_seconds", DEFAULT_EXTENSION_START_TIMEOUT)
     if isinstance(start_timeout, bool) or not isinstance(start_timeout, (int, float)) or start_timeout <= 0:
         raise ConfigError(
@@ -183,4 +247,5 @@ def load_config(path: Path) -> Config:
         agent_tool_timeout_seconds=tool_timeout,
         agent_max_steps=max_steps,
         agent_empty_search_threshold=empty_search_threshold,
+        ai_exclude=ai_exclude,
     )

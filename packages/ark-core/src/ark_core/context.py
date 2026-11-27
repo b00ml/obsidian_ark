@@ -141,7 +141,7 @@ def with_memory(config: Config, resumed: dict[str, Any], budget: int,
 
 
 def register(mcp: MCPServer, config: Config) -> None:
-    notes = Index(config.vault)
+    notes = Index(config.vault, config.ai_exclude)
     memories = MemoryIndex(config.vault)
 
     @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))

@@ -332,6 +332,7 @@ readonly = ["raw/"]
 [core]
 listen = "127.0.0.1:8650"
 allowed_hosts = []            # 开放到 Tailscale 时填主机名
+ai_exclude = ["私人", "日记/账本"]   # 这些目录下的笔记对 AI 检索不可见（人照常可读可改）
 
 [model]
 chat = "deepseek/deepseek-chat"
@@ -364,6 +365,8 @@ empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；
 ```
 
 `[core] trace_keep_last`（默认 500）与 `[core] extension_start_timeout_seconds`（默认 60 秒）也在 `ark.toml` 的 `[core]` 表里，前者控制运行轨迹的滚动保留条数，后者是扩展子进程的启动预算。
+
+`[core] ai_exclude` 是 AI 检索的隐私阀门之一（另一个是笔记 frontmatter 的 `ark_ai: false`）：列出的目录前缀及其子目录下的笔记，人不受影响，但物理上不进入派生索引 `notes`、`notes_meta` 与 `edges`，因此 `search`、`recall`、`query_notes` 和 `related_links` 都不会泄漏，显式 `read(path)` / `outline(path)` 仍可读。前缀按目录匹配（`私人` 不含 `私人档案.md`），大小写与分隔符不敏感；加载配置时拒绝绝对路径、`..`、隐藏目录以及 `ark/`。改配置或改 frontmatter 后，下次同步即完成清除。
 
 数字只是示例。两项预算分开计数，每日用量上限是两项之和。整份 `ark.toml` 由 ark-core 的 `load_config` 统一解析和校验，包括 `[plugins]`（`enabled` 名单与 `data_dir`）——它不属于 ark-agent；其中 `chat`、`[budget.agent]`、`[actions]`、`[plugins]` 的消费方是 ark-agent 的 serve 组合与插件宿主（M1 的 ark-core 只读 `vault`、`readonly`、`[core]`、`[model] extract`、`[model] extract_api_base` 和 `[budget.extract]`）。抽取需要的 API key 放在 vault 的 `.env`，`ark serve` 启动时把它载入进程环境；`.env` 里的 `ARK_TOKEN` 是 Core 的 Bearer token。
 

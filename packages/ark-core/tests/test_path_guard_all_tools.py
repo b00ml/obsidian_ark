@@ -23,6 +23,7 @@ NO_PATH_PARAMS = {
     "recall",
     "collect_status",
     "collect_submit",
+    "query_notes",  # its `folder` parameter is a directory filter, guarded where it resolves the path
 }
 VALID_NOTE = {"src": "收件箱.md", "dst": "新位置.md"}
 
