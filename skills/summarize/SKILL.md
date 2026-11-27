@@ -1,6 +1,8 @@
 ---
 name: summarize
 description: 用户明确要求独立总结 B 站视频或网页文章链接、不加入 Collect，或要求总结已有 Vault 笔记时使用。链接模式用 ark-core 的检索、来源提取和写入工具生成独立笔记；笔记模式用 read、patch 或 write 写回原笔记的总结小节或另存。单独发来的链接或采集请求交给 collect；没有对应工具时不使用。
+metadata:
+  ark_toolsets: ext:ark-article, ext:ark-bili
 ---
 
 # summarize：总结链接或已有笔记

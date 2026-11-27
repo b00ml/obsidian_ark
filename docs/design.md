@@ -1,6 +1,6 @@
 # Ark v2 设计文档
 
-> 状态：设计基线 v0.9 · 2026-11-25 · 原 v0.5–v0.8 修订见 §14；Agent 专项优化已形成设计决策，尚未实施，见 §6.1 与 §14；数据待定项见 §14
+> 状态：设计基线 v0.9 · 2026-11-25 · 原 v0.5–v0.8 修订见 §14；Agent 专项优化见 §6.1，其中多数机制已「代码实现与自动测试通过」，逐项状态以 §6.1 的实施状态为准，目标宿主实机验收与参数标定仍待完成；数据待定项见 §14
 > 背景分析见 v1 仓库 `main/docs/research/重构/`
 
 ## 0. 定义
@@ -172,7 +172,7 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 | `edit` | `id, text?, status?, host` | 用户明确修改具体条目时原地更新 `text`；模型修订已确认内容时用 `remember` 的 `supersedes` 另存推断候选，不覆盖原条目。`status` 只接受 `inferred`，用于把已确认条目降回推断。修改前后的状态、文本和依据记入 `feedback.jsonl` |
 | `forget` | `id, host` | 停止把该条目作为当前记忆使用，并删除当前文件，在 `feedback.jsonl` 记 `reject`；历史副本仍可能存在（见下文），返回信息会说明这一点 |
 
-记忆抽取是 `checkpoint` 的可选步骤，独立于断点保存报告结果：一次 LLM 调用（LiteLLM，30 秒超时）读取 `checkpoint` 的 `excerpt` 和已有记忆文本（按预算截断），产出候选条目 `{text, kind, quote}`，丢弃与已有条目文本完全相同的，其余写入，状态一律是 `inferred`，`source` 记为 `extract (thread <slug>)`，同一次抽取的所有条目合成一个快照（`ark(<host>): extract <n> memories`）。`excerpt` 为空、没有配置抽取模型（`ark.toml` 的 `[model] extract`）、没有配置每日预算（`[budget.extract] daily_tokens`）或当天预算已用完时跳过；模型输出无法解析或调用失败时报告失败，不写任何条目。`excerpt` 只在内存里经过，不写入磁盘，抽取不以保存完整会话为前提。默认走 API，本地模型可选（配置见 §6）。这是 ark-core 唯一一处调用 LLM 的地方，调用纳入 Ark 自有预算（当天用量累计在 `.ark/extract-usage.json`，不进 git，最后一次调用可能略超）；断点保存和其他非模型功能不受影响。
+记忆抽取是 `checkpoint` 的可选步骤，独立于断点保存报告结果：一次 LLM 调用（LiteLLM，30 秒超时）读取 `checkpoint` 的 `excerpt` 和已有记忆文本（按预算截断），产出候选条目 `{text, kind, quote}`，丢弃与已有条目文本完全相同的，其余写入，状态一律是 `inferred`，`source` 记为 `extract (thread <slug>)`，同一次抽取的所有条目合成一个快照（`ark(<host>): extract <n> memories`）。`excerpt` 为空、没有配置抽取模型（`ark.toml` 的 `[model] extract`）、没有配置每日预算（`[budget.extract] daily_tokens`）或当天预算已用完时跳过；模型输出无法解析或调用失败时报告失败，不写任何条目。`excerpt` 只在内存里经过，不写入磁盘，抽取不以保存完整会话为前提。默认走 API，本地模型可选（配置见 §6）。这是 ark-core 唯一一处调用 LLM 的地方（自带 Agent 的断点整理复用同一次调用路径与同一个每日计数），调用纳入 Ark 自有预算（当天用量累计在 `.ark/extract-usage.json`，不进 git，最后一次调用可能略超）；断点保存和其他非模型功能不受影响。
 
 **忘记的承诺**：`forget` 停止将指定条目作为当前记忆使用并删除当前文件，不承诺删除 Git 历史、确认记录或会话记录中的既有文本副本。界面明确说明这一范围，普通记忆检索不把已删除条目的历史副本当作当前记忆；彻底清除所有历史副本不进入 MVP。
 
@@ -342,7 +342,7 @@ extract_api_base = ""        # 可选，本地模型的 OpenAI 兼容端点
 session_tokens = 200000
 daily_tokens = 2000000
 
-[budget.extract]              # 记忆抽取
+[budget.extract]              # 记忆抽取与自带 Agent 的断点整理
 daily_tokens = 300000
 
 [actions]
@@ -351,9 +351,23 @@ auto_approve = []             # 仅对明确审过的工具按名放行；不把
 [plugins]
 enabled = ["tasks"]           # 不写或为空时不加载任何插件，Ark 照常可用
 data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一个子目录
+
+[agent]                       # 回环与送模投影的阈值（见 §6.1）
+standing_budget = 2000        # 首轮常驻层预算（估计 token）
+keep_recent_steps = 3         # 几步以内仍算近期，不折叠
+fold_char_threshold = 1500    # 超过多少字符的陈旧只读回执才折叠成存根
+max_tool_result_chars = 10000 # 单步回执上限，超出按结构裁剪
+tool_disclosure_threshold = 30 # 工具总数超过它才按组渐进披露；未设时取内置默认
+max_steps = 20                # 回环步数上限；到限做无工具收尾而非报错
+tool_timeout_seconds = 120    # 单次工具调用超时；超时按结果未知处理
+empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；0 关闭
 ```
 
+`[core] trace_keep_last`（默认 500）与 `[core] extension_start_timeout_seconds`（默认 60 秒）也在 `ark.toml` 的 `[core]` 表里，前者控制运行轨迹的滚动保留条数，后者是扩展子进程的启动预算。
+
 数字只是示例。两项预算分开计数，每日用量上限是两项之和。整份 `ark.toml` 由 ark-core 的 `load_config` 统一解析和校验，包括 `[plugins]`（`enabled` 名单与 `data_dir`）——它不属于 ark-agent；其中 `chat`、`[budget.agent]`、`[actions]`、`[plugins]` 的消费方是 ark-agent 的 serve 组合与插件宿主（M1 的 ark-core 只读 `vault`、`readonly`、`[core]`、`[model] extract`、`[model] extract_api_base` 和 `[budget.extract]`）。抽取需要的 API key 放在 vault 的 `.env`，`ark serve` 启动时把它载入进程环境；`.env` 里的 `ARK_TOKEN` 是 Core 的 Bearer token。
+
+自带 Agent 结束会话整理思考断点时的模型调用，配置了 `[model] extract` 与 `[budget.extract] daily_tokens` 就路由到抽取模型，与 Core 记忆抽取共用同一个每日计数的 `.ark/extract-usage.json`；两者任一缺失时没有抽取池可计，改用对话模型并计入 `[budget.agent]`，不因没配抽取而拒绝保存断点。
 
 ```json
 {
@@ -375,7 +389,7 @@ data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一�
 循环：
   调用模型 → 有 tool_call：需要确认的先暂停等用户批准 → 经 MCP 执行，结果回填 → 继续
   没有 tool_call 了，或者超出步数/token 预算 → 停止
-会话结束（或空闲 N 分钟）：checkpoint(state_patch, excerpt)
+会话结束（或空闲 N 分钟）：checkpoint(thread, state_patch, base_rev, excerpt, host="ark-agent")
 ```
 
 - **Skill 渐进加载**：启动时只读 `name` 和 `description`，被触发时才读全文。格式遵循 Agent Skills 规范。依次从仓库 `skills/`、`<项目>/.agents/skills/`、`~/.agents/skills/` 加载，所以为 Claude Code 或 dsh 写的 Skill 也能直接用。
@@ -394,9 +408,9 @@ data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一�
 
 **不包含**：多 agent、planner、模式切换、任务状态机。
 
-### 6.1 Agent 专项优化（设计决策，尚未实施）
+### 6.1 Agent 专项优化（设计决策 + 实施状态）
 
-本节记录 2026-11-25 对 Agent 优化方案的设计决策。这里的“已确认”表示目标设计已对齐，不代表代码已实现、自动测试通过或宿主实机验收；当前运行行为仍以源码和验收记录为准。实现状态按 §12 的证据口径逐项更新，不把方案文本当成现状描述。
+本节记录 2026-11-25 对 Agent 优化方案的设计决策，随后逐项记录实施状态。这里的“已确认”表示目标设计已对齐；“代码实现与自动测试通过”表示有真实 `ark serve` 黑盒测试覆盖，但不代表目标宿主实机验收或真实部署已验证。实现状态按 §12 的证据口径逐项更新，不把方案文本当成现状描述。
 
 #### 架构边界与内核选型
 
@@ -411,6 +425,7 @@ data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一�
 - 修正确认边界：Core 的 vault 工具仍按其可撤销写入规则免逐次确认；已登记为 `read` 的内置采集扩展免确认；`external_write` 无论由外部 MCP、经 Core 转发的扩展或插件提供，未命中 `auto_approve` 或任务预授权时均需确认。不得仅凭 `mcp__ark-core__` 前缀放行所有工具。外部宿主调用仍由该宿主负责审批。
 - 同轮并发只对受信登记为 `read` 的工具开放，且保持事件与回填顺序稳定。外部 `mcp.json` 工具即使命中 `auto_approve` 也不因而取得并发资格；包含写入或确认动作的工具批次按序执行。工具组渐进披露由上述契约派生；阈值由评测标定，未超过阈值时可全量直挂。
 - Core 工具输出、描述和错误语义属于共享 MCP 契约，应在 `ark-core` 改进以惠及所有宿主；Agent 的斜杠直通、Skill 驻留、工具组激活和上下文裁剪只治理自带 Agent。共享 Skill 的可选工具组声明采用 Agent Skills 兼容的 `metadata.ark_toolsets`，须以宿主兼容性检查为准，不使用未经验证的顶层自定义 frontmatter 字段。
+- **实施状态（渐进披露与 Skill 驻留）**：代码实现与自动测试通过。门槛为 `agent.tool_disclosure_threshold`（未设时取 `DEFAULT_TOOL_DISCLOSURE_THRESHOLD`，当前 30，已按真实库标定：该库发布 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858，省 31%）；工具归属一律读 `_meta.ark`，外部 `mcp.json` 工具归 `mcp:<server>` 且恒为 `external_write`。超阈值时只挂 `core` 与两个本地元工具（`ark_load_skill`、`ark_enable_toolset`），其余组在系统区 `tool_groups` 具名段每行给出组名、能力与工具数。三路激活：首轮确定性信号（URL / BV 号 / 特征词）、Skill 的 `metadata.ark_toolsets`、`ark_enable_toolset`；下一步同步刷新 schema，执行时再次复核可用性。已加载 Skill 正文写入 `active_skills` 具名段并幂等去重，工具消息只留简短回执。宿主专属的内联步骤规划约定放在 `behavior` 段，未写进任何共享 `SKILL.md`。目标宿主验收：Obsidian 实机通过首轮常驻层显示与确认卡片暂停续接（2026-11-26，`03ee368`，242 篇笔记的真实库）；该次验收发现并修复一个跨层缺陷——`ark.pending_action` 的 `arguments` 实为 JSON 对象而前端按字符串调用 `.trim()`，异常发生在建按钮之前，导致卡片弹出却无法作答。工具组披露在真实库上实测 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858 tokens（省 31%）。外部 MCP 宿主验收（2026-11-26，Claude Code，同一 `03ee368` 部署）：`claude mcp add --transport http` 注册后 `claude mcp list` 报 `√ Connected`；经宿主 MCP 客户端实测中文检索（`三体` → `笔记/三体.md`，`方舟计划 负责人` → `笔记/方舟计划.md`）、`read` 的 `_meta` 携带 `path`/`total_lines`/`shown_range` 且分页读 `[2,3]` 正确收窄、`checkpoint` 跨宿主写入返回 `status=saved` 与 `rev`。dsh 宿主未单独核对（同一 HTTP 契约，风险低于 Claude Code）。
 
 #### Core 共享工具语义
 
@@ -423,11 +438,13 @@ data_dir = "Ark 工作区"        # 插件数据的根目录，每个插件一�
 将四类对象严格分开：
 
 1. **会话记录**：当前实现写入 `<vault>/.ark/sessions/<session_id>.json`，保存轮次问答文字、工具调用摘要、提交和用量，供聊天会话跨重启恢复；不保存工具返回正文。它不是设计稿旧述的可选 Markdown 会话归档，也不是话题线程。
-2. **运行轨迹**：当前 Agent 每轮写入 `<vault>/.ark/traces/<date>/<turn_id>.json`，供本地用户、使用者和开发者回放调试及升格回归用例；轨迹留在本机，不是上传/共享的遥测。优化后记录模型实际收到的投影视图及未折叠工具原始结果（仍受轨迹字段安全上限约束），以便复盘。
+2. **运行轨迹**：当前 Agent 每轮写入 `<vault>/.ark/traces/<date>/<turn_id>.json`，供本地用户、使用者和开发者回放调试及升格回归用例；轨迹留在本机，不是上传/共享的遥测。`full` 记录模型实际收到的投影视图（每步的 `view` 与 `projection`）及未折叠的工具原始结果（仍受轨迹字段安全上限约束），以便复盘。
 3. **轮次原貌缓冲**：Agent 进程内的会话消息历史，供当前运行与检查点整理使用；保留工具调用及其原始结果，不等同于落盘会话记录或送模内容。
-4. **送模投影视图**：每次模型调用前由原貌缓冲及系统区生成的实际请求内容；旧工具结果可依窗口策略替换为确定性存根。Trace 中的 prompt 应记录该真实投影视图。
+4. **送模投影视图**：每次模型调用前由原貌缓冲及系统区生成的实际请求内容；旧工具结果可依窗口策略替换为确定性存根。Trace 中的 prompt 记录该真实投影视图。
 
 首轮预装配常驻上下文（已确认记忆、线程断点、今日插件上下文）和已加载 Skill 内容进入系统区；旧轮超长只读结果按近期窗口折叠，工具返回不得静默切掉 JSON 结构或尾部结论。所有预算、窗口、长度及阈值显式配置并经语料与 Evals 标定。
+
+折叠与截断的当前参数：`[agent] keep_recent_steps`（近期窗口，默认 3 步）、`[agent] fold_char_threshold`（折叠阈值，默认 1500 字符）、`[agent] max_tool_result_chars`（单步上限，默认 10000 字符，取代原先写死的常数）。折叠只认受信契约为 `read` 的工具，且已加载 Skill 正文永不折叠。
 
 Trace 保持 `off | summary | full` 三种模式，兼容现有默认 `summary`；本地开发/调试可用 `full`。不因隐私假设对本地轨迹额外脱敏；`full` 记录完整实际送模视图和原始工具结果（受既有单字段安全上限），`summary` 保留摘要模式。增加轨迹滚动保留配置 `core.trace_keep_last`，默认最近 500 条；已升格至 `evals/cases/` 的用例不随轨迹清理。
 
@@ -438,12 +455,13 @@ Trace 保持 `off | summary | full` 三种模式，兼容现有默认 `summary`�
 - 已确认的 Core 操作仍遵循现有规则：中断前已发生的 vault 写入收束为可撤销快照，不宣称事务回滚；SSE 取消/异常须在轨迹与会话结果中记录 `stop_reason`（如 `cancelled`、`error`）及快照标识。
 - 外部 MCP 连接改为 Agent/服务生命周期内复用，确认暂停时不关闭。连接失败须对用户或模型可见；扩展断管后按工具风险恢复连接，`read` 可在确认未执行时重试，写动作不得自动重放。扩展错误对外采用稳定、适当脱敏的类别，详细诊断留服务日志。
 - 相同参数重复只读调用可在本轮熔断并提示复用结果；连续零命中时提示缩短/拆分查询。到达步数上限时以无工具生成完成阶段性综合答复，标注已知证据与未核实内容，而非直接丢弃已有结果报错。
+- **实施状态（并发、防死循环与步数上限）**：代码实现与自动测试通过。仅当单步队列长度大于 1、且全批均为已挂载组内的受信 `read`（免确认、非本地元工具、非外部 `mcp.json`）时按原 `tool_calls` 下标并发执行（`asyncio.gather`），事件、回执与记录随后按同一顺序结算；含写入、需确认（含命中 `auto_approve` 的外部工具）或本地元工具的批次整批串行。重复只读调用由 `ark_agent.guard.LoopGuard` 按「规范化参数 → 上一步成功 → 期间无成功写入 → 未被投影折叠」四条同时成立才短路，返回纠偏提示并以 `not_run` 记入回执与轨迹；`ark_load_skill` / `ark_enable_toolset` 因回答的是「此刻挂载了什么」而不参与短路。连续空检索阈值由 `[agent] empty_search_threshold`（默认 3，设 0 关闭）控制。步数上限由 `[agent] max_steps`（默认 20）控制，到限先查预算：允许则以 `tools=None` 发起一次流式收尾（提示列出已确认事实、出处与未核实项），预算不足则把阶段状态作为答复文本发出并附 `budget` 错误；两者分别记 `max_steps_graceful` / `budget_exhausted` 到 `stop_reason`。目标宿主验收：Obsidian 实机确认一键撤销与会话断点跨宿主恢复可用（2026-11-26，`09a4f16`）；并发批与优雅收尾的具体阈值仍待真实模型下的四维对比标定。
 
 #### 评测、阶段与完成证据
 
 - Phase 0 除真实 Vault 分布、离线检索集和端到端基线外，加入无需模型密钥的公开 MCP 工具契约与扩展故障回归：从真实服务枚举 schema、检查工具名/必填参数/风险契约；注入扩展启动超时、退出、同名冲突和调用异常，确认 Core 可继续服务且外部错误不泄露不必要的本机路径、命令或凭据。
 - Evals 报告固定记录模型、实际配置/参数快照、数据集版本以及 `passed` / `failed` / `skipped` 分项；缺模型时 `SKIP` 不是通过。阈值扫描要能关联相同配置和数据集重跑。
-- 状态证据分四级：**设计定稿**（本节）、**代码实现**、**自动测试通过**、**目标宿主/真实部署验收**。四级逐项记录，不得从前一级推定后一级；本节列出的新优化在对应实现与验收完成前均为「设计定稿，代码待实施」。
+- 状态证据分四级：**设计定稿**（本节）、**代码实现**、**自动测试通过**、**目标宿主/真实部署验收**。四级逐项记录，不得从前一级推定后一级。
 - 实施分阶段推进：Phase 0 立基线及契约测试；Phase 1 优先修复 checkpoint 契约与首轮上下文；Phase 2 做 Core CJK 检索与双链指针；Phase 3 做工具契约驱动的渐进披露、送模折叠、并发/循环/超步护栏和中断恢复；Phase 4 收口门禁与实验报告。每阶段分别记录自动回归证据与 Obsidian/外部宿主实机验收证据。
 
 ## 7. Skill 清单
@@ -582,7 +600,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 | `ctx.context` | 把文本发布为本插件数据目录的 `context.md`；内容未变不写入、不产生空快照。宿主维护已启用且声明发布、文件存在的插件清单，`resume` 把这些文件带进常驻层（§5.4），外部宿主同样可读 |
 | `ctx.startup` | 异步 `setup` 可在注册调度任务前用 `await ctx.startup(callback, summary=...)` 执行启动写入；回调在一次插件操作内运行，无写入不产生快照 |
 | `ctx.notify` | 首版仅投递到 Obsidian（不接 QQ、邮件、系统推送）。一次投递轮把生产者回调当前断言的记录合并进 `notifications.md` 的 pending/confirmed 状态：pending 只在生产者仍断言时存活（完成、删除、改期、撤销都按当前文件使其失效），confirmed 一经确认永久退役，按记录 id 去重。首次调用自动注册接收协议：`GET /v1/plugins/<name>/notifications` 投递前重问生产者（当前文件决定可投递什么），`POST` 按 id 确认并把回执写回同一笔记；没有确认不得记为送达，展示与确认之间崩溃允许同标识重投。撤销包含通知回执的快照可能使对应提醒重新待发（undo 说明已注明） |
-| `ctx.tools` | 注册工具进入共享服务注册表，和 Core 工具一起导出到 `/mcp`，工具名为 `<插件>_<工具>`（宿主里显示为 `mcp__<服务名>__<插件>_<工具>`）；同名冲突报错，不覆盖已有实现。回调经操作作用域包裹 |
+| `ctx.tools` | 注册工具进入共享服务注册表，和 Core 工具一起导出到 `/mcp`，工具名为 `<插件>_<工具>`（宿主里显示为 `mcp__<服务名>__<插件>_<工具>`）；同名冲突报错，不覆盖已有实现。必须声明 `side_effect`（`read`／`vault_write`／`external_write`），宿主的确认、只读并发与工具组披露都据此决定，没有默认值。回调经操作作用域包裹 |
 | `ctx.http` | 注册 `/v1/plugins/<name>/...` 下的路由（GET/POST/PUT/PATCH/DELETE），与 `/mcp` 共用端口、Bearer token 和 Host/Origin 规则；路由冲突报错。设置与通知的路由即由此机制提供 |
 | `ctx.call_tool` | 调用服务注册表中的一个工具——Core 工具或已加载采集扩展的工具（如 `article_fetch`、`bili_meta`），返回其文本结果。调用发生在调用方的操作作用域内，经 Core 写工具的写入并入当前操作快照（与 `ctx.vault` 写入同一规则），扩展工具不带上下文；工具不存在或工具报错时抛错并携带工具自身的错误文本，不伪造结果。这是插件使用自身数据目录之外能力的公开入口（collect 用它取回文章正文与视频字幕，并把摘要笔记写进 `收件箱/采集/`） |
 | `ctx.settings` | setup 时一次声明设置项（恰为 type/default/description，类型限 string/number/boolean），宿主自动提供 `GET/PUT /v1/plugins/<name>/settings`。值存本插件数据目录 `settings.md` 的 frontmatter，读取缺失或类型不符回退默认值；保存只更新提交键，其余 frontmatter 与正文保留；可手改、可在 ark-obsidian 自动生成的设置页里改，改动经 Core 写入、可撤销。程序不改写 `ark.toml` |
@@ -667,7 +685,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 
 验收靠人做，但「改动有没有把原来能用的弄坏」必须机器守。设计上是两个相接的闭环，细节和命令见 `docs/eval-loops.md`。
 
-- **trace loop（观测）**：`[core] trace = off | summary | full`（默认 `summary`）。每轮对话写一条 `.ark/traces/<日期>/<turn_id>.json`：请求上下文、每次模型调用的正文/推理/用量/耗时、每次工具调用的参数与返回正文、确认决定、这轮最终落到 git 的结果。`ark trace list` / `show <turn_id>` 把它渲染成时间线。`summary` 截断到 400 字，`full` 保留到 20000 字。轨迹只留在本机，供用户与开发者调试和回放，不是上传或共享的遥测；`full` 会把笔记正文写进 `.ark/`（不进 git），因此不因隐私假设要求降档，凭据仍按 §2 第 5 条不进日志。轨迹按 `core.trace_keep_last` 滚动清理。
+- **trace loop（观测）**：`[core] trace = off | summary | full`（默认 `summary`）。每轮对话写一条 `.ark/traces/<日期>/<turn_id>.json`：请求上下文、每次模型调用的正文/推理/用量/耗时、每次工具调用的参数与返回正文、确认决定、这轮最终落到 git 的结果。`ark trace list` / `show <turn_id>` 把它渲染成时间线。`summary` 截断到 400 字，`full` 保留到 20000 字。`full` 额外为每一步记下 `view`（实际送模的投影视图，含系统常驻区与折叠存根）和 `projection`（这一步折叠了哪些回执、原长多少），所以同一文件同时回答「模型看到了什么」和「工具回了什么」。轨迹只留在本机，供用户与开发者调试和回放，不是上传或共享的遥测；`full` 会把笔记正文写进 `.ark/`（不进 git），因此不因隐私假设要求降档，凭据仍按 §2 第 5 条不进日志。轨迹按 `core.trace_keep_last`（默认 500）在每轮结束后滚动清理；升格用例在 `evals/cases/` 自带 `turns` 与 `fixture`，不受清理影响。
 - **case loop（评测）**：一条真实轨迹可以 `evals/loop.py promote` 成 `evals/cases/<id>.json`，字段是 `turns` + `fixture` + `expected_behavior`（给人看）+ `rubric`（给机器判）。rubric 是二元检查：`no_error`、`called`、`not_called`、`no_write`、`file_exists`、`file_contains`、`commit_touches`；失败按归因表映射到规划与路由、工具执行、指令遵循、风险层。
 - **门禁**：统一入口是 `evals/gate.py`，跑手写用例 + 升格用例，退出码 0/1/2。pre-push 钩子（`scripts/hooks/pre-push`）跑升格用例，CI 的 `evals` job 跑全套。缺模型配置时默认跳过并在报告里标 `skipped`（CI 发 warning），`--strict` 下算失败。
 - **不做**：不自动判定「答得好不好」。一条轨迹要不要变成标准由人决定，机器只守已经人定的那几条 rubric；`expected_behavior` 只描述过程，不替代人评。

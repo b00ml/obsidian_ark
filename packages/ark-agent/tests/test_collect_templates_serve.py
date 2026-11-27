@@ -17,12 +17,12 @@ six frontmatter fields. The 模板/ subtree is never an entry and never a proble
 
 import hashlib
 import json
-import subprocess
 
 import httpx
 import pytest
 import yaml
 from ark_testkit import FakeUpstream, Response
+from conftest import work_commits
 
 ENTRIES = "/v1/plugins/collect/entries"
 TEMPLATES = "/v1/plugins/collect/templates"
@@ -90,7 +90,8 @@ def start_collect(start_serve, fake_model, upstream, files=None):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
+    """Work snapshots, not the schedule's own progress ticks (see `work_commits`)."""
+    return work_commits(server.vault)
 
 
 def split_note(text):

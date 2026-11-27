@@ -15,7 +15,7 @@
  */
 
 import type { ChatMessage } from './chatClient';
-import type { AssistantMessage, ToolCall } from './chatModel';
+import type { AssistantMessage, ToolCall, ToolResult } from './chatModel';
 import {
   formatDuration,
   splitTool,
@@ -259,11 +259,15 @@ export class ChatPanel {
   setToolResult(call: ToolCall): void {
     const stepEl = this.stepEls.get(call.call_id);
     if (stepEl === undefined) return;
-    const wasFailure = this.calls.get(call.call_id)?.result?.ok === false;
+    const wasFailure = (() => {
+      const previous = this.calls.get(call.call_id)?.result;
+      return previous !== undefined && !previous.ok && previous.state !== 'indeterminate';
+    })();
     this.fillStep(stepEl, call);
     const trace = this.liveTrace;
     if (trace === null) return;
-    const isFailure = call.result?.ok === false;
+    const isFailure = call.result !== undefined && !call.result.ok
+      && call.result.state !== 'indeterminate';
     if (isFailure && !wasFailure) trace.failures += 1;
     this.refreshTraceHeader(trace);
   }
@@ -413,10 +417,13 @@ export class ChatPanel {
     const { server } = splitTool(call.tool);
     const args = summariseArguments(call.arguments);
     const result = call.result;
-    const failed = result !== undefined && !result.ok;
+    // An unknown result is not a failure: the call was made and nobody knows whether it took
+    // effect. Painting it as an error would tell the user a write was refused when it may have
+    // happened, so it gets its own state and its own wording.
+    const status = result === undefined ? 'running' : stepStatus(result);
     this.calls.set(call.call_id, call);
 
-    stepEl.dataset.status = result === undefined ? 'running' : failed ? 'error' : 'ok';
+    stepEl.dataset.status = status;
     stepEl.replaceChildren();
 
     const head = doc.createElement('button');
@@ -431,9 +438,11 @@ export class ChatPanel {
 
     const detail = doc.createElement('span');
     detail.className = 'ark-trace-step-detail';
-    // One line, always: the arguments, or the first line of the failure, so a failure is visible
-    // without expanding anything.
-    detail.textContent = failed ? firstLine(result?.result ?? '') : args;
+    // One line, always: the arguments, or the first line of the outcome, so a failure or an
+    // unknown result is visible without expanding anything.
+    detail.textContent = status === 'ok' || status === 'running'
+      ? args
+      : firstLine(result?.result ?? '');
 
     const duration = doc.createElement('span');
     duration.className = 'ark-trace-step-dur';
@@ -467,4 +476,10 @@ export class ChatPanel {
 function firstLine(text: string): string {
   const line = text.trim().split('\n')[0] ?? '';
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+/** How one step ended, with an unknown result kept separate from a proved failure. */
+function stepStatus(result: ToolResult): 'ok' | 'error' | 'indeterminate' {
+  if (result.state === 'indeterminate') return 'indeterminate';
+  return result.ok ? 'ok' : 'error';
 }

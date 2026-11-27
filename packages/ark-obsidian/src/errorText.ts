@@ -37,6 +37,9 @@ const MODEL_HINT =
 
 const DEFAULT_HINT = '可以重试；如果反复出现，把这条错误连同 Ark 的 serve 日志一起留着。';
 
+const INDETERMINATE_HINT =
+  '这次调用可能已经生效，也可能没有，所以没有自动重发。先到目标系统核实实际结果，再决定要不要重新发起。';
+
 /** Presentation for an agent error. Unknown codes fall back to the message as the title. */
 export function describeError(code: string, message: string): ErrorPresentation {
   const detail = message.trim();
@@ -48,6 +51,10 @@ export function describeError(code: string, message: string): ErrorPresentation 
       return { title: '服务器还没配好对话模型', hint: CONFIG_HINT, action: 'settings' };
     case 'model':
       return { title: '模型调用失败', hint: MODEL_HINT, action: 'retry' };
+    case 'tool_indeterminate':
+      // An outside write whose result is unknown: retrying is the one thing that must not be
+      // one click away, because nobody knows yet whether the first call took effect.
+      return { title: '这次工具调用的结果未知', hint: INDETERMINATE_HINT, action: null };
     default:
       return {
         title: detail === '' ? '运行出错' : detail,

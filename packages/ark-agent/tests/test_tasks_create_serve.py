@@ -24,7 +24,8 @@ def setup(ctx):
         wrote.append(await ctx.vault.write(path, "probe second write\\n"))
         return {"wrote": wrote}
 
-    ctx.tools("probe", probe, description="Write one note in the plugin directory, then one at `path`.")
+    ctx.tools("probe", probe, description="Write one note in the plugin directory, then one at `path`.",
+              side_effect="vault_write")
 
     async def http_probe(request):
         return await probe((await request.json())["path"])
@@ -55,7 +56,7 @@ def commits(server, source=None):
     """
     out = subprocess.check_output(
         ["git", "-c", "core.quotepath=off", "log", "--format=%H%x09%s", "--name-only"],
-        cwd=server.vault, text=True)
+        cwd=server.vault, text=True, encoding="utf-8")
     rows = []
     for line in out.splitlines():
         sha, tab, subject = line.partition("\t")
@@ -76,7 +77,7 @@ def commits(server, source=None):
 
 def touched_files(server, sha):
     return sorted(entry for entry in subprocess.check_output(
-        ["git", "show", "--format=", "--name-only", "-z", sha], cwd=server.vault, text=True,
+        ["git", "show", "--format=", "--name-only", "-z", sha], cwd=server.vault, text=True, encoding="utf-8",
     ).split("\0") if entry)
 
 

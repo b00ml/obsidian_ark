@@ -3,6 +3,24 @@ from pathlib import Path
 import yaml
 
 
+def declared_toolsets(frontmatter: dict) -> list[str]:
+    """The tool groups a Skill declares it needs, from `metadata.ark_toolsets`.
+
+    The Agent Skills format allows only string-valued keys under `metadata`, so the declaration is
+    one comma-separated string: `metadata: {ark_toolsets: "ext:ark-bili, plugin:tasks"}`. Nothing
+    here is authoritative about which tools a group holds — that comes from the registry's
+    `_meta.ark` — so a malformed declaration is dropped instead of failing the Skill's discovery:
+    losing a Skill because its optional hint is wrong would be worse than disclosing one group late.
+    """
+    metadata = frontmatter.get("metadata")
+    if not isinstance(metadata, dict):
+        return []
+    declared = metadata.get("ark_toolsets")
+    if not isinstance(declared, str):
+        return []
+    return [part.strip() for part in declared.split(",") if part.strip()]
+
+
 def discover_skills(install_dir: Path, vault: Path, user_home: Path) -> list[dict]:
     """Discover skills from installation, vault, and user home directories.
 
@@ -61,12 +79,21 @@ def discover_skills(install_dir: Path, vault: Path, user_home: Path) -> list[dic
                     "name": skill_name,
                     "description": frontmatter["description"],
                     "path": skill_file,
+                    "toolsets": declared_toolsets(frontmatter),
                 })
 
             except (ValueError, yaml.YAMLError):
                 continue
 
     return skills
+
+
+def toolsets_of(name: str, skills: list[dict]) -> list[str]:
+    """The groups the named Skill declares, or [] when it is unknown or declares none."""
+    for skill in skills:
+        if skill["name"] == name:
+            return list(skill.get("toolsets") or [])
+    return []
 
 
 def load_skill(name: str, skills: list[dict]) -> str:

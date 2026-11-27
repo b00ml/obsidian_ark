@@ -113,6 +113,16 @@ CATEGORY_MAX_NAME = 80
 TEMPLATES_DIR = "模板"
 DEFAULT_TEMPLATE = "简要摘要"
 
+# Notes in the plugin's data directory that are not entries: the category definitions and the
+# catch-up progress of the transcription schedule. A reader that lists entries applies this, so
+# it lives here rather than in each reader - a second copy drifts the moment one side changes.
+RESERVED_NOTES = (CATEGORIES_FILE, "scheduler.md")
+
+
+def is_entry_note(name):
+    """Whether a top-level `.md` in the data directory is one entry (not a reserved note)."""
+    return PurePosixPath(name).name not in RESERVED_NOTES
+
 # Category definitions and per-entry references are read-modify-write pairs (rename
 # rewrites definitions plus every referencing entry; set_meta validates against the
 # definitions). One process serves one vault (the instance lock), so this in-process
@@ -429,7 +439,7 @@ async def list_entries(vault):
     entries and never problems."""
     records, problems, duplicate = {}, [], set()
     for path in vault.paths():
-        if PurePosixPath(path).name in (CATEGORIES_FILE, "scheduler.md"):
+        if not is_entry_note(path):
             continue  # category definitions and scheduler progress are not entries
         if vault.relative(path).startswith(f"{TEMPLATES_DIR}/"):
             continue  # the reserved note templates: same reserved-name treatment
@@ -1379,7 +1389,7 @@ async def setup(ctx):
         "Returns entry (id, title, status, note_path, error, etc.) and created. The same source "
         "returns its existing entry with created=false without processing it again. Report success "
         "only if entry.status is success; report entry.error on failure. For pending/processing, "
-        "use collect_status with entry.id to check later."))
+        "use collect_status with entry.id to check later."), side_effect="vault_write")
 
     async def status(id: str) -> dict:
         entry_id = (id or "").strip()
@@ -1393,7 +1403,7 @@ async def setup(ctx):
     ctx.tools("status", status, description=(
         "Read one Collect entry by its id, including its current status and error. Read only; "
         "does not start or retry processing. Use after collect_submit returns pending or "
-        "processing, or when the user asks about a known entry."), readonly=True)
+        "processing, or when the user asks about a known entry."), side_effect="read")
 
     async def http_templates(request):
         # The list presets the folder first: a fresh vault answers with the two defaults

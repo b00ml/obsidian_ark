@@ -3,10 +3,26 @@ repos:
     hooks:
       - id: ruff
         name: ruff
-        entry: python -m uv run --group dev ruff check packages evals
+        entry: python -m uv run --group dev ruff check packages plugins evals
         language: system
         pass_filenames: false
         types: [python]
+      # A subprocess read with the machine's locale instead of utf-8 fails only on a GBK box:
+      # the same call passes on CI, so nothing else catches it before a user does.
+      - id: subprocess-encoding
+        name: subprocess encoding
+        entry: python scripts/check_subprocess_encoding.py
+        language: system
+        pass_filenames: false
+        types: [python]
+      # `npm run lint` is `tsc --noEmit`. esbuild strips types without checking them, so this is
+      # the only place a frontend type error is caught before it reaches a running plugin.
+      - id: tsc
+        name: tsc (obsidian)
+        entry: npm --prefix packages/ark-obsidian run lint
+        language: system
+        pass_filenames: false
+        files: ^packages/ark-obsidian/.*\.ts$
       # The eval gate needs a real model; without one it prints SKIP and passes, so this never
       # blocks a push from a machine without a key. Run it by hand with --strict to be sure.
       - id: eval-gate

@@ -117,6 +117,23 @@ def test_search_memory_filters_by_query_status_and_kind_and_returns_full_text(ar
     assert by_status == []
 
 
+def test_search_memory_finds_a_two_character_chinese_term_and_ranks_by_relevance(ark_server):
+    """The memory table shares the notes index, so it must not keep the trigram blind spot.
+
+    A `LIKE` scan answered this with an unordered table, which turns "which entry is about 咖啡"
+    into "whichever row came first".
+    """
+    coffee = remember(ark_server, text="用户偏好咖啡。", kind="preference")
+    deeper = remember(ark_server, text="用户偏好咖啡，也偏好深夜工作，晚上十点后效率最高。", kind="preference")
+    remember(ark_server, text="用户在杭州工作。", kind="fact")
+
+    by_two = listed(ark_server, query="咖啡")
+    by_word = listed(ark_server, query="咖啡 深夜")
+
+    assert {h["id"] for h in by_two} == {coffee, deeper}
+    assert [h["id"] for h in by_word] == [deeper, coffee]  # matching both words outranks matching one
+
+
 def test_search_memory_without_query_lists_newest_update_first(ark_server):
     first = remember(ark_server, text="第一条。")
     second = remember(ark_server, text="第二条。")

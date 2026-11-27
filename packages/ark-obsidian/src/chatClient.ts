@@ -35,6 +35,11 @@ export interface ArkToolResultEvent {
   type: 'ark.tool_result';
   call_id: string;
   ok: boolean;
+  /**
+   * How the call ended: `ok` and `failed` are proved, `not_run` means it never ran, and
+   * `indeterminate` means it ran but nobody knows whether it took effect.
+   */
+  state?: 'ok' | 'failed' | 'not_run' | 'indeterminate';
   result: string;
   /** How long the tool ran; the server reports it once it knows. */
   duration_ms?: number;
@@ -44,7 +49,8 @@ export interface ArkPendingActionEvent {
   type: 'ark.pending_action';
   action_id: string;
   tool: string;
-  arguments: string;
+  /** A JSON object, the same shape `ark.tool_call` carries - not a pre-rendered string. */
+  arguments?: unknown;
   /** One sentence describing what the call will do, when the server sends one. */
   summary?: string;
 }

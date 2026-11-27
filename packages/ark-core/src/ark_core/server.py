@@ -164,6 +164,7 @@ def _serve_locked(config: Config) -> None:
 
     # Deterministic panels and plugin routes do not require a chat model.
     plugin_host = None
+    session_manager = None
     try:
         from ark_agent.sessions import SessionManager
         from ark_agent.usage import UsageTracker
@@ -193,13 +194,18 @@ def _serve_locked(config: Config) -> None:
     load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
     extract.preload(config)
     index.Index(config.vault).sync()
-    asyncio.run(_run(server, app, config, plugin_host))
+    asyncio.run(_run(server, app, config, plugin_host, session_manager))
 
 
-async def _run(server: ArkServer, app, config: Config, plugin_host=None) -> None:
+async def _run(server: ArkServer, app, config: Config, plugin_host=None, session_manager=None) -> None:
     async with AsyncExitStack() as stack:
         taken = {tool.name for tool in await MCPServer.list_tools(server)}
         await server.extensions.start(stack, config, taken)
+        if session_manager is not None:
+            # External mcp.json servers live as long as the service, and stop with it. Starting
+            # them here (not on first use) means a broken one is reported before the first turn.
+            stack.push_async_callback(session_manager.close)
+            await session_manager.connect_external()
         if plugin_host is not None:
             stack.push_async_callback(plugin_host.stop)
             await plugin_host.start()

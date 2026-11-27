@@ -1,6 +1,8 @@
 """Test skill discovery and loading."""
 import pytest
 
+from ark_agent.skills import discover_skills
+
 
 def test_discovers_skills_from_installation(tmp_path):
     """Skill discovery finds skills in the installation skills/ directory."""
@@ -232,6 +234,54 @@ def test_default_install_dir_holds_the_built_in_skills():
     assert (root / "skills").is_dir()
     names = {p.name for p in (root / "skills").iterdir() if (p / "SKILL.md").is_file()}
     assert {"ark-protocol", "organize", "review-memory", "summarize"} <= names
+
+
+def test_a_skill_may_declare_the_tool_groups_it_needs(tmp_path):
+    """`metadata.ark_toolsets` is the Agent Skills-compatible string form: comma-separated names."""
+    install_dir = tmp_path / "install"
+    write_skill(install_dir, "collector", extra=(
+        "metadata:\n  ark_toolsets: ext:ark-article, plugin:collect\n"))
+
+    skills = discover_skills(install_dir, tmp_path / "vault", tmp_path / "home")
+
+    assert skills[0]["toolsets"] == ["ext:ark-article", "plugin:collect"]
+
+
+def test_a_skill_without_the_metadata_declares_no_groups(tmp_path):
+    install_dir = tmp_path / "install"
+    write_skill(install_dir, "plain")
+
+    skills = discover_skills(install_dir, tmp_path / "vault", tmp_path / "home")
+
+    assert skills[0]["toolsets"] == []
+
+
+def test_the_declared_groups_survive_whatever_spacing_or_nesting_the_author_wrote(tmp_path):
+    install_dir = tmp_path / "install"
+    write_skill(install_dir, "spaced", extra=(
+        "metadata:\n  other: kept\n  ark_toolsets: \"  ext:ark-bili ,, plugin:tasks \"\n"))
+
+    skills = discover_skills(install_dir, tmp_path / "vault", tmp_path / "home")
+
+    assert skills[0]["toolsets"] == ["ext:ark-bili", "plugin:tasks"]
+
+
+def test_a_malformed_toolset_declaration_is_ignored_rather_than_fatal(tmp_path):
+    install_dir = tmp_path / "install"
+    write_skill(install_dir, "odd", extra="metadata:\n  ark_toolsets: [ext:ark-bili, 3]\n")
+
+    skills = discover_skills(install_dir, tmp_path / "vault", tmp_path / "home")
+
+    assert skills[0]["name"] == "odd" and skills[0]["toolsets"] == []
+
+
+def write_skill(install_dir, name: str, extra: str = "") -> None:
+    directory = install_dir / "skills" / name
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: A {name} skill\n{extra}---\n\nBODY OF {name}\n",
+        encoding="utf-8",
+    )
 
 
 

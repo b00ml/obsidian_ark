@@ -195,6 +195,29 @@ describe('the trace', () => {
     expect(header(msgEl)).toBe('运行轨迹 · 1 次工具 · 1 次失败');
   });
 
+  it('shows an unknown result as its own state, not as a failure', () => {
+    // The call was made and nobody knows whether it took effect. Painting it as an error would
+    // tell the user a write was refused when it may have happened - the opposite mistake to the
+    // one the server avoids by refusing to replay it.
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addToolCall(call);
+    panel.setToolResult({
+      ...call,
+      result: {
+        ok: false,
+        state: 'indeterminate',
+        result: '工具 write 调用超时（结果未知）：先 read 核对真实文件。',
+      },
+    });
+
+    const step = msgEl.querySelector('.ark-trace-step')!;
+    expect(step.getAttribute('data-status')).toBe('indeterminate');
+    expect(step.querySelector('.ark-trace-step-detail')?.textContent).toContain('结果未知');
+    // It is not counted as a failure: nothing proved that it failed.
+    expect(header(msgEl)).toBe('运行轨迹 · 1 次工具');
+  });
+
   it('reveals arguments and result only when the step is opened', () => {
     const { panel, toggleToolCall } = makePanel();
     const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;

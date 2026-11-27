@@ -7,6 +7,8 @@ import type { ArkSnapshotEvent, ChatMessage, SSEEvent, SessionRecord } from './c
 export interface ToolResult {
   ok: boolean;
   result: string;
+  /** How the call ended. `ok` alone cannot tell a proved failure from an unknown result. */
+  state?: 'ok' | 'failed' | 'not_run' | 'indeterminate';
   /** How long the tool ran, when the server reports it. */
   durationMs?: number;
 }
@@ -22,7 +24,14 @@ export interface ToolCall {
 export interface PendingAction {
   action_id: string;
   tool: string;
-  arguments: string;
+  /**
+   * The call's arguments, as the server sent them.
+   *
+   * The server sends a JSON object here (the same shape `ark.tool_call` carries), not a string.
+   * The type says `unknown` so every reader has to render it deliberately instead of calling a
+   * string method on it - doing the latter is what broke the card's buttons.
+   */
+  arguments: unknown;
   /** What the call will do, in one sentence, when the server sends it. */
   summary?: string;
   state: 'pending' | 'approved' | 'rejected' | 'expired';
@@ -124,7 +133,15 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
       if (last && last.role === 'assistant' && 'toolCalls' in last) {
         const toolCalls = last.toolCalls.map((tc) =>
           tc.call_id === event.call_id
-            ? { ...tc, result: { ok: event.ok, result: event.result, durationMs: event.duration_ms } }
+            ? {
+                ...tc,
+                result: {
+                  ok: event.ok,
+                  state: event.state,
+                  result: event.result,
+                  durationMs: event.duration_ms,
+                },
+              }
             : tc
         );
         return {

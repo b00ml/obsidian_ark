@@ -20,7 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from starlette.responses import FileResponse, JSONResponse, Response
 
-from ark_core import history
+from ark_core import contract, history
 from ark_core.identity import code_identity
 from ark_core.inprocess import connect_inprocess
 from ark_core.paths import PathGuardError, resolve_in_vault
@@ -516,12 +516,26 @@ class PluginContext:
                 return result
         return scoped
 
-    def tools(self, name, callback, *, description, readonly=False):
+    def tools(self, name, callback, *, description, side_effect):
+        """Register one MCP tool under this plugin's name, with its authoritative side effect.
+
+        `side_effect` is `read`, `vault_write` or `external_write` and is what the host makes
+        its confirmation decision from; there is no default, because a plugin that does not
+        say what its tool does would otherwise be trusted by omission.
+        """
         tool_name = f"{self.plugin.name}_{name}"
         if tool_name in self.host.taken:
             raise ValueError(f"tool name conflict: {tool_name}")
-        self.host.server.add_tool(self._scoped(callback, tool_name), name=tool_name, description=description,
-                                  annotations=ToolAnnotations(read_only_hint=readonly))
+        if side_effect not in contract.SIDE_EFFECTS:
+            raise ValueError(
+                f"tool {tool_name} must declare side_effect as one of "
+                f"{', '.join(contract.SIDE_EFFECTS)}, got {side_effect!r}"
+            )
+        self.host.server.add_tool(
+            self._scoped(callback, tool_name), name=tool_name, description=description,
+            annotations=ToolAnnotations(read_only_hint=side_effect == contract.READ),
+            meta=contract.contract(side_effect, f"plugin:{self.plugin.name}"),
+        )
         self.host.taken.add(tool_name)
 
         def dispose():

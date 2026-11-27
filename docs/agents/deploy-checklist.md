@@ -27,11 +27,21 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 
 ## 已知陷阱
 
+- **真实 vault 是数据目录，不是代码仓库**：部署与验收会碰到 `<vault>` 里的文件，而那里常有用户未提交的笔记编辑，**没有任何备份**。清理只删自己明确创建的路径；`git checkout -- .`、`reset --hard`、`git clean` 一律不用。真实案例（2026-11-26）：一次 `git checkout -- .` 丢了三篇笔记的未提交修改，无法恢复——`git status` 里明明列着它们，是命令的通配把用户的改动一起带走的。
+
 - **Obsidian 面板的"接管"**：面板里点启动时，若已有健康实例在跑，走的是 adopt 分支——**不会替换进程**，旧代码继续执行。部署后端改动后务必用进程列表/日志确认旧进程真的没了、新进程真的起来了。
 - **Windows venv 进程镜像**：`.venv/Scripts/pythonw.exe` 可能是 uv venv 的转发器；进程列表里显示的命令路径不一定是实际 Python 镜像。判断服务归属时检查真实镜像路径和进程树，不要只凭命令行路径；结束监听进程时用 `taskkill /PID <pid> /T /F`，一并停止其子进程。
 - **仅替换 dist 不算部署后端**：前端 dist 与后端代码是两条独立的部署路径，混着会得到"前端新、后端旧"的静默错配（真实案例：tags 不显示）。
 - **启动行没有哈希或为 unknown**：说明服务不是从当前仓库环境启动的——先查启动命令与 venv，再谈验收。
+- **重启会让所有宿主的 MCP 会话失效**：`ark serve` 的 session id 保存在服务进程内存里，重启即作废。所有已连接的宿主（Obsidian 面板、AstrBot、Claude Code、dsh）都还握着旧 id，下一次调用会收到 404 `Session not found`——不同客户端对它的称呼不同，AstrBot 会显示 `McpError: Session terminated`，容易被误读成"连不上"。真实案例：2026-11-26 部署后 AstrBot 报错，误诊为 MCP 库版本不兼容，实际是会话失效。**部署后每个宿主都要重连**（AstrBot 重启后端、Claude Code 重开会话、Obsidian 重载插件），并核对一次工具调用真的成功。
 
 ## 验收入档
 
 - 部署完成后按功能工单的验收清单逐项确认，结果（含截图）记入 tracker 对应票的 Comments；不符合预期的按缺陷流程处理，不记为通过。
+
+### 本次实机验收记录（2026-11-26，Ark v2 agent 优化）
+
+- 环境：`E:\vibe_coding\ark-v2\accept-vault`（242 篇笔记，204 万字），部署代码 `09a4f16`，启动行哈希校验通过。
+- 首轮常驻层正常显示；确认卡片可暂停并续接；一键撤销可用；会话断点可跨宿主恢复——四项均经用户实机确认通过。
+- 服务端契约核验：31 个工具全部携带 `_meta.ark`（`read` 15 / `vault_write` 15 / `external_write` 1），`read` 的 `_meta` 带 `path` / `total_lines` / `shown_range`。
+- 事故与教训：部署重启导致 AstrBot 会话失效，见「已知陷阱」最后一条。

@@ -182,7 +182,7 @@ def test_bad_config_exits_with_a_message_not_a_traceback(tmp_path, config):
         (tmp_path / "ark.toml").write_text(config, encoding="utf-8")
 
     run = subprocess.run(
-        [sys.executable, "-m", "ark_core", "serve"], cwd=tmp_path, capture_output=True, text=True, timeout=60
+        [sys.executable, "-m", "ark_core", "serve"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60
     )
 
     assert run.returncode != 0

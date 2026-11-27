@@ -236,7 +236,7 @@ def test_restart_settles_an_interrupted_claim_without_overwriting_a_note(
             before = commit_count(server)
             second = subprocess.run(
                 [sys.executable, "-m", "ark_core", "serve"], cwd=server.vault,
-                capture_output=True, text=True, timeout=25,
+                capture_output=True, text=True, encoding="utf-8", timeout=25,
             )
             assert second.returncode != 0 and "already serves" in second.stderr
             assert commit_count(server) == before

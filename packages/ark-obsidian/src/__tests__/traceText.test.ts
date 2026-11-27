@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, formatTokens, splitTool, summariseArguments, toolLabel, traceSummary } from '../traceText';
+import { actionArgumentsText, formatDuration, formatTokens, splitTool, summariseArguments, toolLabel, traceSummary } from '../traceText';
 
 describe('splitTool', () => {
   it('splits an MCP tool id into server and tool', () => {
@@ -104,5 +104,32 @@ describe('formatDuration', () => {
 
   it('says nothing when the duration is unknown', () => {
     expect(formatDuration(undefined)).toBe('');
+  });
+});
+
+describe('actionArgumentsText', () => {
+  // The server sends a JSON object in `ark.pending_action`, the same shape `ark.tool_call`
+  // carries. The card used to call `.trim()` on it, threw, and never built its buttons - so the
+  // user saw a confirmation they could not answer. These pin the shapes that actually arrive.
+  it('renders the object the server really sends', () => {
+    expect(actionArgumentsText({ text: 'x' })).toBe('{\n  "text": "x"\n}');
+  });
+
+  it('keeps an empty object out of the card', () => {
+    expect(actionArgumentsText({})).toBe('');
+    expect(actionArgumentsText('{}')).toBe('');
+    expect(actionArgumentsText('   ')).toBe('');
+  });
+
+  it('takes a string too, because a restored state may still hold one', () => {
+    expect(actionArgumentsText('{"path":"a.md"}')).toBe('{"path":"a.md"}');
+  });
+
+  it('never throws on the values that used to break the card', () => {
+    expect(actionArgumentsText(undefined)).toBe('');
+    expect(actionArgumentsText(null)).toBe('');
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(actionArgumentsText(cyclic)).toBe('');
   });
 });

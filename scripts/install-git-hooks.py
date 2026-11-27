@@ -23,7 +23,7 @@ MARKER = "Installed by `python scripts/install-git-hooks.py`"
 
 def git_dir(repo: Path) -> Path:
     out = subprocess.run(
-        ["git", "rev-parse", "--git-dir"], cwd=repo, capture_output=True, text=True, check=True
+        ["git", "rev-parse", "--git-dir"], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout.strip()
     path = Path(out)
     return path if path.is_absolute() else repo / path

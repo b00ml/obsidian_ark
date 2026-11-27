@@ -92,6 +92,28 @@ export function summariseArguments(raw: string, maxEntries = 2, maxValue = 32): 
     .join(' · ');
 }
 
+/**
+ * The arguments of a pending action, as text ready for a `<pre>`.
+ *
+ * A pending action arrives with its arguments as a JSON *object* (`ark.pending_action` sends the
+ * same shape `ark.tool_call` does), while this module's other readers get a string. Normalising
+ * here keeps one place that knows the difference: the card used to call `.trim()` on the object
+ * and lose its buttons to the exception.
+ */
+export function actionArgumentsText(value: unknown, indent = 2): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') {
+    const text = value.trim();
+    return text === '{}' ? '' : text;
+  }
+  try {
+    const rendered = JSON.stringify(value, null, indent);
+    return rendered === undefined || rendered === '{}' ? '' : rendered;
+  } catch {
+    return '' // a cyclic or otherwise unserialisable value must not cost the reader the card
+  }
+}
+
 /** What a turn spent and how long it took, as far as the snapshots have said so far. */
 export interface TraceTotals {
   durationMs?: number;

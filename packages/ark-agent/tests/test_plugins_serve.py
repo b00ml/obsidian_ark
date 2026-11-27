@@ -179,15 +179,15 @@ def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, m
         "broken": """def setup(ctx):
     def answer() -> str:
         return 'should have been disposed'
-    ctx.tools('answer', answer, description='probe')
+    ctx.tools('answer', answer, description='probe', side_effect='read')
     ctx.http('/probe', lambda request: {'leaked': True})
-    ctx.tools('answer', answer, description='duplicate')
+    ctx.tools('answer', answer, description='duplicate', side_effect='read')
 """,
         "incompatible": "raise RuntimeError('incompatible code executed')",
         "healthy": """def setup(ctx):
     def answer() -> str:
         return 'healthy'
-    ctx.tools('answer', answer, description='probe', readonly=True)
+    ctx.tools('answer', answer, description='probe', side_effect='read')
 """,
         "tasks": "raise RuntimeError('duplicate code executed')",
         "malformed": "raise RuntimeError('malformed code executed')",
@@ -215,7 +215,7 @@ def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, m
     healthy = mcp(server, "healthy_answer", {})
     note = mcp(server, "read", {"path": "note.md"})
     import sys
-    output = subprocess.check_output([sys.executable, "-m", "ark_core", "plugins", "--config", str(server.vault / "ark.toml")], text=True)
+    output = subprocess.check_output([sys.executable, "-m", "ark_core", "plugins", "--config", str(server.vault / "ark.toml")], text=True, encoding="utf-8")
     assert "process permissions" in output and "disabled" in output and "duplicate plugin name" in output
     assert save_manifest({
         "states": {name: p["state"] for name, p in states.items()},

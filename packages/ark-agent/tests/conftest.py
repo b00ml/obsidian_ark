@@ -252,8 +252,9 @@ def save_manifest(tmp_path):
 
 
 class ServeHandle:
-    def __init__(self, vault, port, token, log, restart=None):
+    def __init__(self, vault, port, token, log, restart=None, stop=None):
         self._restart = restart
+        self._stop = stop
         self.vault = vault
         self.port = port
         self.token = token
@@ -264,6 +265,10 @@ class ServeHandle:
     def restart(self):
         """Stop the running `ark serve` and start a new process on the same vault and port."""
         self._restart()
+
+    def stop(self):
+        """Stop the running `ark serve`, so its cleanup has its chance to run."""
+        self._stop()
 
 
 @pytest.fixture
@@ -280,7 +285,8 @@ def start_serve(tmp_path):
 
     running = []
 
-    def start(toml: str = "", env: str = "", files: dict | None = None) -> ServeHandle:
+    def start(toml: str = "", env: str = "", files: dict | None = None,
+              seed_commit: bool = False) -> ServeHandle:
         vault = tmp_path / "vault"
         vault.mkdir()
         git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
@@ -302,6 +308,12 @@ def start_serve(tmp_path):
             path = vault / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
+        if seed_commit:
+            # Commit the seeded files *before* the service starts. Doing it afterwards races the
+            # service's own startup writes - the second `git commit` in one worktree loses on
+            # `index.lock` (exit 128), which shows up as a flake under parallel load.
+            subprocess.run([*git, "add", "-A"], cwd=vault, check=True, capture_output=True)
+            subprocess.run([*git, "commit", "-q", "-m", "seed"], cwd=vault, check=True, capture_output=True)
         token = next(
             line.partition("=")[2]
             for line in (vault / ".env").read_text(encoding="utf-8").splitlines()
@@ -336,8 +348,18 @@ def start_serve(tmp_path):
             logfile.close()
             spawn()
 
+        def stop():
+            proc, logfile = running[-1]
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+            logfile.close()
+
         spawn()
-        return ServeHandle(vault, port, token, log, restart)
+        return ServeHandle(vault, port, token, log, restart, stop)
 
     yield start
 
@@ -348,3 +370,30 @@ def start_serve(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
         logfile.close()
+
+
+def work_commits(vault) -> int:
+    """Ark snapshots that did work, ignoring a schedule's own progress note.
+
+    A plugin with a minute-level schedule commits `scheduler.md` when it ticks, so a raw
+    `rev-list --count` can report two snapshots for one operation whenever a tick lands inside
+    the window. That is a timing accident, not a second write, so it is excluded everywhere a
+    test asserts "exactly one snapshot".
+    """
+    import subprocess as _subprocess
+
+    out = _subprocess.check_output(
+        ["git", "-c", "core.quotepath=off", "log", "--format=%H%x09%s", "--name-only"],
+        cwd=vault, text=True, encoding="utf-8")
+    total, files = 0, []
+    for line in out.splitlines():
+        sha, tab, _subject = line.partition("\t")
+        if tab and len(sha) == 40:
+            if files and not (len(files) == 1 and files[0].endswith("/scheduler.md")):
+                total += 1
+            files = []
+        elif line:
+            files.append(line)
+    if files and not (len(files) == 1 and files[0].endswith("/scheduler.md")):
+        total += 1
+    return total

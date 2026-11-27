@@ -1,17 +1,26 @@
 """The gate: may this change ship?
 
-Two suites, one exit code:
+Three suites, one exit code:
 
+* ``offline`` - the retrieval baseline in ``evals/retrieval.py`` scored against the shipped
+  query set and synthetic fixture. It starts a real Core and calls ``search``, but never a
+  model, so it runs on a laptop with no key at all. This is the only suite that can fail a
+  build on a machine with no model configured.
 * ``handwritten`` - the six skill cases in ``evals/run.py``: outcome assertions on a throwaway
   vault (files, git, memory, feedback, usage).
 * ``loop`` - the promoted cases in ``evals/cases/*.json``: each one came from a real trace that
   went wrong once, so it is a regression test with a named source turn.
 
-Both need a real model. Without one the gate prints ``SKIP`` and exits 0 by default, so a laptop
-without a key can still run the fast checks; ``--strict`` turns that into exit 2, which is what CI
-uses so a misconfigured secret fails loudly instead of silently proving nothing.
+The two model suites need a real model. Without one they report ``SKIP`` and exit 0 by default,
+so a laptop without a key can still run ``offline``; ``--strict`` turns that into exit 2, which is
+what CI uses so a misconfigured secret fails loudly instead of silently proving nothing.
 
-    python evals/gate.py                 # both suites
+The report records the experiment fingerprint (code version, model, effective config snapshot,
+dataset version) and counts ``passed``, ``failed`` and ``skipped`` separately: a skipped case is
+not a passed case, and a report that cannot say which of the three each case was is not evidence.
+
+    python evals/gate.py                 # all three suites
+    python evals/gate.py --only offline   # no model needed; the CI-suitable subset
     python evals/gate.py --only loop     # just the promoted cases (what pre-push runs)
     python evals/gate.py --strict --json gate.json
 """
@@ -21,7 +30,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,18 +40,40 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 
+import fingerprint  # noqa: E402
 import loop as cases  # noqa: E402
+import retrieval  # noqa: E402
 import run as handwritten  # noqa: E402
 
-SUITES = ("handwritten", "loop")
+SUITES = ("offline", "handwritten", "loop")
+#: Suites that need a chat model. `offline` deliberately is not one of them.
+MODEL_SUITES = ("handwritten", "loop")
 LOCAL_ENV = REPO / ".env.eval"
+#: The promoted cases are the only suite scored against a committed dataset.
+LOOP_DATASET = HERE / "cases"
+
+#: What the offline suite refuses to regress. Baseline on the shipped fixture is 1.000 / 0.986 /
+#: 1.000 (recall / mrr / two-char hit rate) with 36 queries; the floor sits below that so a real
+#: ranking regression fails while ordinary drift does not. Lowering a floor is a decision, not a
+#: fix: say in the commit which cases were traded away and why.
+MIN_QUERIES = 30
+MIN_RECALL = 0.95
+MIN_MRR = 0.90
+MIN_TWO_CHAR_HIT_RATE = 0.95
 
 
 def load_local_env(path: Path = LOCAL_ENV) -> list[str]:
-    """Read ``KEY=VALUE`` pairs from an untracked ``.env.eval`` without overriding the shell."""
+    """Read ``KEY=VALUE`` pairs from an untracked ``.env.eval`` without overriding the shell.
+
+    A key pasted into the wrong field is a likely mistake - `ARK_CHAT_API_BASE=<sk-...>` reads as
+    a base URL to this function while the provider key stays empty, and the gate then reports "no
+    provider API key", sending the reader after a missing key they actually pasted. A base-URL
+    field whose value looks like a secret is therefore reported by name, at the point it is read.
+    """
     if not path.is_file():
         return []
     loaded = []
+    misplaced = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -50,9 +83,17 @@ def load_local_env(path: Path = LOCAL_ENV) -> list[str]:
         if key.startswith("export "):
             key = key[len("export ") :].strip()
         value = value.strip().strip('"').strip("'")
+        if value.startswith("sk-") and key.upper().endswith(("API_BASE", "_BASE", "URL")):
+            misplaced.append(key)
         if key and key not in os.environ:
             os.environ[key] = value
             loaded.append(key)
+    for key in misplaced:
+        print(
+            f"warning: {path.name} sets {key} to something that looks like an API key, not a URL. "
+            f"A provider key belongs in DEEPSEEK_API_KEY / OPENAI_API_KEY; check the field.",
+            file=sys.stderr,
+        )
     return loaded
 
 
@@ -63,7 +104,9 @@ def run_handwritten(names: list[str]) -> list[dict]:
             failures = handwritten.CASES[name]()
         except Exception as exc:  # a crashed case is a failed case
             failures = [repr(exc)]
-        results.append({"suite": "handwritten", "case": name, "passed": not failures, "failures": failures})
+        results.append(
+            {"suite": "handwritten", "case": name, "passed": not failures, "skipped": False, "failures": failures}
+        )
     return results
 
 
@@ -82,11 +125,78 @@ def run_loop(names: list[str]) -> list[dict]:
                 "suite": "loop",
                 "case": name,
                 "passed": bool(record.get("passed")),
+                "skipped": bool(record.get("skipped")),
                 "failures": failures,
                 "attribution": record.get("attribution", []),
             }
         )
     return results
+
+
+def run_offline() -> list[dict]:
+    """Score the retrieval baseline; never touches a model, so it always runs.
+
+    One case, not many: the suite is a single measurement of the whole shipped query set, and
+    turning each query into a "case" would make 36 passing queries hide one that regressed the
+    aggregate. The report keeps the per-kind breakdown next to it as evidence.
+    """
+    failures: list[str] = []
+    report: dict = {}
+    scratch: Path | None = None
+    try:
+        query_cases = retrieval.load_cases(retrieval.DEFAULT_SET)
+        fixture = retrieval.load_fixture(retrieval.DEFAULT_FIXTURE)
+        version = retrieval.fixture_version(fixture)
+        scratch = Path(tempfile.mkdtemp(prefix="ark-gate-offline-"))
+        vault = retrieval.prepare_vault(scratch / "vault", fixture)
+        report = retrieval.run(vault, query_cases, version, retrieval.DEFAULT_K)
+    except Exception as exc:  # a suite that cannot run is a failed case, not a crash
+        failures.append(repr(exc))
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    if report:
+        metrics = report["metrics"]
+        k = report["k"]
+        if metrics["queries"] < MIN_QUERIES:
+            failures.append(
+                f"only {metrics['queries']} queries scored (expected at least {MIN_QUERIES}); "
+                "the set shrank, so the floor no longer covers what it used to"
+            )
+        for label, value, floor in (
+            (f"recall@{k}", metrics[f"recall@{k}"], MIN_RECALL),
+            (f"mrr@{k}", metrics[f"mrr@{k}"], MIN_MRR),
+            ("two_char_hit_rate", metrics["two_char_hit_rate"], MIN_TWO_CHAR_HIT_RATE),
+        ):
+            if value is None:
+                failures.append(f"{label} could not be measured")
+            elif value < floor:
+                failures.append(f"{label} {value:.3f} is below the floor {floor:.2f}")
+        for miss in report["misses"]:
+            failures.append(f"miss: {miss['id']} {miss['query']!r} wanted {miss['target']}")
+
+    return [
+        {
+            "suite": "offline",
+            "case": "retrieval-baseline",
+            "passed": not failures,
+            "skipped": False,
+            "failures": failures,
+            "metrics": report.get("metrics"),
+        }
+    ]
+
+
+def summarize(results: list[dict]) -> dict:
+    """Count the three outcomes separately: a skip is neither a pass nor a failure."""
+    counted = [item for item in results if not item.get("skipped")]
+    return {
+        "total": len(results),
+        "passed": sum(1 for item in counted if item["passed"]),
+        "failed": sum(1 for item in counted if not item["passed"]),
+        "skipped": len(results) - len(counted),
+    }
 
 
 def select(only: list[str], everything: dict[str, list[str]], pattern: str | None) -> dict[str, list[str]]:
@@ -115,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
 
     load_local_env()
     everything = {
+        "offline": ["retrieval-baseline"],
         "handwritten": list(handwritten.CASES),
         "loop": list(cases.load_cases()),
     }
@@ -123,7 +234,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no case matched {args.filter!r}", file=sys.stderr)
         return 2
 
-    report: dict = {"started_at": datetime.now(timezone.utc).isoformat(), "skipped": False, "reason": None, "cases": []}
+    report: dict = {
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "run": fingerprint.run_fingerprint(dataset=LOOP_DATASET if "loop" in only else None),
+        "skipped": False,
+        "reason": None,
+        "cases": [],
+        "summary": summarize([]),
+    }
 
     # An empty suite is not a failure: a fresh clone has no promoted cases yet.
     if not any(wanted.values()):
@@ -131,17 +249,29 @@ def main(argv: list[str] | None = None) -> int:
         _write_report(args.report, report)
         return 0
 
-    reason = handwritten.missing_keys()
+    # Only the model suites are gated on a model. Checking this before running anything would
+    # make `--only offline` skip on exactly the machine it exists for.
+    needs_model = [suite for suite in only if suite in MODEL_SUITES and wanted[suite]]
+    reason = handwritten.missing_keys() if needs_model else None
     if reason:
-        report["skipped"] = True
-        report["reason"] = reason
-        label = "FAIL" if args.strict else "SKIP"
-        print(f"{label}: {reason}")
         if args.strict:
+            report["skipped"] = True
+            report["reason"] = reason
+            print(f"FAIL: {reason}")
             _write_report(args.report, report)
             return 2
-        _write_report(args.report, report)
-        return 0
+        # Not strict: run what needs no model, and record the rest as skipped rather than absent.
+        # `skipped` stays False - the gate did run - but the reason is kept so a reader can tell
+        # a partial run from a full one without reading every case.
+        report["reason"] = reason
+        print(f"SKIP: {reason} (running only the suites that need no model)")
+        for suite in needs_model:
+            report["cases"].extend(
+                {"suite": suite, "case": name, "passed": False, "skipped": True,
+                 "failures": [], "reason": reason}
+                for name in wanted[suite]
+            )
+            wanted[suite] = []
 
     if os.environ.get("ARK_SKIP_EVALS") == "1":
         report["skipped"] = True
@@ -155,23 +285,36 @@ def main(argv: list[str] | None = None) -> int:
         if not names:
             continue
         print(f"== {suite} ({len(names)}) ==")
-        results = run_handwritten(names) if suite == "handwritten" else run_loop(names)
+        if suite == "offline":
+            results = run_offline()
+        elif suite == "handwritten":
+            results = run_handwritten(names)
+        else:
+            results = run_loop(names)
         report["cases"].extend(results)
         for item in results:
+            if item.get("skipped"):
+                print(f"SKIP {item['case']}")
+                if item.get("reason"):
+                    print(f"  - {item['reason']}")
+                continue
             print(f"{'PASS' if item['passed'] else 'FAIL'} {item['case']}")
             for line in item["failures"]:
                 print(f"  - {line}")
             for hint in item.get("attribution", []):
                 print(f"  ~ {hint}")
 
-    failed = [item for item in report["cases"] if not item["passed"]]
-    total = len(report["cases"])
-    report["summary"] = {"total": total, "failed": len(failed)}
+    summary = summarize(report["cases"])
+    report["summary"] = summary
+    failed = [item for item in report["cases"] if not item["passed"] and not item.get("skipped")]
     print("--")
     if failed:
-        print(f"{total} cases: {len(failed)} failed ({', '.join(item['case'] for item in failed)})")
+        print(
+            f"{summary['total']} cases: {summary['passed']} passed, {summary['failed']} failed "
+            f"({', '.join(item['case'] for item in failed)}), {summary['skipped']} skipped"
+        )
     else:
-        print(f"{total} cases: all passed")
+        print(f"{summary['total']} cases: {summary['passed']} passed, {summary['skipped']} skipped")
     _write_report(args.report, report)
     return 1 if failed else 0
 

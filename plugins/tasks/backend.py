@@ -581,7 +581,7 @@ async def setup(ctx):
 
     ctx.tools("list_tasks", query, description=(
         "List valid Markdown tasks and report note problems. Invalid tags are reported without "
-        "excluding otherwise valid tasks. Read only."), readonly=True)
+        "excluding otherwise valid tasks. Read only."), side_effect="read")
     ctx.http("/tasks", http_query)
 
     async def today() -> dict:
@@ -591,7 +591,7 @@ async def setup(ctx):
     ctx.tools("today", today, description=(
         "List unfinished tasks that are due today and unfinished tasks already overdue, "
         "each judged by the task's own UTC offset and sorted by due time then ID. Read "
-        "only; no model, no writes. Tasks without a due time stay in the full listing."))
+        "only; no model, no writes. Tasks without a due time stay in the full listing."), side_effect="read")
 
     async def create(title, due_at=None, description=None, start_at=None,
                      tags: list[str] | None | type(MISSING) = MISSING) -> dict:
@@ -618,7 +618,7 @@ async def setup(ctx):
         "optional and must carry an explicit UTC offset (start_at is the board's start window, "
         "never a reminder time); `tags` is an optional list of nonempty strings (the user's own "
         "organization words, kept verbatim, deduplicated in order); the description becomes the "
-        "note body."))
+        "note body."), side_effect="vault_write")
     ctx.http("/tasks", http_create, method="POST")
 
     async def update(id: str, changes: dict) -> dict:
@@ -645,7 +645,7 @@ async def setup(ctx):
         "task ID; null clears it), description (the note body; null clears it), tags (a list "
         "of nonempty strings; null clears it; absent leaves the list alone). Unknown "
         "frontmatter and other parts of the note are kept. Returns the saved task fields "
-        "read back from the file."))
+        "read back from the file."), side_effect="vault_write")
     ctx.http("/tasks", http_update, method="PATCH")
 
     async def plan(goal, constraints=None) -> dict:
@@ -657,7 +657,7 @@ async def setup(ctx):
         "Plan todo tasks from a goal with optional constraints: one budgeted model call drafts "
         "titles and descriptions, the complete plan is validated, then every task is created as an "
         "independent todo. No deadlines are inferred and existing tasks are never overwritten. "
-        "Returns each task's ID, note path and final fields."))
+        "Returns each task's ID, note path and final fields."), side_effect="vault_write")
 
     async def split(task_id: str, requirements=None) -> dict:
         result = await split_task(ctx.vault, ctx.llm, task_id, requirements)
@@ -669,7 +669,7 @@ async def setup(ctx):
         "drafts child titles and descriptions, the complete result is validated, then every child "
         "is created as a todo under that parent. The parent's body, status and existing children "
         "are never overwritten, the parent is never marked done, and no deadlines are inferred. "
-        "Returns the parent record and each child's ID, note path and final fields."))
+        "Returns the parent record and each child's ID, note path and final fields."), side_effect="vault_write")
 
     current = current_reminders(ctx)
     try:

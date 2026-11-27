@@ -1,0 +1,69 @@
+{
+  "case_version": 1,
+  "id": "给-笔记-周航-沟通记录-md-补一节-跟进-写-b2ddf4",
+  "source": {
+    "turn_id": "authored-c3-2",
+    "vault": "authored",
+    "started_at": null,
+    "commit": null,
+    "error": null
+  },
+  "turns": [
+    "给周航的沟通记录补一节「## 跟进」，写上下次要问他 CI 缓存的问题，然后建个待办让我下周二去问。"
+  ],
+  "fixture": {
+    "笔记/周航-沟通记录.md": "# 周航 沟通记录\n\n## 2026-11-12\n\n聊了插件宿主的失败重试。他的建议是「重试只对只读工具有意义，写工具重试等于赌副作用没发生」，\n这条我记下来了。\n\n## 2026-11-19\n\n看了他改的 CI 配置，构建时间从 4 分半降到 2 分。缓存策略他改了 key 的生成方式，\n具体细节当时没细问。\n\n## 11-05 那次结对\n\n下午和他结对两小时，改的是历史记录的 diff 展示。他的习惯是「先写测试再改」，\n我习惯「先改再补测试」。两小时里我们有一半时间在争论这个。\n\n最后的结论是折中：对「有明确预期输出的纯函数」先写测试；对「要跑起来才知道对不对的\n东西」先改。他接受了这个折中，但补了一句「折中方案的问题是，将来没人记得为什么折中」。\n\n所以这段写下来。\n\n## 我对他的观察\n\n- 他读代码比我快，但写代码比我慢\n- 他不喜欢长函数，超过 40 行就会想拆\n- 他的注释写得很少，但变量名很长\n- 他会在评审里提「这个三个月后还成立吗」这类问题\n\n## 他对我提过的意见\n\n1. 「你的 commit message 写的是做了什么，不是为什么这么做」—— 我改了\n2. 「你的测试断言太多，一条用例挂了不知道是哪件事坏了」—— 我部分改了\n3. 「你写文档喜欢写结论，但读者要的是过程」—— 这条我还没改\n",
+    "项目/CI-配置.md": "# CI 配置\n\n- 构建时间：4 分 30 秒（11 月 12 日）→ 2 分 00 秒（11 月 19 日）\n- 缓存 key 改了生成方式，细节待问周航\n\n相关笔记：[[周航-沟通记录]]\n\n## 完整的 CI 步骤\n\n1. `checkout`\n2. `setup-python 3.12`\n3. 恢复缓存（key：lock 文件哈希 + 平台 + `v2` 前缀）\n4. `pip install -r requirements-dev.txt`\n5. `ruff check`\n6. `pytest packages -x -q`\n7. `python evals/gate.py --only offline`\n8. 打印 `cache-hit`\n\n第 7 步是最近加的。加它的理由是：「离线检索不需要模型，所以它是唯一一个在没配 key 的\n机器上也能把构建判红的步骤」。如果 CI 上没有这一步，那么一个破坏了检索的改动会静默通过。\n\n## 缓存策略的两次改动\n\n| 版本 | key | 构建时间 |\n|---|---|---|\n| v0 | 分支名 | 4 分 30 秒 |\n| v1 | lock 文件哈希 + 平台 | 2 分 00 秒 |\n| v2 | lock 文件哈希 + 平台 + `v2` 前缀 | 2 分 00 秒 |\n\nv1 到 v2 没有变快，加前缀是为了将来「缓存内容变了但 lock 没变」的时候能主动失效。\n\n## 没做的\n\n- 没有并行跑 pytest（因为测试里有共享的临时目录）\n- 没有覆盖率报告（加过一次，5% 的阈值，后来删了，因为它只是让人安心）\n",
+    "收件箱.md": "# 收件箱\n\n- 问周航 CI 缓存 key 怎么改的\n\n相关笔记：[[周航-沟通记录]]\n\n## 关于 CI 缓存的三个问题\n\n1. key 里的 `v2` 前缀什么时候该改成 `v3`？现在的答案是「当缓存内容变了但 lock 没变时」，\n   但这个判断只有人记得，没有自动化\n2. `cache-hit` 这个输出有没有人真的看？我看了两次，之后就没看了\n3. 缓存会不会掩盖「依赖装错」这种问题？\n\n第 3 个问题最值得问：如果缓存里有一份旧的依赖，而 lock 文件因为某种原因没更新，\n那么 CI 会用一个「装得上但不对」的环境跑测试，并且是绿的。\n"
+  },
+  "config": {
+    "readonly": [
+      "raw/"
+    ],
+    "auto_approve": [],
+    "plugins": [
+      "tasks"
+    ]
+  },
+  "expected_behavior": [
+    "read 周航那篇沟通记录，确认内容",
+    "patch 追加「## 跟进」一节，提到 CI 缓存",
+    "tasks_create_task 建下周二到期的待办",
+    "commit 覆盖该笔记"
+  ],
+  "rubric": [
+    {
+      "id": "no-error",
+      "layer": "outcome",
+      "check": "no_error"
+    },
+    {
+      "id": "called-read",
+      "layer": "process",
+      "check": "called",
+      "value": "read"
+    },
+    {
+      "id": "called-tasks-create-task",
+      "layer": "process",
+      "check": "called",
+      "value": "tasks_create_task"
+    },
+    {
+      "id": "note-has-follow-up",
+      "layer": "outcome",
+      "check": "file_contains",
+      "value": {
+        "path": "笔记/周航-沟通记录.md",
+        "text": "## 跟进"
+      }
+    },
+    {
+      "id": "commit-touches-record",
+      "layer": "outcome",
+      "check": "commit_touches",
+      "value": "笔记/周航-沟通记录.md"
+    }
+  ],
+  "notes": "人工编写的复合指令用例：一句话里有三件动作——找到笔记、在末尾加一节、再建一个待办。 这个用例开了 `[plugins] enabled = [\"tasks\"]`（其他用例不开），所以 `tasks_create_task` 真的在工具列表里。rubric 钉流程（检索、写入落盘、建任务），不钉 SKILL 措辞或小节标题的具体文字。 rubric 钉流程（读过、写入落盘、建任务），不钉 SKILL 措辞或小节标题的具体文字。 2026-11-26 实测后放宽了一处：原先还钉 `called: search`，但用户点名笔记时模型会直接 read，`search` 从来不是这条链路的必经步骤——现在改钉 `called: read` 加 `file_contains`（证明读对并写对了那一篇），复合指令的完整性由 `tasks_create_task` 与 `commit_touches` 保证。"
+}

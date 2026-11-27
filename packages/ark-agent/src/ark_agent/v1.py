@@ -81,6 +81,9 @@ class ModelsResponse(BaseModel):
     object: str = "list"
     data: list[Model]
     external_mcp_errors: dict[str, list[str]] = Field(default_factory=dict)
+    # Extensions that are configured but not serving, by stable category. Without this they only
+    # reached the service log, so a host had no way to tell why a collect tool was missing.
+    extension_errors: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -89,16 +92,18 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
 
     @router.get("/models", response_model=ModelsResponse)
     async def list_models():
-        """List available models."""
+        """List available models, and which external MCP servers are not serving.
+
+        Connections are held by the service, so this only reports their state: it never probes,
+        which would make a diagnostics request change the thing it is diagnosing.
+        """
         if not config.chat_model:
             raise HTTPException(status_code=404, detail="No chat model configured")
 
-        # Probe external MCP connections to populate errors
-        await session_manager._probe_mcp_connections_once()
-
         return ModelsResponse(
             data=[Model(id=config.chat_model)],
-            external_mcp_errors=session_manager.external_mcp.connection_errors
+            external_mcp_errors=session_manager.external_mcp.connection_errors,
+            extension_errors=session_manager.core_server.extensions.failures(),
         )
 
     @router.post("/chat/completions")

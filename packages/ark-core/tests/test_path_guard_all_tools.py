@@ -41,7 +41,7 @@ def _fill(schema: dict, hidden_param: str, hidden: str) -> dict:
 
 def _state(vault) -> tuple:
     def git(*cmd):
-        return subprocess.run(["git", *cmd], cwd=vault, capture_output=True, text=True, check=True).stdout
+        return subprocess.run(["git", *cmd], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True).stdout
 
     files = {name: (vault / name).read_bytes() for name in (".env", "ark.toml", "收件箱.md")}
     return git("rev-parse", "HEAD"), git("status", "--porcelain", "-uall"), files

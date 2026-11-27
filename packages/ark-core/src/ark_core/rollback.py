@@ -10,6 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ark_core import proc
+from ark_core import contract
 from ark_core.config import Config
 from ark_core.history import _GIT, REVERT_PENDING, SNAPSHOT_RE, WRITE_LOCK, _git, revert_in_progress, _operations
 from ark_core.paths import PathGuardError, resolve_in_vault
@@ -93,7 +94,7 @@ def _undo_one(vault: Path, host: str, sha: str, subject: str) -> str:
 
 
 def register(mcp: MCPServer, config: Config) -> None:
-    @mcp.tool()
+    @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
     def history(path: str | None = None, limit: int = 20, diff: bool = False, source: str | None = None) -> str:
         """List the commits Ark made, newest first.
 
@@ -192,4 +193,4 @@ def register(mcp: MCPServer, config: Config) -> None:
     undo_tool.__signature__ = inspect.signature(undo)  # type: ignore[attr-defined]
     undo_tool.__name__ = "undo"
     undo_tool.__doc__ = undo.__doc__
-    mcp.tool()(undo_tool)
+    mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))(undo_tool)

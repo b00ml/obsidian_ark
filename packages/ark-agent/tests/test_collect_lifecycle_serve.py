@@ -17,6 +17,7 @@ import httpx
 import pytest
 import yaml
 from ark_testkit import FakeUpstream, Response
+from conftest import work_commits
 
 ENTRIES = "/v1/plugins/collect/entries"
 COLLECT_DIR = "Ark 工作区/collect"
@@ -80,14 +81,15 @@ def start_collect(start_serve, fake_model, upstream, files=None):
 
 
 def commit_count(server):
-    return int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=server.vault, text=True))
+    """Work snapshots, not the schedule's own progress ticks (see `work_commits`)."""
+    return work_commits(server.vault)
 
 
 def deleted_paths(server):
     """Every path any commit in this vault's history ever deleted."""
     out = subprocess.check_output(
         ["git", "log", "--diff-filter=D", "--pretty=format:", "--name-only"],
-        cwd=server.vault, text=True)
+        cwd=server.vault, text=True, encoding="utf-8")
     return {line for line in out.splitlines() if line.strip()}
 
 
@@ -108,8 +110,18 @@ def entry_frontmatter(server, entry_id):
 
 
 def entry_stems(server):
+    """The entry notes on disk, by the same rule the plugin lists them under.
+
+    The plugin reserves `categories.md` (category definitions) and `scheduler.md` (catch-up
+    progress) and skips both; a helper that globbed every `.md` would disagree with the very
+    list it is being used to check. Kept here as one function so the other collect suites can
+    share the same rule instead of restating it.
+    """
     directory = server.vault / COLLECT_DIR
-    return sorted(p.stem for p in directory.glob("*.md")) if directory.is_dir() else []
+    if not directory.is_dir():
+        return []
+    reserved = {"categories.md", "scheduler.md"}
+    return sorted(p.stem for p in directory.glob("*.md") if p.name not in reserved)
 
 
 def notes(server):

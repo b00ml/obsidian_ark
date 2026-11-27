@@ -74,8 +74,13 @@ def download_audio(request: Request, workdir: Path) -> Path:
     for extra in attempts:
         command = [*base, *extra, "-o", str(workdir / "audio.%(ext)s"), request.url]
         try:
+            # yt-dlp prints the video's own title, and that is usually not ASCII: decoding its
+            # stderr with the machine's locale raises UnicodeDecodeError, which no `except` here
+            # catches - a successful download would surface as a crash. `errors="replace"` keeps
+            # the progress line readable instead of losing the whole call over one byte.
             done = subprocess.run(
-                command, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT, creationflags=NO_WINDOW
+                command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=DOWNLOAD_TIMEOUT, creationflags=NO_WINDOW,
             )
         except subprocess.TimeoutExpired:
             last_error = f"下载音频超时（{DOWNLOAD_TIMEOUT} 秒）"

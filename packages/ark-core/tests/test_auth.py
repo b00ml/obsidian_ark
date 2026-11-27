@@ -35,7 +35,7 @@ def test_serve_refuses_to_start_without_a_token(tmp_path):
     (vault / "ark.toml").write_text('vault = "."\nreadonly = ["raw/"]\n', encoding="utf-8")
 
     result = subprocess.run(
-        [sys.executable, "-m", "ark_core", "serve"], cwd=vault, capture_output=True, text=True, timeout=30
+        [sys.executable, "-m", "ark_core", "serve"], cwd=vault, capture_output=True, text=True, encoding="utf-8", timeout=30
     )
 
     assert result.returncode != 0

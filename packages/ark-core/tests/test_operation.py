@@ -60,7 +60,7 @@ def test_write_with_operation_id_defers_commit(vault: Path):
             import subprocess
             log = subprocess.run(
                 ["git", "log", "--oneline", "--all"],
-                cwd=vault, capture_output=True, text=True, check=True
+                cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             )
             commits = [line for line in log.stdout.strip().split('\n') if line]
             assert len(commits) == 1  # Only the initial commit
@@ -86,7 +86,7 @@ def test_move_inside_an_operation_commits_the_rename(vault: Path):
 
     async def run():
         before = subprocess.run(
-            ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
+            ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
         ).stdout.strip()
         async with connect_inprocess(core_server(vault)) as session:
             result = await session.call_tool(
@@ -103,21 +103,21 @@ def test_move_inside_an_operation_commits_the_rename(vault: Path):
             assert finished["commit"] is not None
 
             after = subprocess.run(
-                ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
+                ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             ).stdout.strip()
             assert int(after) == int(before) + 1  # exactly one commit for the turn
             subject = subprocess.run(
-                ["git", "log", "-1", "--format=%s"], cwd=vault, capture_output=True, text=True, check=True
+                ["git", "log", "-1", "--format=%s"], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             ).stdout
             assert subject.strip() == "ark(ark-agent): move the note"
             # The rename is committed, not left half-applied in the working tree.
             changed = subprocess.run(
                 ["git", "show", "--name-only", "--no-renames", "--format=", "HEAD"],
-                cwd=vault, capture_output=True, text=True, check=True,
+                cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True,
             ).stdout.split()
             assert sorted(changed) == ["b.md", "notes/a.md", "notes/c.md"]
             assert subprocess.run(
-                ["git", "status", "--porcelain"], cwd=vault, capture_output=True, text=True, check=True
+                ["git", "status", "--porcelain"], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             ).stdout.strip() == ""
 
     asyncio.run(run())
@@ -156,7 +156,7 @@ def test_finish_operation_creates_turn_commit(vault: Path):
             import subprocess
             log = subprocess.run(
                 ["git", "log", "--oneline", "--all"],
-                cwd=vault, capture_output=True, text=True, check=True
+                cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             )
             commits = [line for line in log.stdout.strip().split('\n') if line]
             assert len(commits) == 2  # initial + turn commit
@@ -166,7 +166,7 @@ def test_finish_operation_creates_turn_commit(vault: Path):
             # Check commit body lists the writes
             msg = subprocess.run(
                 ["git", "log", "-1", "--format=%B"],
-                cwd=vault, capture_output=True, text=True, check=True
+                cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             )
             assert "write file1.md" in msg.stdout
             assert "write file2.md" in msg.stdout
@@ -194,7 +194,7 @@ def test_user_snapshot_on_first_modification(vault: Path):
             import subprocess
             log = subprocess.run(
                 ["git", "log", "--oneline", "--all"],
-                cwd=vault, capture_output=True, text=True, check=True
+                cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             )
             commits = [line for line in log.stdout.strip().split('\n') if line]
             assert len(commits) == 2  # initial + user snapshot
@@ -207,7 +207,7 @@ def test_user_snapshot_on_first_modification(vault: Path):
             # Should now have 3 commits: initial, user snapshot, turn commit
             log = subprocess.run(
                 ["git", "log", "--oneline", "--all"],
-                cwd=vault, capture_output=True, text=True, check=True
+                cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             )
             commits = [line for line in log.stdout.strip().split('\n') if line]
             assert len(commits) == 3
@@ -390,7 +390,7 @@ def test_startup_recovery(start_ark):
                 ["git", "rev-list", "--count", "HEAD"],
                 cwd=vault,
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8",
                 check=True
             )
             return int(result.stdout.strip())
@@ -400,7 +400,7 @@ def test_startup_recovery(start_ark):
                 ["git", "log", "-1", "--pretty=%B"],
                 cwd=vault,
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8",
                 check=True
             )
             return result.stdout.strip()
@@ -455,7 +455,7 @@ def test_inprocess_connect_does_not_recover_open_operations(start_ark):
 
         def commit_count():
             out = subprocess.run(
-                ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, check=True
+                ["git", "rev-list", "--count", "HEAD"], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True
             ).stdout
             return int(out.strip())
 
