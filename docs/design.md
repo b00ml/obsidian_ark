@@ -129,14 +129,15 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `search` | `query, path?, tags?, limit=10` | 检索。FTS5 trigram 索引；1–2 个字的短查询用不上 trigram 索引，在同一张表上做 `LIKE` 扫描，个人知识库规模可以接受。返回路径、标题、片段、行号、`summary`、章节面包屑 `section`、相关度 `score` 与排位 `rank` |
+| `search` | `query, path?, tags?, limit=10` | 检索。FTS5 派生索引，每篇笔记一行；连续中文按单字与相邻双字词元建索引，拉丁词与数字保持整词。标题/标签/路径/正文为四个加权列，先全词 `AND`、不足再 `OR` 补齐。返回路径、标题、片段、行号、`summary`、章节面包屑 `section`、相关度 `score` 与排位 `rank`（显式 `draft`/`archived` 只在同等命中层级内让位） |
 | `read` | `path, range?` | 读整篇或指定行段 |
 | `outline` | `path` | 结构大纲：总行数、`content_hash`、frontmatter 键名、`summary` 与标题树（每节 1-based 起止行与字数），跳过代码围栏 |
-| `write` | `path, content, mode=create\|overwrite\|append` | 写笔记 |
-| `patch` | `path, find, replace` 或 `heading, content` 或 `edits` | 局部修改；`edits` 为 `[{find, replace, near_line?}]`，同一次调用多处原子替换 |
+| `query_notes` | `folder?, tags_all?, tags_any?, where_props?, status?, orphan?, sort_by?, descending?, limit=50` | 派生属性索引上的结构化筛选与排序，返回路径、标题、目录、摘要、状态、标签、排序位、出入度与 `content_hash`。标 `ark_ai: false` 或落在 `[core] ai_exclude` 里的笔记不在其内 |
+| `write` | `path, content, mode=create\|overwrite\|append, expected_hash?` | 写笔记；传 `expected_hash` 时若文件已变则拒绝（`VAULT_CONTENT_CONFLICT`），`create` 不接受该参数 |
+| `patch` | `path, find, replace` 或 `heading, content` 或 `edits`，均带 `expected_hash?` | 局部修改；`edits` 为 `[{find, replace, near_line?}]`，同一次调用多处原子替换 |
 | `move` | `src, dst` | 移动或重命名，同时更新反向链接 |
-| `links` | `path` | 出链和反链 |
-| `set_props` | `path, props` | 修改 frontmatter |
+| `links` | `path` | 出链和反链；私密笔记不作为邻居出现 |
+| `set_props` | `path, props, expected_hash?` | 修改 frontmatter |
 
 内部机制：
 
@@ -429,7 +430,7 @@ empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；
 - 修正确认边界：Core 的 vault 工具仍按其可撤销写入规则免逐次确认；已登记为 `read` 的内置采集扩展免确认；`external_write` 无论由外部 MCP、经 Core 转发的扩展或插件提供，未命中 `auto_approve` 或任务预授权时均需确认。不得仅凭 `mcp__ark-core__` 前缀放行所有工具。外部宿主调用仍由该宿主负责审批。
 - 同轮并发只对受信登记为 `read` 的工具开放，且保持事件与回填顺序稳定。外部 `mcp.json` 工具即使命中 `auto_approve` 也不因而取得并发资格；包含写入或确认动作的工具批次按序执行。工具组渐进披露由上述契约派生；阈值由评测标定，未超过阈值时可全量直挂。
 - Core 工具输出、描述和错误语义属于共享 MCP 契约，应在 `ark-core` 改进以惠及所有宿主；Agent 的斜杠直通、Skill 驻留、工具组激活和上下文裁剪只治理自带 Agent。共享 Skill 的可选工具组声明采用 Agent Skills 兼容的 `metadata.ark_toolsets`，须以宿主兼容性检查为准，不使用未经验证的顶层自定义 frontmatter 字段。
-- **实施状态（渐进披露与 Skill 驻留）**：代码实现与自动测试通过。门槛为 `agent.tool_disclosure_threshold`（未设时取 `DEFAULT_TOOL_DISCLOSURE_THRESHOLD`，当前 30，已按真实库标定：该库发布 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858，省 31%）；工具归属与组级披露描述一律读 `_meta.ark` 的可选 `disclosure`（`capability`、`keywords`、`patterns`）：插件在自身 `ark-plugin.toml` 的 `[disclosure]` 段声明，内置采集扩展在 `ark_core/extensions.py` 的受信注册侧声明，Agent 侧不再有硬编码的组名表；外部 `mcp.json` 工具归 `mcp:<server>` 且恒为 `external_write`，其自报的 `_meta`（含伪造 `disclosure`）完全忽略。超阈值时只挂 `core` 与两个本地元工具（`ark_load_skill`、`ark_enable_toolset`），其余组在系统区 `tool_groups` 具名段每行给出组名、能力与工具数。三路激活：首轮确定性信号（URL —— 按工具 schema 的 `url` 参数识别、声明关键词子串、声明正则模式）、Skill 的 `metadata.ark_toolsets`、`ark_enable_toolset`；未声明任何信号的组平稳退化为通用组名，下一步同步刷新 schema，执行时再次复核可用性。已加载 Skill 正文写入 `active_skills` 具名段并幂等去重，工具消息只留简短回执。宿主专属的内联步骤规划约定放在 `behavior` 段，未写进任何共享 `SKILL.md`。目标宿主验收：Obsidian 实机通过首轮常驻层显示与确认卡片暂停续接（2026-11-26，`03ee368`，242 篇笔记的真实库）；该次验收发现并修复一个跨层缺陷——`ark.pending_action` 的 `arguments` 实为 JSON 对象而前端按字符串调用 `.trim()`，异常发生在建按钮之前，导致卡片弹出却无法作答。工具组披露在真实库上实测 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858 tokens（省 31%）。外部 MCP 宿主验收（2026-11-26，Claude Code，同一 `03ee368` 部署）：`claude mcp add --transport http` 注册后 `claude mcp list` 报 `√ Connected`；经宿主 MCP 客户端实测中文检索（`三体` → `笔记/三体.md`，`方舟计划 负责人` → `笔记/方舟计划.md`）、`read` 的 `_meta` 携带 `path`/`total_lines`/`shown_range`/`content_hash` 且分页读 `[2,3]` 正确收窄、`checkpoint` 跨宿主写入返回 `status=saved` 与 `rev`。dsh 宿主未单独核对（同一 HTTP 契约，风险低于 Claude Code）。
+- **实施状态（渐进披露与 Skill 驻留）**：代码实现与自动测试通过。门槛为 `agent.tool_disclosure_threshold`（未设时取 `DEFAULT_TOOL_DISCLOSURE_THRESHOLD`，当前 30，已按真实库标定：该库发布 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858，省 31%）；工具归属与组级披露描述一律读 `_meta.ark` 的可选 `disclosure`（`capability`、`keywords`、`patterns`）：插件在自身 `ark-plugin.toml` 的 `[disclosure]` 段声明，内置采集扩展在 `ark_core/extensions.py` 的受信注册侧声明，Agent 侧不再有硬编码的组名表；外部 `mcp.json` 工具归 `mcp:<server>` 且恒为 `external_write`，其自报的 `_meta`（含伪造 `disclosure`）完全忽略。超阈值时只挂 `core` 与两个本地元工具（`ark_load_skill`、`ark_enable_toolset`），其余组在系统区 `tool_groups` 具名段每行给出组名、能力与工具数。三路激活：首轮确定性信号（URL —— 按工具 schema 的 `url` 参数识别、声明关键词子串、声明正则模式）、Skill 的 `metadata.ark_toolsets`、`ark_enable_toolset`；未声明任何信号的组平稳退化为通用组名，下一步同步刷新 schema，执行时再次复核可用性。已加载 Skill 正文写入 `active_skills` 具名段并幂等去重，工具消息只留简短回执。宿主专属的内联步骤规划约定放在 `behavior` 段，未写进任何共享 `SKILL.md`。目标宿主验收：Obsidian 实机通过首轮常驻层显示与确认卡片暂停续接（2026-11-26，`03ee368`，242 篇笔记的真实库）；该次验收发现并修复一个跨层缺陷——`ark.pending_action` 的 `arguments` 实为 JSON 对象而前端按字符串调用 `.trim()`，异常发生在建按钮之前，导致卡片弹出却无法作答。工具组披露在真实库上实测 31 个工具 / 5 组 / 5627 tokens schema，披露后约 3858 tokens（省 31%）；此后新增 `outline` 与 `query_notes`，标准安装的工具数变为 33，已超过默认门槛 30，因此默认安装会自然进入渐进披露——该口径尚未按 33 个工具重新实测。外部 MCP 宿主验收（2026-11-26，Claude Code，同一 `03ee368` 部署）：`claude mcp add --transport http` 注册后 `claude mcp list` 报 `√ Connected`；经宿主 MCP 客户端实测中文检索（`三体` → `笔记/三体.md`，`方舟计划 负责人` → `笔记/方舟计划.md`）、`read` 的 `_meta` 携带 `path`/`total_lines`/`shown_range` 且分页读 `[2,3]` 正确收窄、`checkpoint` 跨宿主写入返回 `status=saved` 与 `rev`（`content_hash` 是该次部署之后新增的字段，尚未做过实机宿主验收）。dsh 宿主未单独核对（同一 HTTP 契约，风险低于 Claude Code）。
 
 #### Core 共享工具语义
 
@@ -828,6 +829,19 @@ M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次�
 - 会话记录、轮次原貌缓冲、运行轨迹和送模投影视图是不同对象。运行轨迹是本地调试资产，不是遥测；Trace 以实际送模视图为准，保留可用的工具原始结果，并按配置滚动清理。
 - 超时、取消或断连导致工具结果未定时不得盲目重放：库内写入先核验，外部写动作停止并人工核实；操作中断仍收束已发生的 vault 写入为可撤销快照，并记录停止原因与快照标识。
 - Evals 补入无需模型密钥的 MCP 契约/扩展故障回归，以及模型、参数快照、数据集版本和 passed/failed/skipped 分项。方案状态与代码、自动测试、宿主实机及真实部署证据分开管理。
+
+### v1.0 修订（2026-11-27）：Core 地基升级与契约自描述
+
+本轮对应 `2026-11-26-master-action-plan.md` 的 Wave 1（`T01`–`T04`）与 `T10`，规格与票在 `.scratch/core-foundation-v2/`。**证据等级：代码实现与自动测试通过；目标宿主与真实部署验收未做**（见下）。
+
+- **内容哈希与写入乐观并发**：`read` 在 `CallToolResult._meta` 增补 `content_hash`（整篇原始字节的 SHA-256），正文仍是纯净 Markdown。`patch`、`write`、`set_props` 接受可选 `expected_hash`，比对在统一写入锁内、先于任何 `find`/`heading`/`edits`/无变更判断，不匹配即以 `VAULT_CONTENT_CONFLICT:` 拒绝且零写入；`create` 不接受该参数。此举同时修掉一个真实缺陷：`check` 原本在 `WRITE_LOCK` 之外执行，检查与落盘之间存在丢更新窗口。
+- **结构大纲与批量原子修改**：新增 `outline(path)`；`patch` 增第三种互斥形态 `edits=[{find, replace, near_line?}]`，全部基于同一原文计算偏移，零命中、无法消歧或区间重叠时整批拒绝。
+- **派生索引 v3 与 AI 检索隐私阀门**：`notes_meta` 属性派生表（含 `content_hash` 幂等键与 `parse_error` 诊断）与 `ai_flags` 决策缓存；`ark_ai: false` 与 `[core] ai_exclude` 让笔记物理不进 `notes`/`notes_meta`/`edges`，`links` 也不把私密笔记当邻居，但显式 `read`/`outline`/`links` 仍按路径打开它。新增 `query_notes`。
+- **检索结果契约**：`search` 命中增补 `summary`、章节面包屑 `section`、相关度 `score` 与排位 `rank`；`recall` 的笔记结果同源透传。显式 `draft`/`archived` 仅在同等命中层级内让位（0.85 因子），不推翻已标定的字段权重。索引仍是每篇笔记一行，不引入分块与 `max_per_note`。
+- **工具组契约自描述**：`ark-plugin.toml` 的 `[disclosure]` 与扩展受信注册侧的组级声明经 `_meta.ark.disclosure` 透传，Agent 侧硬编码的组名表与 BV 号特判已删除；外部 `mcp.json` 自报的披露元数据仍完全忽略。
+- **记忆负样本反哺**：抽取提示词会带上 `ark/feedback.jsonl` 中被 `reject`/`downgrade` 的近期反例（独立 600 token 预算、最多 15 条、坏行跳过），该文件仍只承载长期记忆反馈。
+
+**未做的验收**：上述改动均未在 Obsidian、Claude Code、dsh、AstrBot 任一新版部署上实机验证；`content_hash`、`query_notes`、`[disclosure]` 与 `ark_ai` 阀门的真机行为按待验收记录，不作已通过宣称。`DRAFT_FACTOR=0.85` 是判断值，未像列权重那样扫描标定。
 
 ### 仍待定，等数据再定
 

@@ -10,7 +10,7 @@ from typing import Any, NotRequired, TypedDict
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ark_core import contract
+from ark_core import contract, notes
 from ark_core.config import Config
 from ark_core.history import commit_write, content_hash
 from ark_core.paths import PathGuardError, resolve_in_vault
@@ -74,39 +74,18 @@ def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
     return found
 
 
-_FRONT_KEY = re.compile(r"^([^\s#:][^:]*?):(?:[ \t]+(.*))?$")
-#: A frontmatter value that is not a plain string: a collection, a block scalar, an anchor, or a
-#: YAML null. Those are reported as "no summary" rather than as their literal source text.
-_NOT_A_STRING = ("[", "{", "|", ">", "&", "*", "-", "!", "%", "@", "`")
-_NULLISH = {"", "~", "null", "Null", "NULL"}
-
-
-def _frontmatter(lines: list[str]) -> tuple[list[str], str | None]:
+def _frontmatter(text: str) -> tuple[list[str], str | None]:
     """(top-level keys in document order, the string `summary` or None).
 
-    A block that is not closed is reported as "no frontmatter" instead of an error: a note whose
-    header is broken still has a heading tree worth navigating, and refusing to describe it would
-    leave the caller with nothing to act on.
+    The keys and the summary are read by the same YAML parser the derived index uses, so `outline`
+    and `search`/`query_notes` can never disagree about a note: `summary: 123` is not text and
+    reports None in both places, and a real string that happens to start with `-` or `>` is text
+    in both places. A block that is broken or not closed is reported as "no frontmatter" instead
+    of an error: a note whose header is malformed still has a heading tree worth navigating, and
+    refusing to describe it would leave the caller with nothing to act on.
     """
-    if not lines or lines[0].lstrip("\ufeff").rstrip("\r\n") != "---":
-        return [], None
-    close = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
-    if close is None:
-        return [], None
-    keys: dict[str, None] = {}
-    summary: str | None = None
-    for line in lines[1:close]:
-        match = _FRONT_KEY.match(line.rstrip("\r\n"))
-        if not match:
-            continue  # a nested item, a comment, or a continuation line
-        key, value = match[1], (match[2] or "").strip()
-        keys.setdefault(key, None)
-        if key != "summary" or value in _NULLISH or value.startswith(_NOT_A_STRING):
-            continue
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        summary = value
-    return list(keys), summary
+    frontmatter, _ = notes.parse(text)
+    return list(frontmatter), notes.summary_of(frontmatter) or None
 
 
 def _sections(lines: list[str]) -> list[dict[str, Any]]:
@@ -435,7 +414,7 @@ def register(mcp: MCPServer, config: Config) -> None:
             raise ToolError(f"note not found: {path}") from e
         rel = target.relative_to(config.vault.resolve()).as_posix()
         lines = text.splitlines(keepends=True)
-        keys, summary = _frontmatter(lines)
+        keys, summary = _frontmatter(text)
         return json.dumps(
             {
                 "path": path,

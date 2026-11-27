@@ -8,6 +8,7 @@ user can open by name, because the valve governs discovery, not access.
 Everything is observed through the MCP surface and the vault files.
 """
 
+import json
 import subprocess
 
 import pytest
@@ -280,6 +281,46 @@ def rows(server, **arguments) -> list[dict]:
     result = server.call("query_notes", **arguments)
     assert not result.is_error, result.content
     return result.structured_content["result"]
+
+
+def test_the_links_tool_reports_no_neighbour_from_an_excluded_note(ark_server):
+    """`links` walks the vault itself, so it must apply the same valve the index does.
+
+    Both directions matter: a private note that links to `公开/枢纽.md` must not appear as one of
+    its backlinks, and a link *from* the hub into a private note must not appear in its outgoing
+    list. The hub itself is named explicitly, so it stays readable — the same rule `read` follows.
+    """
+    add_notes(
+        ark_server.vault,
+        {
+            "公开/枢纽.md": "# 枢纽\n\n量子纠缠实验，见 [[私密日记]]。\n",
+            "私密/私密日记.md": private("# 私密日记\n\n见 [[枢纽]]。\n"),
+        },
+    )
+
+    result = ark_server.call("links", path="公开/枢纽.md")
+    assert not result.is_error, result.content
+    found = json.loads(result.content[0].text)
+
+    assert found["backlinks"] == []
+    assert found["outgoing"] == []
+
+
+def test_the_links_tool_opens_an_excluded_note_named_by_path(ark_server):
+    """An explicitly named private note is readable by `links`, as it is by `read` and `outline`."""
+    add_notes(
+        ark_server.vault,
+        {
+            "公开/枢纽.md": "# 枢纽\n\n量子纠缠实验。\n",
+            "私密/私密日记.md": private("# 私密日记\n\n见 [[枢纽]]。\n"),
+        },
+    )
+
+    result = ark_server.call("links", path="私密/私密日记.md")
+    assert not result.is_error, result.content
+    found = json.loads(result.content[0].text)
+
+    assert found["outgoing"] == ["公开/枢纽.md"]
 
 
 def test_a_note_that_becomes_private_is_purged_from_the_index_on_the_next_sync(ark_server):

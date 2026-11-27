@@ -245,22 +245,27 @@ class Index:
             if remembered is not None and remembered[0] == mtime:
                 if remembered[1]:
                     continue  # still private: the cached decision holds while the file is unchanged
-                raw = None
-            elif owes_text:
-                raw = self._read_bytes(path)
-                text = raw.decode("utf-8") if raw is not None else None
-                if text is None:
-                    continue  # unreadable now; it keeps whatever the index last knew
+                if not owes_text:
+                    # Visible, unchanged, and its row is intact: it stays in the vault as far as the
+                    # index is concerned, so it must be booked as seen or it would look deleted.
+                    seen.add(path)
+                    stamps[path] = mtime
+                    continue
+            # Everything below writes or refreshes a row, so it needs the note's own bytes: the
+            # same read decides `ark_ai`, becomes the row's text and hashes to its `content_hash`.
+            # A cached "visible" decision alone is not enough here - the row may be missing (a
+            # dropped table, the first sync after a schema bump) and the text is what it is written from.
+            raw = self._read_bytes(path)
+            text = raw.decode("utf-8") if raw is not None else None
+            if text is None:
+                continue  # unreadable now; it keeps whatever the index last knew
+            if remembered is None or remembered[0] != mtime:
                 if notes.is_ai_excluded(notes.parse(text)[0]):
                     self._cache_flag(db, path, mtime, excluded=True)
                     continue
                 self._cache_flag(db, path, mtime, excluded=False)
-            else:
-                continue  # unchanged and visible; nothing left to decide and no row to rewrite
             seen.add(path)
             stamps[path] = mtime
-            if not owes_text:
-                continue
             texts[path] = text
             digests[path] = raw
             changed.append(path)

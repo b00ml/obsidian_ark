@@ -42,6 +42,7 @@ def test_core_tools_separate_reading_from_writing_the_vault(ark_server):
     assert {name for name, c in declared.items() if c["side_effect"] == "read"} >= {
         "read",
         "outline",
+        "query_notes",
         "search",
         "links",
         "history",

@@ -51,7 +51,11 @@ REQUIRED_PARAMS = {
 }
 
 #: Tools every host is entitled to find. Losing one is a contract break, not an iteration.
-PINNED_TOOLS = set(REQUIRED_PARAMS) | {"resume", "threads", "search_memory", "history", "undo"}
+#: `query_notes` takes no required argument (every filter is optional), so it is pinned by name
+#: rather than through `REQUIRED_PARAMS`.
+PINNED_TOOLS = set(REQUIRED_PARAMS) | {
+    "resume", "threads", "search_memory", "history", "undo", "query_notes",
+}
 
 
 def catalog(ark) -> dict[str, dict]:

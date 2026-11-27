@@ -134,8 +134,29 @@ def test_outline_reports_no_summary_for_a_summary_that_is_not_a_string(ark_serve
         assert answer["frontmatter_keys"] == ["summary"], value
 
 
-# --- the loop the tool exists for: outline -> read(range) -> patch(edits) ------------------
+def test_outline_and_query_notes_never_disagree_about_a_notes_summary(ark_server):
+    """Two readers of the same property must not hold two opinions about it.
 
+    `outline` and `query_notes`/`search` answer the same question from the same note. A YAML value
+    that is not text is "no summary" in both, and a real string keeps its text in both — including
+    one that merely starts with a YAML indicator (`-`, `>`, `&`), which a hand-rolled reader used
+    to mistake for an empty value.
+    """
+    for index, value in enumerate(["123", "true", "- 不是列表而是一句话", "> 引用式的普通文字"]):
+        rel = f"笔记/一致{index}.md"
+        ark_server.text("write", path=rel, content=f"---\nsummary: {value}\n---\n# 笔记{index}\n", mode="create")
+
+        from_outline = outline(ark_server, rel)["summary"]
+        rows = ark_server.call("query_notes", folder="笔记")
+        assert not rows.is_error, rows.content
+        from_query = next(
+            row["summary"] for row in rows.structured_content["result"] if row["path"] == rel
+        )
+
+        assert from_outline == (from_query or None), value
+
+
+# --- the loop the tool exists for: outline -> read(range) -> patch(edits) ------------------
 
 LONG_NOTE = "".join(
     f"## 第 {section} 节\n\n" + "".join(f"第 {section} 节的第 {line} 行。\n" for line in range(1, 26)) + "\n"
