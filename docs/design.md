@@ -131,8 +131,9 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 |---|---|---|
 | `search` | `query, path?, tags?, limit=10` | 检索。FTS5 trigram 索引；1–2 个字的短查询用不上 trigram 索引，在同一张表上做 `LIKE` 扫描，个人知识库规模可以接受。返回路径、标题、片段、行号 |
 | `read` | `path, range?` | 读整篇或指定行段 |
+| `outline` | `path` | 结构大纲：总行数、`content_hash`、frontmatter 键名、`summary` 与标题树（每节 1-based 起止行与字数），跳过代码围栏 |
 | `write` | `path, content, mode=create\|overwrite\|append` | 写笔记 |
-| `patch` | `path, find, replace` 或 `heading, content` | 局部修改 |
+| `patch` | `path, find, replace` 或 `heading, content` 或 `edits` | 局部修改；`edits` 为 `[{find, replace, near_line?}]`，同一次调用多处原子替换 |
 | `move` | `src, dst` | 移动或重命名，同时更新反向链接 |
 | `links` | `path` | 出链和反链 |
 | `set_props` | `path, props` | 修改 frontmatter |

@@ -154,6 +154,41 @@ def _object_anchors(data: dict) -> list[str]:
     return anchors
 
 
+#: How many heading anchors an `outline` stub keeps: enough to aim a `read(range=...)` at a
+#: section, few enough that the tree is not rebuilt. A stub is a pointer, not a second copy.
+OUTLINE_ANCHORS = 3
+
+
+def _outline_anchors(data: dict) -> list[str] | None:
+    """The anchors of an `outline` receipt: which note, how long, its hash, and a few sections.
+
+    An outline exists to be navigated, so its stub keeps exactly what a re-read needs and drops
+    the tree: `path`, `total_lines`, `content_hash` (the same hash `read` publishes) and the
+    first few headings with their line ranges. None when the receipt is not an outline, so the
+    generic anchors handle it instead.
+    """
+    path, total = data.get("path"), data.get("total_lines")
+    headings = data.get("headings")
+    if not isinstance(path, str) or not isinstance(total, int) or not isinstance(headings, list):
+        return None
+    anchors = [f"- 大纲：{_cap(path, 120)}，共 {total} 行"]
+    digest = data.get("content_hash")
+    if isinstance(digest, str) and digest:
+        anchors.append(f"- content_hash：{digest[:8]}…（写回执时作 expected_hash）")
+    sections = [h for h in headings if isinstance(h, dict) and isinstance(h.get("title"), str)]
+    if sections:
+        shown = []
+        for section in sections[:OUTLINE_ANCHORS]:
+            start, end = section.get("start_line"), section.get("end_line")
+            if isinstance(start, int) and isinstance(end, int):
+                shown.append(f"`{_cap(section['title'], 40)}` [{start}, {end}]")
+            else:
+                shown.append(f"`{_cap(section['title'], 40)}`")
+        more = f" 等共 {len(sections)} 个" if len(sections) > len(shown) else ""
+        anchors.append(f"- 标题：{'、'.join(shown)}{more}")
+    return anchors
+
+
 def stub(tool: str, arguments: dict, content: str, meta: dict | None) -> str:
     """The deterministic short receipt that stands in for a folded read-only result."""
     short = tool.rsplit("__", 1)[-1] or tool
@@ -164,7 +199,15 @@ def stub(tool: str, arguments: dict, content: str, meta: dict | None) -> str:
     if arguments:
         rendered = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
         lines.append(f"- 参数：{_cap(rendered, ARGUMENTS_CHARS)}")
-    lines.extend(_json_anchors(content))
+    outline_anchors = None
+    if short == "outline":
+        try:
+            parsed = json.loads(content)
+        except (json.JSONDecodeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            outline_anchors = _outline_anchors(parsed)
+    lines.extend(outline_anchors if outline_anchors is not None else _json_anchors(content))
     retry = "按上面的参数重新调用；read 还可以用 range 只取需要的行段" if short == "read" else "按上面的参数重新调用"
     lines.append(f"需要正文时{retry}。")
     return "\n".join(lines)
