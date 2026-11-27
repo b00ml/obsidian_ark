@@ -145,3 +145,25 @@ def test_recall_note_hits_carry_the_same_one_hop_pointers_as_search(ark_server):
 def test_recall_rejects_an_empty_query_and_a_non_positive_budget(ark_server):
     assert ark_server.call("recall", query="  ").is_error
     assert ark_server.call("recall", query="x", budget=0).is_error
+
+
+def test_a_recalled_note_carries_its_summary_and_the_section_of_the_matched_line(ark_server):
+    """On-demand retrieval answers the same question as `search`: is this worth opening, and where?"""
+    (ark_server.vault / "长文.md").write_text(
+        "---\nsummary: 一篇讲三体宇宙观的长文\n---\n# 长文\n\n## 第一节\n\n黑暗森林法则。\n",
+        encoding="utf-8",
+    )
+
+    found = recalled(ark_server, "黑暗森林")["results"]
+
+    note = next(r for r in found if r.get("path") == "长文.md")
+    assert note["summary"] == "一篇讲三体宇宙观的长文"
+    assert note["section"] == "长文.md > ## 第一节"
+
+
+def test_a_recalled_note_without_a_summary_reports_none(ark_server):
+    found = recalled(ark_server, "黑暗森林")["results"]
+
+    note = next(r for r in found if r.get("path") == "笔记/读书/三体.md")
+    assert note["summary"] is None
+    assert note["section"] == "笔记/读书/三体.md > # 三体"

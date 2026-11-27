@@ -129,7 +129,7 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `search` | `query, path?, tags?, limit=10` | 检索。FTS5 trigram 索引；1–2 个字的短查询用不上 trigram 索引，在同一张表上做 `LIKE` 扫描，个人知识库规模可以接受。返回路径、标题、片段、行号 |
+| `search` | `query, path?, tags?, limit=10` | 检索。FTS5 trigram 索引；1–2 个字的短查询用不上 trigram 索引，在同一张表上做 `LIKE` 扫描，个人知识库规模可以接受。返回路径、标题、片段、行号、`summary`、章节面包屑 `section`、相关度 `score` 与排位 `rank` |
 | `read` | `path, range?` | 读整篇或指定行段 |
 | `outline` | `path` | 结构大纲：总行数、`content_hash`、frontmatter 键名、`summary` 与标题树（每节 1-based 起止行与字数），跳过代码围栏 |
 | `write` | `path, content, mode=create\|overwrite\|append` | 写笔记 |
@@ -435,6 +435,8 @@ empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；
 
 - `read` 正文保持纯 Markdown 原样，供现有插件消费；行数导航元数据（文件总行数、展示行区间）放在 MCP `CallToolResult._meta`，由 Agent 的送模视图渲染，不向正文头部拼接提示。
 - 检索改进放在 Core 派生索引：零依赖 CJK 单字/相邻双字 token、多字段加权排序、先 AND 后 OR 回退；`search`/`recall` Top 命中可附带一跳双链路径与标题指针，不自动塞邻居全文。权重与 K 值由真实语料及离线评测标定，不作为固定设计常数。
+- `search` 的每条命中在既有字段外还带 `summary`（来自 `notes_meta`，未声明为 `null`）、`section`（命中行所属最近 ATX 标题的面包屑 `路径 > ## 标题`；命中在首个标题之前或无标题的笔记只有 `路径`；围栏内的 `#` 行不算标题，与 `outline` 同一套判定）、`score`（非负的相关度基线分，即加权 BM25 之和）与 `rank`（1-based 连续排位）。`recall` 的笔记结果同步透传 `summary` 与 `section`。
+- `score` 与 `rank` 分轨：`score` 只表示匹配得多好，同一段文字无论是草稿还是定稿都同分，调用方可以只按相关度重排；`status` 的降权只作用于 `rank`，也就是宿主被要求呈现的顺序。降权在同一词项命中层级内生效（`draft`/`archived` 系数低于 1，缺省 `status` 与 `published`/`active` 均为 1.0），因此不会越过「AND 优先于 OR」，也推翻不了标题/标签/路径相对正文的 5–20 倍字段权重优势；分数完全相同时按 `path` 字典序升序稳定打破平局。
 - 工具描述应明确相邻工具边界；预期错误要返回失败原因与下一步合法操作。契约测试以服务实际注册结果为准，防止文档、Skill 与代码漂移。
 
 #### 上下文、会话与轨迹

@@ -198,6 +198,29 @@ def test_ai_exclude_accepts_the_spellings_a_hand_written_config_uses(tmp_path):
     assert len(config.ai_exclude) == 3  # the duplicate `私人` collapsed
 
 
+def test_an_excluded_note_leaks_nothing_through_the_new_hit_fields(ark_server):
+    """`summary` and `section` are derived from the note, so they are as private as the note.
+
+    They come from `notes_meta`, which the valve empties for an excluded note — the point of
+    putting the metadata in the same index rather than reading it at query time is that there is
+    nothing left to leak.
+    """
+    add_notes(
+        ark_server.vault,
+        {
+            "公开/研究.md": "# 研究\n\n量子纠缠实验。\n",
+            "私密/私密.md": "---\nark_ai: false\nsummary: 私密的摘要\n---\n# 私密\n\n量子纠缠实验。\n",
+        },
+    )
+
+    found = hits(ark_server, "量子纠缠")
+    recalled = recall_paths(ark_server, "量子纠缠")
+
+    assert [hit["path"] for hit in found] == ["公开/研究.md"]
+    assert recalled == {"公开/研究.md"}
+    assert "私密的摘要" not in str(found)
+
+
 def test_an_excluded_note_leaks_nothing_through_related_links_as_a_target(ark_server):
     """The public note links *to* the private one. The private note must not appear as a pointer.
 

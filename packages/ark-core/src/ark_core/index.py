@@ -27,7 +27,7 @@ from typing import Any, TypedDict
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ark_core import contract, links, notes
+from ark_core import contract, editing, links, notes
 from ark_core import config as config_module
 from ark_core.config import Config
 from ark_core.paths import PathGuardError, resolve_in_vault
@@ -87,6 +87,17 @@ def related_scope() -> tuple[int, int]:
     return (max(0, top_k), max(0, per_hit))
 
 
+#: How far a note's `status` demotes it, as a factor on its raw relevance for *ordering* only.
+#:
+#: A note is a draft or archived because its author said so, not because it is off-topic: it must
+#: give way to a finished note of comparable relevance, and it must still beat one whose only
+#: claim is a repeated body mention (a title/tags/path match is worth 5 to 20 times a body match,
+#: so a 0.85 demotion can never cross that gap). The reported `score` is the raw relevance, so a
+#: caller can re-sort on relevance alone; only `rank` carries the demotion.
+DRAFT_FACTOR = 0.85
+DRAFT_STATUSES = frozenset({"draft", "archived"})
+
+
 class Related(TypedDict):
     path: str
     title: str
@@ -98,6 +109,10 @@ class Hit(TypedDict):
     title: str
     snippet: str
     line: int
+    summary: str | None
+    section: str
+    score: float
+    rank: int
     related_links: list[Related]
 
 
@@ -410,9 +425,20 @@ class Index:
         exact = [(path, e) for path, e in everything if e[3] == len(terms)]
         if len(exact) >= limit:
             everything = exact
-        everything.sort(key=lambda item: (-item[1][3], -item[1][4], item[0]))
+        # The demotion multiplies the *ordering* score only, and it sits behind the matched-term
+        # count, so a note that matched fewer words can never overtake one that matched more.
+        # Ties — including the ties the demotion itself creates — break by path.
+        demoted = _draft_paths(db, [path for path, _ in everything])
+        everything.sort(key=lambda item: (
+            -item[1][3],
+            -(item[1][4] * (DRAFT_FACTOR if item[0] in demoted else 1.0)),
+            item[0],
+        ))
+        chosen = everything[:limit]
         raw_terms = [t.lower() for t in query.split()]
-        return [_hit(path, e[1], e[2], raw_terms) for path, e in everything[:limit]]
+        summaries = _summaries(db, [path for path, _ in chosen])
+        return [_hit(path, e[1], e[2], raw_terms, e[4], rank, summaries.get(path))
+                for rank, (path, e) in enumerate(chosen, start=1)]
 
     def _attach_related(self, db, hits: list[Hit]) -> None:
         top_k, per_hit = related_scope()
@@ -461,11 +487,49 @@ def _titles(db, paths: list[str]) -> dict[str, str]:
     return dict(db.execute(f"SELECT path, title FROM notes WHERE path IN ({holes})", paths))
 
 
+def _summaries(db, paths: list[str]) -> dict[str, str]:
+    """The notes' L0 `summary`, keyed by path, leaving out the notes that do not declare one.
+
+    `notes_meta` stores a missing summary as `""`; a hit reports that absence as `None`, so a
+    caller can tell "no summary" from "an empty one" without reading the note.
+    """
+    if not paths:
+        return {}
+    holes = ", ".join("?" * len(paths))
+    return {
+        path: summary
+        for path, summary in db.execute(
+            f"SELECT path, summary FROM notes_meta WHERE path IN ({holes})", paths
+        )
+        if summary
+    }
+
+
+def _draft_paths(db, paths: list[str]) -> set[str]:
+    """The notes among `paths` whose declared `status` marks them as unfinished.
+
+    A note that declares no `status` is a finished note: the demotion is for a note its author
+    explicitly called a draft or an archive, not for every note written before the property
+    existed. `published` and `active` are final, and so is any other status the vault invents.
+    """
+    if not paths:
+        return set()
+    holes = ", ".join("?" * len(paths))
+    return {
+        path
+        for path, status in db.execute(
+            f"SELECT path, status FROM notes_meta WHERE path IN ({holes})", paths
+        )
+        if status in DRAFT_STATUSES
+    }
+
+
 def _norm_tag(tag: str) -> str:
     return tag.strip().lstrip("#").lower()
 
 
-def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
+def _hit(path: str, title: str, body: str, terms: list[str], score: float, rank: int,
+         summary: str | None = None) -> Hit:
     lines = body.splitlines()
     number, text = 1, lines[0] if lines else ""
     for i, line in enumerate(lines, start=1):
@@ -475,7 +539,30 @@ def _hit(path: str, title: str, body: str, terms: list[str]) -> Hit:
     at = min((p for p in (text.lower().find(t) for t in terms) if p >= 0), default=0)
     start = max(0, at - SNIPPET_RADIUS)
     snippet = text[start : at + SNIPPET_RADIUS].strip()
-    return Hit(path=path, title=title, snippet=snippet, line=number, related_links=[])
+    return Hit(path=path, title=title, snippet=snippet, line=number,
+               summary=summary, section=_section(path, lines, number), score=score, rank=rank,
+               related_links=[])
+
+
+def _section(path: str, lines: list[str], number: int) -> str:
+    """`path > ## heading` for the nearest ATX heading containing line `number`; else `path`.
+
+    The nearest heading is the last one at or above the matched line, so a match under `### 细节`
+    names that section and not every heading above it: the caller needs the one place to read
+    next. A line before the first heading, or a note with no headings, is the whole note. A
+    fenced `#` line is quoted code and never a section — the fence walk is the same one
+    `ark_core.editing._headings` uses for `outline` and `patch`.
+    """
+    found = editing._headings(lines)
+    nearest = None
+    for index, level, title in found:
+        if index + 1 > number:
+            break  # headings are in document order, so every later one is below the line
+        nearest = (level, title)
+    if nearest is None:
+        return path
+    level, title = nearest
+    return f"{path} > {'#' * level} {title}"
 
 
 def register(mcp: MCPServer, config: Config) -> None:
@@ -491,9 +578,14 @@ def register(mcp: MCPServer, config: Config) -> None:
         path hit outranks a body mention. Every word of `query` is required; when that returns
         fewer than `limit` notes, notes matching only some words fill in, best match first.
         `path` limits to a directory or note, `tags` to notes carrying all of them.
-        Each hit has the note's path, title, a snippet and the 1-based line, plus `related_links`:
-        up to a few one-hop outgoing and backlink pointers (path, title, direction) for the top
-        hits, excluding notes already in the results. Read those notes with `read` when needed.
+        Each hit has the note's path, title, a snippet and the 1-based line, plus `summary` (the
+        note's own `summary` property, `null` when it has none), `section` (the heading the line
+        fell under, as `path > ## heading`; just the path above the first heading) and
+        `related_links`: up to a few one-hop outgoing and backlink pointers (path, title,
+        direction) for the top hits, excluding notes already in the results.
+        `score` is how well the note matched and `rank` is the order results are served in: only
+        `rank` is affected by a note's `status`, where an explicit `draft` or `archived` gives
+        way to a finished note of comparable relevance. Read those notes with `read` when needed.
         """
         if not query.strip():
             raise ToolError("query is empty")
