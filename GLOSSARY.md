@@ -107,6 +107,14 @@ _Avoid_: 把回顾笔记当作定时自动产出的当周期实时报表，或�
 生成回顾笔记时可选的组合过滤：`tags`（字符串列表，任务须全部带有，AND 语义）与 `query`（标题与描述的大小写不敏感子串）。参数缺省、`null` 或按 Python `str.isspace()` 规则裁剪后为空白时不约束，聚合与未筛选完全一致；筛选激活时回顾正文带一行「回顾筛选」口径说明。后端以当前 Python runtime 的 `casefold` 为权威；Tasks 视图从现有资源响应取得同 runtime 的 `casefold` 与 `isspace` 规则，在受支持的 Python runtime 下与导出口径一致，不依赖浏览器 Unicode 版本。
 _Avoid_: 把看板侧过滤当作与生成口径并列的第二权威，或给未筛选的回顾脑补筛选条件
 
+**内容哈希**：
+一篇笔记文件原始字节的 SHA-256（64 位小写十六进制；文件不存在时为空串）。`read` 在 `CallToolResult._meta.content_hash` 返回它而正文保持纯净 Markdown；`patch`、`write` 与 `set_props` 的 `expected_hash` 与操作历史的幂等键都采用同一定义，因此不会出现"两个哈希各算一套"。
+_Avoid_: 对解码后的文本、行内容或修改时间求哈希；把 `range` 读到的片段当成整篇的哈希
+
+**内容冲突（VAULT_CONTENT_CONFLICT）**：
+写入带的 `expected_hash` 与笔记当前字节不一致时给出的拒绝：比对在统一写入锁内、于一切 `find` / `heading` / 定位与无变更判断之前完成，因此冲突被如实报成"笔记在我读过之后变了"，而不是被 `find not found` 或 `nothing to change` 掩盖。拒绝时文件字节、工作树与 Git 历史零改动，也不产生用户快照。省略 `expected_hash` 时没有任何比对，行为与旧版本一致。
+_Avoid_: 把冲突当成搜错词或内容已相同；在锁外先比对再写入（检查与落盘之间的窗口正是丢更新的来源）
+
 **确认卡片**：
 agent 要调用不在 `[actions] auto_approve` 名单内的工具（外部写动作）时，Obsidian 聊天面板显示的待确认卡片。用户批准后才执行，拒绝则不执行并告知模型。待确认状态不跨 `ark serve` 重启保留。
 
