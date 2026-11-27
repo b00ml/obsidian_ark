@@ -330,12 +330,14 @@ source = { editable = "packages/ark-core" }
 dependencies = [
     { name = "litellm" },
     { name = "mcp" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "litellm", specifier = ">=1.106.6" },
     { name = "mcp", specifier = ">=2,<3" },
+    { name = "pyyaml", specifier = ">=6.0.0" },
 ]
 
 [[package]]
