@@ -3,3 +3,7 @@ version = "0.1.0"
 requires_ark = "0.1"
 backend = "backend.py:setup"
 frontend = "view.js"
+
+[disclosure]
+capability = "任务清单、今日到期与逾期"
+keywords = ["任务", "待办", "到期", "逾期"]

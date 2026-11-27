@@ -43,5 +43,5 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 
 - 环境：`E:\vibe_coding\ark-v2\accept-vault`（242 篇笔记，204 万字），部署代码 `09a4f16`，启动行哈希校验通过。
 - 首轮常驻层正常显示；确认卡片可暂停并续接；一键撤销可用；会话断点可跨宿主恢复——四项均经用户实机确认通过。
-- 服务端契约核验：31 个工具全部携带 `_meta.ark`（`read` 15 / `vault_write` 15 / `external_write` 1），`read` 的 `_meta` 带 `path` / `total_lines` / `shown_range`。
+- 服务端契约核验：31 个工具全部携带 `_meta.ark`（`read` 15 / `vault_write` 15 / `external_write` 1），`read` 的 `_meta` 带 `path` / `total_lines` / `shown_range` / `content_hash`。
 - 事故与教训：部署重启导致 AstrBot 会话失效，见「已知陷阱」最后一条。

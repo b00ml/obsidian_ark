@@ -257,6 +257,77 @@ async def test_a_folded_collected_article_keeps_its_source_and_title(tmp_path: P
     assert f"原 {len(receipt)} 字符" in rendered  # the original length
 
 
+def outline_receipt(sections: int = 40) -> str:
+    """An `outline` receipt shaped exactly like Core's: the numbers plus the heading tree."""
+    headings = [
+        {
+            "level": 2,
+            "title": f"第 {n} 节",
+            "start_line": 3 * n,
+            "end_line": 3 * n + 2,
+            "char_count": 40,
+        }
+        for n in range(1, sections + 1)
+    ]
+    return json.dumps(
+        {
+            "path": "笔记/方舟计划.md",
+            "total_lines": 319,
+            "content_hash": "9f2c1a7b" + "0" * 56,
+            "frontmatter_keys": [],
+            "summary": None,
+            "headings": headings,
+        },
+        ensure_ascii=False,
+    )
+
+
+def test_an_outline_stub_keeps_the_numbers_a_re_read_needs_and_drops_the_tree():
+    """Folding an outline must not rebuild it: the stub is a pointer with the anchors to aim it."""
+    from ark_agent.projection import stub
+
+    receipt = outline_receipt()
+
+    rendered = stub("mcp__ark-core__outline", {"path": "笔记/方舟计划.md"}, receipt, meta=None)
+
+    assert "已折叠" in rendered
+    assert "笔记/方舟计划.md" in rendered
+    assert "共 319 行" in rendered
+    assert "9f2c1a7b" in rendered  # the content hash, so the next write can pin it
+    # A couple of heading anchors, ranges included, so one `read(range=...)` finds the section.
+    assert "`第 1 节` [3, 5]" in rendered
+    assert "`第 2 节` [6, 8]" in rendered
+    assert "个" in rendered  # how many there are in total
+    # Not a compressed outline: the tail of the tree is gone.
+    assert "第 40 节" not in rendered
+    assert len(rendered) < len(receipt) / 3
+
+
+def test_an_outline_stub_is_the_same_text_every_time():
+    """Determinism is what makes folding free: the same receipt always folds to the same stub."""
+    from ark_agent.projection import stub
+
+    receipt = outline_receipt()
+
+    first = stub("mcp__ark-core__outline", {"path": "笔记/方舟计划.md"}, receipt, meta=None)
+    again = stub("mcp__ark-core__outline", {"path": "笔记/方舟计划.md"}, receipt, meta=None)
+
+    assert first == again
+    # The `mcp__<server>__` prefix only names the tool; the anchors are the same either way.
+    unprefixed = stub("outline", {"path": "笔记/方舟计划.md"}, receipt, meta=None)
+    assert first.splitlines()[1:] == unprefixed.splitlines()[1:]
+
+
+def test_a_receipt_that_is_not_an_outline_falls_back_to_the_generic_anchors():
+    """An outline-shaped request that answered with something else must not crash the stub."""
+    from ark_agent.projection import stub
+
+    rendered = stub("mcp__ark-core__outline", {"path": "笔记/坏.md"}, "not json at all", meta=None)
+
+    assert "已折叠" in rendered
+    assert "笔记/坏.md" in rendered
+
+
 @pytest.mark.anyio
 async def test_a_read_inside_one_turn_stays_whole_until_the_recent_window_passes(
     tmp_path: Path, fake_model

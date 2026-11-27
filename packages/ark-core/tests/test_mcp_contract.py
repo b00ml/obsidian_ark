@@ -39,6 +39,7 @@ REQUIRED_PARAMS = {
     "set_props": {"path", "props"},
     "move": {"src", "dst"},
     "read": {"path"},
+    "outline": {"path"},
     "links": {"path"},
     "search": {"query"},
     "recall": {"query"},
@@ -140,6 +141,19 @@ def test_every_tool_declares_an_object_schema_with_named_properties(ark_server):
     assert not broken, broken
 
 
+def test_patch_edits_items_declare_what_the_batch_needs(ark_server):
+    """Each `edits` item must state `find` and `replace`; only `near_line` is optional.
+
+    A host renders the batch form from this or not at all: an item that accepted a missing
+    `replace` would let a caller emit half an edit and learn about it from a refusal.
+    """
+    schema = catalog(ark_server)["patch"]
+    item = schema["$defs"]["Edit"]
+
+    assert set(item["required"]) == {"find", "replace"}
+    assert set(item["properties"]) == {"find", "replace", "near_line"}
+
+
 def test_every_tool_carries_a_description_a_model_can_choose_from(ark_server):
     """Tool selection is a language task: an empty description is a tool the model cannot pick."""
     thin = [tool.name for tool in ark_server.tools() if not (tool.description or "").strip()]
@@ -156,6 +170,7 @@ def test_every_pinned_tool_answers_a_read_only_probe_without_touching_the_vault(
     """
     probes = {
         "read": {"path": "不存在的笔记.md"},
+        "outline": {"path": "不存在的笔记.md"},
         "links": {"path": "不存在的笔记.md"},
         "search": {"query": "方舟"},
         "recall": {"query": "方舟"},
@@ -252,10 +267,11 @@ def test_every_parameter_a_shared_skill_names_belongs_to_a_published_tool(ark_se
 
     referenced = {
         "write": {"path", "content", "mode"},
-        "patch": {"path", "heading", "content"},
+        "patch": {"path", "heading", "content", "edits"},
         "set_props": {"path", "props"},
         "move": {"src", "dst", "host"},
         "read": {"path", "range"},
+        "outline": {"path"},
         "links": {"path"},
         "search": {"query", "path", "tags", "limit"},
         "recall": {"query", "budget"},

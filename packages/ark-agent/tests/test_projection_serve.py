@@ -13,6 +13,15 @@ from test_operation_isolation_serve import mcp
 NOTE_LINES = 300
 LONG_NOTE = "\n".join(f"第 {i} 行：方舟计划的过程记录，用来验证折叠。" for i in range(1, NOTE_LINES + 1))
 
+#: Long enough that its outline is over the fold threshold on its own: many sections, each with a
+#: title worth anchoring, which is what makes an outline receipt big in the first place.
+HEADED_NOTE = "".join(
+    f"## 第 {section} 节\n\n"
+    + "".join(f"第 {section} 节的第 {line} 行：方舟计划的过程记录。\n" for line in range(1, 9))
+    + "\n"
+    for section in range(1, 30)
+)
+
 
 def toml(api_base: str, *, core_keys: str = "", agent_keys: str = "") -> str:
     """The `toml` argument for `start_serve`.
@@ -100,6 +109,48 @@ def test_a_stale_read_folds_but_the_buffer_and_the_trace_keep_it(
         "stub_states_the_length": True,
         "trace_kept_the_receipt": True,
     }
+
+
+def test_a_stale_outline_receipt_folds_to_its_anchors(start_serve, fake_model, tmp_path):
+    """`outline` is a read whose whole point is its numbers: a stub must keep exactly those.
+
+    An outline of a long note is a large JSON receipt naming every heading. Later turns need the
+    path, the line count, the content hash and a couple of heading anchors - enough to know the
+    shape is already known and to re-read a range - not the whole tree again.
+    """
+    server, _ = setup(
+        start_serve,
+        fake_model,
+        tmp_path,
+        toml_extra="\n[agent]\nfold_char_threshold = 200\n",
+        files={"长笔记.md": HEADED_NOTE},
+    )
+    # Discover the real receipt first, so the stub is judged against the numbers Core published.
+    listed = mcp(server, "outline", {"path": "长笔记.md"})
+    shape = json.loads(listed.content[0].text)
+    assert len(listed.content[0].text) > 200  # over the threshold, so it is foldable at all
+    assert shape["headings"]
+
+    fake_model.script = [
+        tool_call("mcp__ark-core__outline", "c1", path="长笔记.md"),
+        {"content": "看完了结构。"},
+        {"content": "接着说。"},
+    ]
+    run_turn(server, "看下长笔记的结构")
+    run_turn(server, "接着说")
+
+    stub = tool_message(fake_model.requests[-1], "c1")
+    assert "已折叠" in stub
+    assert "长笔记.md" in stub
+    assert f"共 {shape['total_lines']} 行" in stub
+    assert shape["content_hash"][:8] in stub
+    # A couple of heading anchors: enough to aim a `read(range=...)` without rebuilding the tree.
+    anchor = shape["headings"][0]
+    assert anchor["title"] in stub
+    assert f"[{anchor['start_line']}, {anchor['end_line']}]" in stub
+    # The tree itself is gone: the stub is not a compressed outline.
+    assert "第 1 行：方舟计划的过程记录" not in stub
+    assert len(stub) < len(listed.content[0].text)
 
 
 def test_a_write_receipt_is_never_folded(start_serve, fake_model, tmp_path):

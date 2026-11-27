@@ -40,7 +40,7 @@ Python Tau（`huggingface/tau`）可同进程嵌入，是区别于[参考调研]
 - MCP 实际注册结果是 schema 真源。受信注册侧按工具声明 `side_effect`（`read`、`vault_write`、`external_write`）与 `group`（`core`、`ext:<name>`、`plugin:<name>`），通过进程内 Core `list_tools` 的 `_meta["ark"]` 提供。第三方 `mcp.json` 工具归入 `mcp:<server>`，忽略自报注解与元数据。第三方和缺少可信分类的工具按可能有外部副作用处理。
 - 同一契约驱动披露、确认与并发。可信读取与已授权的库内写入可直接执行。外部写默认触发 `ark.pending_action`，包括经 Core 转发的工具。`auto_approve` 仅影响确认，第三方工具仍串行。定时任务按启用时授权，直连 MCP 的外部宿主负责审批。内置采集逐工具分类：读文章和字幕可免确认，启动转写会创建任务，应单独分类，排除只读并发和自动重放。
 - 超过工具量阈值时，Core 基础工具与本地元工具常驻，扩展按权威归属披露，URL、BV 号与显式 Skill 可预挂已可用组。共享 Skill 的联动用字符串 `metadata.ark_toolsets` 表达，验证外部宿主兼容。模型可调用 `ark_enable_toolset` 激活组，下一步同步更新 schema 和执行集合，调用时复核可用性与权限。已加载 Skill 正文驻留系统具名段，工具消息保留回执。少量工具可全量挂载。
-- Core 消歧 `search`、`recall`、`search_memory` 和 `patch`、`write`，错误区分无数据、输入错误、冲突、拒绝、依赖故障或结果未知，并提示合法下一步。`read` 的 `content[0].text` 保持原始 Markdown 切片，`CallToolResult._meta` 提供 `path`、`total_lines`、`shown_range`。自带 Agent 渲染行号导航和折叠存根。验证插件按原样读取、空文件、行段边界。外部宿主是否显示元数据由实机确认。
+- Core 消歧 `search`、`recall`、`search_memory` 和 `patch`、`write`，错误区分无数据、输入错误、冲突、拒绝、依赖故障或结果未知，并提示合法下一步。`read` 的 `content[0].text` 保持原始 Markdown 切片，`CallToolResult._meta` 提供 `path`、`total_lines`、`shown_range` 与 `content_hash`（整篇文件原始字节的 SHA-256，与 `range` 无关）。`patch`、`write`（`overwrite` / `append`）与 `set_props` 接受可选 `expected_hash`：比对在写入锁内、一切 `find` / `heading` / 定位与无变更判断之前执行，不匹配则以 `VAULT_CONTENT_CONFLICT:` 开头拒绝且零写入、零快照——并发冲突不会被误报成 `find not found`。自带 Agent 渲染行号导航和折叠存根。验证插件按原样读取、空文件、行段边界。外部宿主是否显示元数据由实机确认。
 
 ### 2.3 上下文、会话记录与本地 Trace（Q4、Q11）
 
