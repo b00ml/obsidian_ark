@@ -84,6 +84,17 @@ parent: null
 
 发现位置为仓库 `plugins/<name>/` 和 `~/.ark/plugins/<name>/`。未启用的插件只读声明，不执行代码；重名不会覆盖。声明示例见 `plugins/tasks/ark-plugin.toml`：`name` 必须匹配目录，`version` 为三段版本号，`requires_ark = "0.1"` 指当前草案接口版本，`backend = "backend.py:setup"` 与 `frontend = "view.js"` 可以只声明一项。额外公开文件须列在 `assets` 数组；目录外路径不允许。
 
+可选 `[disclosure]` 段让插件自述其工具组，供自带 Agent 的渐进披露使用（插件名、能力简介与触发词都不需要在 `ark-agent` 源码里登记）：
+
+```toml
+[disclosure]
+capability = "任务清单、今日到期与逾期"   # 必填，非空字符串：摘要行里的一句话
+keywords = ["任务", "待办", "到期", "逾期"]  # 必填，非空字符串列表：首轮出现任一即预挂载
+patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：首轮命中即预挂载
+```
+
+发现阶段即校验字段类型与正则可编译性；任一不合规（缺 `capability`、`keywords` 为空、未知键、非法正则）把该插件标为清单错误，其余插件与服务照常启动。省略 `[disclosure]` 的插件完全向后兼容：它照常出现在摘要里，只是只有通用组名；它的工具仅靠既有 `url` 参数信号预挂载。内置采集扩展（`ark-bili`、`ark-article`）的等价声明在受信注册侧 `ark_core/extensions.py`，不写在扩展清单里。外部 `mcp.json` 服务自报的任何 `_meta`（含 `disclosure`）一律不可信、被完全忽略。
+
 后端入口为 `setup(ctx)`：
 
 - `ctx.vault.paths()/relative/read/write/set_props`：只能读写本插件数据目录内的 Markdown。`paths()` 列出目录内笔记的 vault 相对路径（用于打开与展示）；`read`、`write`、`set_props` 的 `path` 是本插件目录内的相对路径；`write` 与 `set_props` 返回写入笔记的 vault 相对路径（前端展示直接用它，不要反拼数据目录前缀）；`relative()` 把 vault 相对路径转成插件相对路径。写入走 Core 路径守卫，必须在操作作用域内发生（工具、HTTP、调度回调自动具备），来源记为 `plugin:<name>`。
