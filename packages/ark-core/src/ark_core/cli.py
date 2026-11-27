@@ -93,9 +93,32 @@ def main(argv: list[str] | None = None) -> None:
     sessions_prune = sessions_sub.add_parser("prune", help="delete all but the newest sessions")
     sessions_prune.add_argument("--keep", type=int, default=200)
     sessions_prune.add_argument("--vault", type=Path, default=Path("."))
+    inspect_parser = sub.add_parser(
+        "inspect", help="probe a running service the way a host does: tools, one call, the SSE stream")
+    inspect_sub = inspect_parser.add_subparsers(dest="inspect_command", required=True)
+    inspect_tools = inspect_sub.add_parser("tools", help="published tools with their trusted contract")
+    inspect_tools.add_argument("--vault", type=Path, default=Path("."))
+    inspect_call = inspect_sub.add_parser("call", help="call one tool; prints the result and _meta")
+    inspect_call.add_argument("tool", help="tool name as the service publishes it, e.g. read")
+    inspect_call.add_argument("arguments", nargs="*", help="key=value pairs; values read as JSON")
+    inspect_call.add_argument("--vault", type=Path, default=Path("."))
+    inspect_stream = inspect_sub.add_parser("stream", help="one turn's SSE skeleton")
+    inspect_stream.add_argument("prompt", help="what to say to the agent")
+    inspect_stream.add_argument("--session", default=None, help="reuse a session id")
+    inspect_stream.add_argument("--vault", type=Path, default=Path("."))
     args = parser.parse_args(argv)
     if args.command == "init":
         init_vault(Path.cwd())
+        return
+    if args.command == "inspect":
+        from ark_core import inspect_cli
+
+        if args.inspect_command == "tools":
+            inspect_cli.show_tools(args.vault)
+        elif args.inspect_command == "call":
+            inspect_cli.call_tool(args.vault, args.tool, args.arguments)
+        else:
+            inspect_cli.show_stream(args.vault, args.prompt, args.session)
         return
     if args.command == "trace":
         _trace(args)

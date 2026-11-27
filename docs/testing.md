@@ -5,13 +5,15 @@
 在仓库根目录运行（本机全局 Python 的 `mcp` 太旧，直接 `python -m pytest` 会报 `ImportError: cannot import name 'Client' from 'mcp'`，必须经 uv）：
 
 ```bash
-python -m uv run --all-packages --group dev python -m pytest packages -q --no-header -p no:cacheprovider
+python -m uv run --all-packages --group dev python -m pytest packages
 ```
 
+`-q --no-header -p no:cacheprovider` 已是 `pyproject.toml` 的 `addopts`，不必手打。
+
 - 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。
-- **全量请加 `-n 8` 并行**（`pytest-xdist` 已是 dev 依赖）：1084 个用例从约 2 小时降到 **约 28 分钟**。每个用例都用临时 vault 和随机端口，互不干扰；实测 8 个 worker 稳定。命令：
+- **全量请加 `-n 8` 并行**（`pytest-xdist` 已是 dev 依赖）：1088 个用例串行约 2 小时，并行 **约 28 分钟**。每个用例都用临时 vault 和随机端口，互不干扰；`-n` 故意不放进 `addopts`——并行会改变失败的面貌，是一次决定而非默认。命令：
   ```bash
-  python -m uv run --all-packages --group dev python -m pytest packages -q --no-header -p no:cacheprovider -n 8
+  python -m uv run --all-packages --group dev python -m pytest packages -n 8
   ```
 - 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件（单文件不必并行）。
 - 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --group dev --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。**反过来也要注意**：不带 `--extra transcribe` 的 `uv sync` 会把转写依赖（`numpy`、`onnxruntime`、`yt-dlp` 等）从环境里移除，之后跑 ark-bili 会走"依赖不可用"的分支。改完 `pyproject.toml` 需要重新同步时，带上这个 extra。
@@ -129,6 +131,19 @@ python -m uv run --all-packages --group dev python evals/gate.py
 `git push` 前的门禁由钩子跑：`python scripts/install-git-hooks.py` 装一次（`.git/hooks` 不进版本库），之后每次 push 自动跑 `gate.py --only loop`；`ARK_SKIP_EVALS=1` 或 `git push --no-verify` 可跳过。用 pre-commit 的话，`.pre-commit-config.yaml` 里的 `eval-gate`（`stages: [pre-push]`）等价。CI 的 `evals` job 见 `.github/workflows/test.yml`。
 
 观测一侧：vault 的 `ark.toml` 里 `[core] trace = "summary" | "full"` 会为每轮写一条完整轨迹，用 `python -m ark_core trace list` / `show <turn_id>` 回放（`docs/eval-loops.md`）。
+
+### 对着运行中的服务排查：`ark inspect`
+
+需要知道"这个服务到底发布了什么、一次调用真的返回什么"时，用它而不是现写一个 MCP 客户端——`_meta` 的层位、SSE 的事件名这类细节，现写脚本每次都要重新踩一遍。
+
+```bash
+ark inspect tools                                  # 每个工具 + 它的受信契约（组、副作用、是否弹确认）
+ark inspect call read path=收件箱.md               # 一次调用：结果正文与结果自带的 _meta
+ark inspect call read path=收件箱.md range=[2,3]   # 参数值是 JSON，列表/数字按原类型传
+ark inspect stream "你好"                          # 一轮的 SSE 事件骨架（只印 ark.* 事件）
+```
+
+三个容易踩的点，`inspect` 已经处理：工具的契约在 `_meta.ark`；**工具结果自带的 `_meta` 在 `CallToolResult.meta` 顶层**（不是嵌套在 `ark` 下，与传输层的 `io.modelcontextprotocol/serverInfo` 平级）；`checkpoint` 之类工具的 `thread` 名只接受 `a-z 0-9 - _`。
 
 ### 无密钥基线：语料剖析与离线检索
 

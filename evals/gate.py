@@ -63,10 +63,17 @@ MIN_TWO_CHAR_HIT_RATE = 0.95
 
 
 def load_local_env(path: Path = LOCAL_ENV) -> list[str]:
-    """Read ``KEY=VALUE`` pairs from an untracked ``.env.eval`` without overriding the shell."""
+    """Read ``KEY=VALUE`` pairs from an untracked ``.env.eval`` without overriding the shell.
+
+    A key pasted into the wrong field is a likely mistake - `ARK_CHAT_API_BASE=<sk-...>` reads as
+    a base URL to this function while the provider key stays empty, and the gate then reports "no
+    provider API key", sending the reader after a missing key they actually pasted. A base-URL
+    field whose value looks like a secret is therefore reported by name, at the point it is read.
+    """
     if not path.is_file():
         return []
     loaded = []
+    misplaced = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -76,9 +83,17 @@ def load_local_env(path: Path = LOCAL_ENV) -> list[str]:
         if key.startswith("export "):
             key = key[len("export ") :].strip()
         value = value.strip().strip('"').strip("'")
+        if value.startswith("sk-") and key.upper().endswith(("API_BASE", "_BASE", "URL")):
+            misplaced.append(key)
         if key and key not in os.environ:
             os.environ[key] = value
             loaded.append(key)
+    for key in misplaced:
+        print(
+            f"warning: {path.name} sets {key} to something that looks like an API key, not a URL. "
+            f"A provider key belongs in DEEPSEEK_API_KEY / OPENAI_API_KEY; check the field.",
+            file=sys.stderr,
+        )
     return loaded
 
 

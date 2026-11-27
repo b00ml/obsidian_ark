@@ -14,3 +14,8 @@ dev = ["pytest>=8", "pytest-xdist>=3.6", "pyyaml==6.0.3", "ruff>=0.9"]
 [tool.ruff.lint]
 select = ["F", "B", "E9", "W6"]
 ignore = ["B905"]
+
+[tool.pytest.ini_options]
+# The flags every run needs. `-n` stays off: parallel changes how a failure surfaces, so opting
+# into it is a decision (`-n 8` for the full suite, see docs/testing.md), not a default.
+addopts = "-q --no-header -p no:cacheprovider"

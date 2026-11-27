@@ -8,7 +8,11 @@
 
 ### Tests
 
-运行、修改或新增测试前读取 `docs/testing.md`；全量约 25 分钟，须放后台。
+运行、修改或新增测试前读取 `docs/testing.md`（命令、并行与耗时都在那里）。
+
+### Live vault
+
+真实 vault（如 `E:\vibe_coding\ark-v2\accept-vault`）是**用户的数据目录**，不是代码仓库：里面常有未提交的笔记编辑，没有任何备份。只删除你明确创建的路径；`git checkout -- .`、`reset --hard`、`clean` 一律不用，它们会静默丢掉用户的改动。需要清理时先 `git status` 逐条看清楚，再只针对自己的文件下手。
 
 ### Evals
 
