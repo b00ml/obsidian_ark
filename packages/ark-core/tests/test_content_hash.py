@@ -146,3 +146,135 @@ def test_patch_without_expected_hash_keeps_working_on_a_note_that_changed(ark_se
 
     assert "第三行：风险与对策" in read(ark_server.vault, rel)
     assert "旁处新增的一行。" in read(ark_server.vault, rel)
+
+
+# --- `write` ------------------------------------------------------------------------------
+
+
+def overwrite_elsewhere(vault, rel: str, text: str) -> None:
+    """Someone else rewrites the note after the caller read it."""
+    (vault / rel).write_text(text, encoding="utf-8", newline="\n")
+
+
+def test_overwrite_with_a_stale_expected_hash_is_refused_without_trace(ark_server):
+    rel = "收件箱.md"
+    stale = content_hash(ark_server, rel)
+    overwrite_elsewhere(ark_server.vault, rel, "# 收件箱\n\n别处加的内容。\n")
+
+    assert_conflict_without_trace(
+        ark_server, "write", path=rel, content="# 收件箱\n\n我的覆盖。\n", mode="overwrite", expected_hash=stale
+    )
+
+    assert read(ark_server.vault, rel) == "# 收件箱\n\n别处加的内容。\n"
+
+
+def test_append_with_a_stale_expected_hash_is_refused_without_trace(ark_server):
+    rel = "收件箱.md"
+    stale = content_hash(ark_server, rel)
+    overwrite_elsewhere(ark_server.vault, rel, "# 收件箱\n\n别处加的内容。\n")
+
+    assert_conflict_without_trace(
+        ark_server, "write", path=rel, content="- 我的追加\n", mode="append", expected_hash=stale
+    )
+
+    assert read(ark_server.vault, rel) == "# 收件箱\n\n别处加的内容。\n"
+
+
+def test_append_with_a_matching_expected_hash_appends_as_usual(ark_server):
+    rel = "收件箱.md"
+    fresh = content_hash(ark_server, rel)
+
+    ark_server.text("write", path=rel, content="- 新条目\n", mode="append", expected_hash=fresh)
+
+    assert read(ark_server.vault, rel) == "# 收件箱\n\n待整理。\n- 新条目\n"
+    assert subjects(ark_server.vault)[0] == f"ark(unknown): write {rel}"
+
+
+def test_create_that_names_an_expected_hash_is_a_parameter_error(ark_server):
+    rel = "笔记/新想法.md"
+    files, log = vault_files(ark_server.vault), subjects(ark_server.vault)
+
+    result = ark_server.call(
+        "write", path=rel, content="# 新想法\n", mode="create", expected_hash=bytes_hash(ark_server.vault, "收件箱.md")
+    )
+
+    assert result.is_error
+    message = tool_message(result)
+    assert not message.startswith("VAULT_CONTENT_CONFLICT:")  # a parameter error, not a conflict
+    assert "expected_hash" in message and "create" in message
+    assert not (ark_server.vault / rel).exists()
+    assert vault_files(ark_server.vault) == files
+    assert subjects(ark_server.vault) == log
+
+
+def test_write_without_expected_hash_keeps_working_on_a_note_that_changed(ark_server):
+    rel = "收件箱.md"
+    overwrite_elsewhere(ark_server.vault, rel, "# 收件箱\n\n别处加的内容。\n")
+
+    ark_server.text("write", path=rel, content="- 追加\n", mode="append")
+
+    assert read(ark_server.vault, rel) == "# 收件箱\n\n别处加的内容。\n- 追加\n"
+
+
+# --- `set_props` --------------------------------------------------------------------------
+
+
+def test_set_props_with_a_stale_expected_hash_is_refused_without_trace(ark_server):
+    rel = "收件箱.md"
+    stale = content_hash(ark_server, rel)
+    overwrite_elsewhere(ark_server.vault, rel, "# 收件箱\n\n别处加的内容。\n")
+
+    assert_conflict_without_trace(ark_server, "set_props", path=rel, props={"status": "done"}, expected_hash=stale)
+
+    assert read(ark_server.vault, rel) == "# 收件箱\n\n别处加的内容。\n"
+
+
+def test_set_props_with_a_matching_expected_hash_sets_the_property(ark_server):
+    rel = "收件箱.md"
+    fresh = content_hash(ark_server, rel)
+
+    ark_server.text("set_props", path=rel, props={"status": "done"}, expected_hash=fresh)
+
+    assert read(ark_server.vault, rel) == '---\nstatus: done\n---\n# 收件箱\n\n待整理。\n'
+    assert subjects(ark_server.vault)[0] == f"ark(unknown): set_props {rel}"
+
+
+def test_set_props_without_expected_hash_keeps_working_on_a_note_that_changed(ark_server):
+    rel = "收件箱.md"
+    overwrite_elsewhere(ark_server.vault, rel, "# 收件箱\n\n别处加的内容。\n")
+
+    ark_server.text("set_props", path=rel, props={"status": "done"})
+
+    assert read(ark_server.vault, rel) == '---\nstatus: done\n---\n# 收件箱\n\n别处加的内容。\n'
+
+
+# --- two writers holding the same hash ----------------------------------------------------
+
+
+def test_two_writers_with_one_shared_hash_leave_exactly_one_edit(ark_server):
+    """Both callers read the same version; the lock decides, and the loser is refused.
+
+    The check and the write are one critical section, so one of the two must find the note
+    changed by the other. Without that, both compare equal and the second silently overwrites
+    the first - the exact lost-update the ticket forbids.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    rel = "笔记/方舟计划.md"
+    shared = content_hash(ark_server, rel)
+    log_before = subjects(ark_server.vault)
+
+    def edit(i: int):
+        return ark_server.call(
+            "patch", path=rel, find="第三行：风险", replace=f"第三行：风险-{i}", expected_hash=shared
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(edit, range(2)))
+
+    errors = [r for r in results if r.is_error]
+    assert len(errors) == 1, [r.content for r in results]
+    assert tool_message(errors[0]).startswith("VAULT_CONTENT_CONFLICT:")
+    note = read(ark_server.vault, rel)
+    assert note.count("第三行：风险") == 1, note  # the winner's edit, and only it
+    assert len(subjects(ark_server.vault)) == len(log_before) + 1  # one edit, one commit
