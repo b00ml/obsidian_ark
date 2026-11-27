@@ -3,3 +3,7 @@ version = "0.1.0"
 requires_ark = "0.1"
 backend = "backend.py:setup"
 frontend = "view.js"
+
+[disclosure]
+capability = "把链接提交到共享采集列表并查询处理状态"
+keywords = ["采集", "收藏", "加入 Collect"]

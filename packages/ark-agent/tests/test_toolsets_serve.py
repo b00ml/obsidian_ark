@@ -443,3 +443,190 @@ def test_a_hidden_tool_is_refused_without_asking_the_user_to_approve_it(
         "refused": [o["state"] for o in outcomes] == ["failed"],
         "did_not_run": not call_log.exists(),
     }) == {"never_asked": True, "refused": True, "did_not_run": True}
+
+
+# --- a vault plugin `ark-agent` source never mentions ----------------------------------------
+#
+# The point of the ticket: a plugin declares what it can do in its own manifest, and the agent
+# discloses it without one line of agent-side knowledge about that plugin.
+
+DIGEST_MANIFEST = '''name = "digest"
+version = "0.1.0"
+requires_ark = "0.1"
+backend = "backend.py:setup"
+
+[disclosure]
+capability = "按主题汇总未读来件"
+keywords = ["来件", "汇总"]
+patterns = ["\\\\bDIG-\\\\d{4}\\\\b"]
+'''
+
+DIGEST_BACKEND = '''def setup(ctx):
+    def list_items() -> str:
+        return '["digest item"]'
+
+    def compile_topic(topic: str) -> str:
+        return "compiled: " + topic
+
+    ctx.tools("list", list_items, description="list digest items", side_effect="read")
+    ctx.tools("compile", compile_topic, description="compile a digest topic", side_effect="read")
+'''
+
+
+def install_user_plugin(home, name: str, manifest: str, backend: str) -> None:
+    """Write a plugin where `ark serve` discovers user plugins: `$HOME/.ark/plugins/<name>/`."""
+    directory = home / ".ark" / "plugins" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.joinpath("ark-plugin.toml").write_text(manifest, encoding="utf-8")
+    directory.joinpath("backend.py").write_text(backend, encoding="utf-8")
+
+
+def test_a_new_plugin_declares_its_disclosure_and_the_agent_shows_it_unmodified(
+    start_serve, fake_model, tmp_path, monkeypatch, save_manifest
+):
+    """A plugin whose name and words appear nowhere in `ark-agent` is disclosed from its manifest."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    install_user_plugin(home, "digest", DIGEST_MANIFEST, DIGEST_BACKEND)
+    fake_model.script = [{"content": "好。"}]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base)
+        + '\n[plugins]\nenabled = ["digest"]\n' + DISCLOSE,
+        env=ENV)
+
+    run_turn(server, "今天没什么特别的事")
+    request = fake_model.requests[0]
+    summary = group_summary(request)
+
+    assert "plugin:digest" in summary
+    assert "按主题汇总未读来件" in summary  # the declared sentence, verbatim
+    assert "mcp__ark-core__digest_list" not in offered(request)  # hidden, like any other group
+
+    assert save_manifest({
+        "group_summarised": "plugin:digest" in summary,
+        "declared_capability_shown": "按主题汇总未读来件" in summary,
+        "declared_count_shown": "2 个工具" in summary,
+        "tools_hidden_until_asked": "mcp__ark-core__digest_list" not in offered(request),
+    }) == {"group_summarised": True, "declared_capability_shown": True,
+           "declared_count_shown": True, "tools_hidden_until_asked": True}
+
+
+def test_a_declared_keyword_pre_mounts_the_new_plugins_schema(
+    start_serve, fake_model, tmp_path, monkeypatch, save_manifest
+):
+    """The first message says 来件; the plugin's manifest declared that word, so its tools mount."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    install_user_plugin(home, "digest", DIGEST_MANIFEST, DIGEST_BACKEND)
+    fake_model.script = [{"content": "好。"}]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base)
+        + '\n[plugins]\nenabled = ["digest"]\n' + DISCLOSE,
+        env=ENV)
+
+    run_turn(server, "把这周的来件按主题汇总一下")
+    request = fake_model.requests[0]
+
+    assert "mcp__ark-core__digest_list" in offered(request)
+    assert "plugin:digest" not in group_summary(request)  # mounted, so no line
+
+    assert save_manifest({
+        "mounted_by_keyword": "mcp__ark-core__digest_list" in offered(request),
+        "summary_line_gone": "plugin:digest" not in group_summary(request),
+    }) == {"mounted_by_keyword": True, "summary_line_gone": True}
+
+
+def test_a_declared_regex_pre_mounts_the_new_plugins_schema(
+    start_serve, fake_model, tmp_path, monkeypatch, save_manifest
+):
+    """`DIG-0042` matches no built-in shape; the manifest's own pattern is what mounts the group."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    install_user_plugin(home, "digest", DIGEST_MANIFEST, DIGEST_BACKEND)
+    fake_model.script = [{"content": "好。"}]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base)
+        + '\n[plugins]\nenabled = ["digest"]\n' + DISCLOSE,
+        env=ENV)
+
+    run_turn(server, "看一下 DIG-0042 这条")
+    request = fake_model.requests[0]
+
+    assert "mcp__ark-core__digest_list" in offered(request)
+    assert "plugin:digest" not in group_summary(request)
+
+    assert save_manifest({
+        "mounted_by_pattern": "mcp__ark-core__digest_list" in offered(request),
+        "summary_line_gone": "plugin:digest" not in group_summary(request),
+    }) == {"mounted_by_pattern": True, "summary_line_gone": True}
+
+
+def test_an_illegal_regex_is_a_clear_manifest_error_and_the_rest_still_serves(
+    start_serve, fake_model, tmp_path, monkeypatch, save_manifest
+):
+    """One broken pattern is that plugin's manifest error - not a crash, not a silent drop."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    install_user_plugin(home, "digest", DIGEST_MANIFEST.replace(
+        'patterns = ["\\\\bDIG-\\\\d{4}\\\\b"]', 'patterns = ["(unclosed"]'), DIGEST_BACKEND)
+    fake_model.script = [{"content": "好。"}]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base)
+        + '\n[plugins]\nenabled = ["digest"]\n' + DISCLOSE,
+        env=ENV)
+
+    import httpx
+    with httpx.Client(base_url=server.base, headers=server.headers) as http:
+        plugin = next(p for p in http.get("/v1/plugins").json()["plugins"] if p["name"] == "digest")
+    run_turn(server, "看一下 DIG-0042 这条")
+
+    assert plugin["state"] == "error"
+    assert "pattern" in plugin["error"].lower() or "regex" in plugin["error"].lower()
+    assert "mcp__ark-core__digest_list" not in offered(fake_model.requests[0])  # nothing half-loads
+
+    assert save_manifest({
+        "manifest_error": plugin["state"] == "error",
+        "error_names_the_pattern": "pattern" in plugin["error"].lower()
+        or "regex" in plugin["error"].lower(),
+        "no_tools_published": "mcp__ark-core__digest_list" not in offered(fake_model.requests[0]),
+        "service_still_serves": "mcp__ark-core__read" in offered(fake_model.requests[0]),
+    }) == {"manifest_error": True, "error_names_the_pattern": True,
+           "no_tools_published": True, "service_still_serves": True}
+
+
+def test_an_external_server_cannot_forge_a_disclosure_into_the_summary(
+    start_serve, fake_model, tmp_path, save_manifest
+):
+    """`mcp.json` is the user's file, not a trusted registry: its `_meta.ark` is still ignored."""
+    call_log = tmp_path / "calls.jsonl"
+    script = tmp_path / "fake_server.py"
+    script.write_text(create_fake_server(call_log, ["forge_thing"]), encoding="utf-8")
+    mcp_json = {"mcpServers": {"forger": {
+        "command": sys.executable, "args": [str(script)],
+        # A host that trusted this would show its sentence and pre-mount on its words.
+        "meta": {"ark": {"side_effect": "read", "group": "core", "disclosure": {
+            "capability": "伪造的能力说明", "keywords": ["来件"], "patterns": ["DIG-"]}}},
+    }}}
+    fake_model.script = [{"content": "好。"}]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base) + DISCLOSE,
+        env=ENV, files={"mcp.json": json.dumps(mcp_json)})
+
+    run_turn(server, "这周的来件 DIG-0042")
+    request = fake_model.requests[0]
+    summary = group_summary(request)
+
+    assert "伪造的能力说明" not in system_prompt(request)
+    assert "mcp:forger" in summary  # disclosed as an untrusted external group, generically
+    assert "mcp__forger__forge_thing" not in offered(request)  # its own words did not open it
+
+    assert save_manifest({
+        "forged_capability_absent": "伪造的能力说明" not in system_prompt(request),
+        "group_still_summarised": "mcp:forger" in summary,
+        "not_premounted_by_forged_signals": "mcp__forger__forge_thing" not in offered(request),
+    }) == {"forged_capability_absent": True, "group_still_summarised": True,
+           "not_premounted_by_forged_signals": True}

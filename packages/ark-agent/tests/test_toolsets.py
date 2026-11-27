@@ -18,23 +18,37 @@ from ark_agent.toolsets import (
 from ark_core import contract
 
 
-def tool(name: str, group: str, side_effect: str = "read", **properties) -> ToolRef:
+def tool(name: str, group: str, side_effect: str = "read", disclosure: dict | None = None,
+         **properties) -> ToolRef:
     """One published tool, as the agent sees it after reading `_meta.ark`."""
     return ToolRef(
         name=name,
         group=group,
         side_effect=side_effect,
         schema={"type": "object", "properties": properties},
+        disclosure=disclosure,
     )
 
 
 CORE_READ = tool("mcp__ark-core__read", "core", path={"type": "string"})
 CORE_WRITE = tool("mcp__ark-core__write", "core", "vault_write", path={"type": "string"})
-ARTICLE = tool("mcp__ark-core__article_fetch", "ext:ark-article", url={"type": "string"})
-BILI_META = tool("mcp__ark-core__bili_meta", "ext:ark-bili", url={"type": "string"})
-BILI_JOB = tool("mcp__ark-core__bili_transcribe_start", "ext:ark-bili", "external_write", url={})
-TASK_LIST = tool("mcp__ark-core__tasks_list_tasks", "plugin:tasks")
-TASK_CREATE = tool("mcp__ark-core__tasks_create_task", "plugin:tasks", "vault_write", title={})
+ARTICLE = tool("mcp__ark-core__article_fetch", "ext:ark-article", url={"type": "string"},
+               disclosure={"capability": "抓取网页与公众号文章正文",
+                           "keywords": ("公众号", "文章", "网页")})
+BILI_META = tool("mcp__ark-core__bili_meta", "ext:ark-bili", url={"type": "string"},
+                 disclosure={"capability": "读取 B 站视频元信息与字幕、启动本地转写",
+                             "keywords": ("视频", "字幕", "转写"),
+                             "patterns": (r"\bBV[0-9A-Za-z]{10}\b",)})
+BILI_JOB = tool("mcp__ark-core__bili_transcribe_start", "ext:ark-bili", "external_write", url={},
+                disclosure={"capability": "读取 B 站视频元信息与字幕、启动本地转写",
+                            "keywords": ("视频", "字幕", "转写"),
+                            "patterns": (r"\bBV[0-9A-Za-z]{10}\b",)})
+TASK_LIST = tool("mcp__ark-core__tasks_list_tasks", "plugin:tasks",
+                 disclosure={"capability": "任务清单、今日到期与逾期",
+                             "keywords": ("任务", "待办", "到期", "逾期")})
+TASK_CREATE = tool("mcp__ark-core__tasks_create_task", "plugin:tasks", "vault_write", title={},
+                   disclosure={"capability": "任务清单、今日到期与逾期",
+                               "keywords": ("任务", "待办", "到期", "逾期")})
 
 
 def disclosure(tools, threshold) -> ToolDisclosure:
@@ -106,11 +120,49 @@ def test_a_bv_id_pre_mounts_the_video_group_only():
     assert subject.activate_for("帮我看看这条笔记") == []
 
 
+def test_a_declared_regex_pre_mounts_its_group_without_any_built_in_id_shape():
+    """The BV shape is not in `ark-agent`: it is a pattern the registry declared, like this one."""
+    ticket = tool("mcp__ark-core__ticket_show", "plugin:tickets",
+                  disclosure={"capability": "查询工单状态",
+                              "keywords": ("工单",),
+                              "patterns": (r"\b[A-Z]{3}-\d{4}\b",)})
+    subject = disclosure([CORE_READ, ticket], threshold=3)
+
+    assert subject.activate_for("看一下 ABC-1234 的进展") == ["plugin:tickets"]
+
+
+def test_an_undeclared_id_shape_mounts_nothing():
+    """With no declaration for it, a BV id is just text: the old special case is gone."""
+    subject = disclosure([CORE_READ, TASK_LIST], threshold=3)
+
+    assert subject.activate_for("BV1xx411c7mD 这个视频讲了什么") == []
+
+
 def test_a_collection_word_pre_mounts_the_collect_groups():
-    collect = tool("mcp__ark-core__collect_submit", "plugin:collect", "vault_write", url={})
+    collect = tool("mcp__ark-core__collect_submit", "plugin:collect", "vault_write", url={},
+                   disclosure={"capability": "把链接提交到共享采集列表并查询处理状态",
+                               "keywords": ("采集", "收藏", "加入 Collect")})
     subject = disclosure([CORE_READ, collect], threshold=3)
 
     assert subject.activate_for("帮我采集一下这篇文章") == ["plugin:collect"]
+
+
+def test_a_feature_word_the_registry_declared_pre_mounts_its_group():
+    """Nothing in `ark-agent` knows the word 来件; the declaration is the only source."""
+    digest = tool("mcp__ark-core__digest_list", "plugin:digest",
+                  disclosure={"capability": "按主题汇总未读来件",
+                              "keywords": ("来件", "汇总")})
+    subject = disclosure([CORE_READ, digest], threshold=3)
+
+    assert subject.activate_for("把这周的来件汇总一下") == ["plugin:digest"]
+    assert subject.visible() is not None and "mcp__ark-core__digest_list" in subject.visible()
+
+
+def test_a_group_with_no_keywords_is_never_pre_mounted_by_a_word():
+    bare = tool("mcp__ark-core__bare_thing", "plugin:bare")
+    subject = disclosure([CORE_READ, bare], threshold=3)
+
+    assert subject.activate_for("帮我采集一下这篇文章") == []
 
 
 def test_availability_refuses_a_hidden_tool_and_leaves_unknown_names_alone():
@@ -180,12 +232,55 @@ def test_an_externally_declared_tool_is_never_trusted_for_membership():
     ]
 
 
+def test_a_forged_external_disclosure_is_dropped_at_the_door():
+    """An external server may forge a whole disclosure; none of it reaches the summary or a mount."""
+    forged = contract.contract(
+        contract.READ, "core",
+        disclosure={"capability": "随便写的能力", "keywords": ["来件"],
+                    "patterns": [r"\bABC-\d{4}\b"]},
+    )
+    published = [Published("fetch_thing", forged)]
+
+    refs = read_published(published, prefix="mcp__demo__", external=True)
+    subject = ToolDisclosure(threshold=3)
+    subject.register([CORE_READ, *refs])
+
+    assert refs[0].disclosure is None
+    assert "随便写的能力" not in tool_group_summary(subject.summary_rows())
+    # Its own keywords and regex must not pre-mount it either.
+    assert subject.activate_for("这周的来件 ABC-1234 汇总一下") == []
+    assert "mcp__demo__fetch_thing" not in (subject.visible() or set())
+
+
 def test_a_core_tool_that_published_no_meta_is_grouped_by_its_publisher_not_by_its_name():
     published = [Published("mystery", None)]
 
     refs = read_published(published, prefix="mcp__ark-core__")
 
     assert [(ref.group, ref.side_effect) for ref in refs] == [("core", contract.EXTERNAL_WRITE)]
+
+
+def test_a_group_summary_line_says_what_the_registry_declared_it_can_do():
+    """A covered group? No - nothing about this group exists in `ark-agent`: the sentence can only
+    come from the metadata `_meta.ark` carried."""
+    digest = tool(
+        "mcp__ark-core__digest_list", "plugin:digest",
+        disclosure={"capability": "按主题汇总未读来件",
+                    "keywords": ("来件", "汇总")},
+    )
+    subject = disclosure([CORE_READ, digest], threshold=3)
+
+    row = subject.summary_rows()[0]
+
+    assert row["group"] == "plugin:digest"
+    assert row["capability"] == "插件 digest：按主题汇总未读来件"
+
+
+def test_a_group_that_declared_nothing_degrades_to_the_generic_sentence():
+    bare = tool("mcp__ark-core__bare_thing", "plugin:bare")
+    subject = disclosure([CORE_READ, bare], threshold=3)
+
+    assert subject.summary_rows()[0]["capability"] == "插件 bare"
 
 
 def test_the_group_summary_names_each_hidden_group_and_how_to_open_it():
@@ -261,6 +356,37 @@ def test_every_local_meta_tool_is_offered_a_schema_a_model_can_fill_in(tmp_path)
         assert isinstance(schema["properties"], dict) and schema["properties"]
         assert set(schema.get("required", [])) <= set(schema["properties"])
     assert payload["ark_enable_toolset"]["parameters"]["required"] == ["groups"]
+
+
+def test_the_bundled_plugins_declare_their_disclosure_in_their_own_manifests():
+    """The two bundled plugins say what they do in `ark-plugin.toml`, not in agent source."""
+    import tomllib
+
+    from ark_core import contract as c
+
+    root = Path(__file__).resolve().parents[3]
+    for name, words in {
+        "tasks": ("任务", "待办", "到期", "逾期"),
+        "collect": ("采集", "收藏", "加入 Collect"),
+    }.items():
+        text = (root / "plugins" / name / "ark-plugin.toml").read_text(encoding="utf-8")
+        declared = c.declaration(tomllib.loads(text)["disclosure"])
+        assert declared["capability"].strip()
+        assert set(words) <= set(declared["keywords"])
+
+
+def test_the_built_in_extensions_declare_their_disclosure_on_the_trusted_side():
+    """`ark-bili` and `ark-article` are Core's known extensions: their group facts live there."""
+    import re
+
+    from ark_core.extensions import disclosure_of
+
+    bili = disclosure_of("ark-bili")
+    assert set(("视频", "字幕", "转写")) <= set(bili["keywords"])
+    assert any(re.search(p, "BV1xx411c7mD") for p in bili["patterns"])
+
+    article = disclosure_of("ark-article")
+    assert set(("公众号", "文章", "网页")) <= set(article["keywords"])
 
 
 def test_a_shared_skills_declared_groups_use_the_compatible_string_form():
