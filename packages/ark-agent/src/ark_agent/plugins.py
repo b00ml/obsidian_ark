@@ -78,6 +78,9 @@ class Plugin:
     backend: str | None = None
     frontend: str | None = None
     assets: tuple[str, ...] = ()
+    #: What this plugin's whole tool group can do, as its `[disclosure]` declared it. Optional:
+    #: a plugin that declares none is still disclosed, it just says less about itself.
+    disclosure: dict | None = None
     state: str = "disabled"
     error: str | None = None
     settings_declared: bool = False
@@ -253,6 +256,11 @@ def discover(config) -> list[Plugin]:
                 plugin.assets = tuple(dict.fromkeys([*assets, *([plugin.frontend] if plugin.frontend else [])]))
                 for asset in plugin.assets:
                     _declared_file(plugin.directory, asset)
+                # The optional `[disclosure]` table: what this plugin's group can do, the words
+                # and text shapes that should pre-mount it. Validated here, at discovery, so an
+                # illegal regex is a manifest error for this plugin rather than a crash later.
+                if "disclosure" in data:
+                    plugin.disclosure = contract.declaration(data["disclosure"])
             except (KeyError, ValueError, TypeError, OSError, tomllib.TOMLDecodeError) as e:
                 plugin.state, plugin.error = "error", str(e)
             if plugin.name in found:
@@ -534,7 +542,8 @@ class PluginContext:
         self.host.server.add_tool(
             self._scoped(callback, tool_name), name=tool_name, description=description,
             annotations=ToolAnnotations(read_only_hint=side_effect == contract.READ),
-            meta=contract.contract(side_effect, f"plugin:{self.plugin.name}"),
+            meta=contract.contract(side_effect, f"plugin:{self.plugin.name}",
+                                   disclosure=self.plugin.disclosure),
         )
         self.host.taken.add(tool_name)
 
