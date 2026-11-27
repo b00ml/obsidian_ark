@@ -7,6 +7,14 @@ repos:
         language: system
         pass_filenames: false
         types: [python]
+      # A subprocess read with the machine's locale instead of utf-8 fails only on a GBK box:
+      # the same call passes on CI, so nothing else catches it before a user does.
+      - id: subprocess-encoding
+        name: subprocess encoding
+        entry: python scripts/check_subprocess_encoding.py
+        language: system
+        pass_filenames: false
+        types: [python]
       # `npm run lint` is `tsc --noEmit`. esbuild strips types without checking them, so this is
       # the only place a frontend type error is caught before it reaches a running plugin.
       - id: tsc

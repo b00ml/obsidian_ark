@@ -215,7 +215,7 @@ def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, m
     healthy = mcp(server, "healthy_answer", {})
     note = mcp(server, "read", {"path": "note.md"})
     import sys
-    output = subprocess.check_output([sys.executable, "-m", "ark_core", "plugins", "--config", str(server.vault / "ark.toml")], text=True)
+    output = subprocess.check_output([sys.executable, "-m", "ark_core", "plugins", "--config", str(server.vault / "ark.toml")], text=True, encoding="utf-8")
     assert "process permissions" in output and "disabled" in output and "duplicate plugin name" in output
     assert save_manifest({
         "states": {name: p["state"] for name, p in states.items()},

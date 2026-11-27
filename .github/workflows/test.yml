@@ -31,6 +31,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv run --frozen --group dev ruff check packages plugins evals
+      # Runs on the Linux/macOS runners where the locale is already UTF-8, so it proves the tree
+      # is clean rather than reproducing the failure - that part is the test in packages/ark-core.
+      - run: uv run --frozen python scripts/check_subprocess_encoding.py
 
   evals:
     # The eval gate drives a real model through evals/run.py and the promoted cases, so it needs a

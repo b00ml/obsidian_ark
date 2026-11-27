@@ -31,9 +31,16 @@ python -m uv run --all-packages --group dev python -m pytest packages
 
 ```bash
 python -m uv run --all-packages --group dev ruff check packages plugins evals
+python scripts/check_subprocess_encoding.py
 ```
 
-规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑同一条命令。提交前先跑它，比等全量测试快得多。
+ruff 的规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑上面两条。提交前先跑它们，比等全量测试快得多。
+
+**编码这一条只在本机才会暴露**：读子进程输出时若写 `text=True` 而不给 `encoding`，Python 用**本机 locale** 解码。这台机器是 GBK，而 git、yt-dlp、`ark` 自己都会打印中文路径和标题——解码会在合法输出上抛 `UnicodeDecodeError`，且往往不被任何 `except` 捕获。同一个调用在 Linux CI 上通过，所以它只在 Windows 开发机炸。
+
+真实案例：`ark_bili/asr.py` 用 `text=True` 读 yt-dlp 的 stderr，而它会把视频标题写进去；一次下载成功会变成"下载失败"的报错。
+
+规则：读子进程输出一律给 `encoding="utf-8"`；输出是第三方诊断信息、只需要其中一行时再加 `errors="replace"`。`packages/ark-core/tests/test_subprocess_encoding.py` 另用 5 条用例钉住检查器本身——包括它必须忽略 `server.call(text=…)` 这类工具调用。
 
 ## 改文档
 

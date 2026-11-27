@@ -50,7 +50,7 @@ def code_version(root: Path = ROOT) -> str:
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=root,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=10,
         )
     except (OSError, subprocess.SubprocessError):

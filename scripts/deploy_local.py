@@ -81,7 +81,7 @@ def git_head_hash(repo_root: Path) -> str:
             ["git", "rev-parse", "HEAD"],
             cwd=repo_root,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=15,
         )
         if result.returncode == 0:
@@ -170,7 +170,7 @@ def port_pid(port: int) -> int | None:
         try:
             result = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True, text=True, timeout=20,
+                capture_output=True, text=True, encoding="utf-8", timeout=20,
             )
             owner = result.stdout.strip()
             if owner.isdigit():
@@ -189,7 +189,7 @@ def port_pid(port: int) -> int | None:
         return None
     try:
         result = subprocess.run(["lsof", "-ti", f"tcp:{port}", "-s", "TCP:LISTEN"],
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, text=True, encoding="utf-8", timeout=20)
         owner = result.stdout.strip().splitlines()
         return int(owner[0]) if owner and owner[0].isdigit() else None
     except (OSError, subprocess.SubprocessError):

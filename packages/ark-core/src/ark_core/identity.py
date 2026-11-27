@@ -31,7 +31,7 @@ def _short_hash(source: Path) -> str:
                 ["git", "rev-parse", "--short", "HEAD"],
                 cwd=directory,
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8",
                 timeout=10,
             )
             if result.returncode == 0:

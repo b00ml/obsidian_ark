@@ -74,7 +74,7 @@ def test_second_serve_on_same_vault_is_refused_with_pid_and_port(ark_server):
         [sys.executable, "-m", "ark_core", "serve"],
         cwd=ark_server.vault,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         timeout=30,
     )
 
