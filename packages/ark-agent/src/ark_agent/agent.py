@@ -1712,6 +1712,8 @@ class Agent:
             if side_effect_of(tool_name, state.contracts.get(tool_name)) == contract.EXTERNAL_WRITE:
                 state.stop_reason = "tool_indeterminate"
                 state.halted = True
+                # The one canonical ark.error shape: the tool is already named by the
+                # ark.tool_call frame that preceded it, and the trace keeps the call.
                 yield {
                     "type": "ark.error",
                     "data": {
@@ -1719,7 +1721,6 @@ class Agent:
                         "code": "tool_indeterminate",
                         "category": "tool",
                         "message": outcome.text,
-                        "tool": tool_name,
                     },
                 }
 

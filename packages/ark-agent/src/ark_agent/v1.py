@@ -1,4 +1,10 @@
-"""FastAPI routes for OpenAI-compatible /v1 endpoints."""
+"""FastAPI routes for OpenAI-compatible /v1 endpoints.
+
+Every request/response payload lives in `ark_agent.contracts` (the single-source wire
+contract); this module binds the routes and runs the SSE serialization exit, which
+builds each `ark.*` frame through its contract model — an emitter's ad-hoc dictionary
+cannot reach the panel without passing it.
+"""
 
 import json
 import uuid
@@ -6,8 +12,28 @@ from typing import AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
 
+from ark_agent.contracts import (
+    ActionDecision,
+    ArkExtensions,
+    ChatCompletionRequest,
+    Message,
+    Model,
+    ModelCheckRequest,
+    ModelCheckResponse,
+    ModelsResponse,
+    SessionDetailResponse,
+    SessionEndResponse,
+    SessionListResponse,
+    SessionRenameResponse,
+    SessionTitle,
+    SteerRequest,
+    SteerResponse,
+    TurnFeedbackListResponse,
+    TurnFeedbackRequest,
+    TurnFeedbackResponse,
+    ark_sse_frame,
+)
 from ark_agent.sessions import SessionManager
 from ark_agent.turn_feedback import TurnFeedbackStore
 from ark_agent.usage import UsageTracker
@@ -16,155 +42,44 @@ from ark_core.config import Config
 from ark_core.probe import HINTS, probe_model
 from ark_agent.routing import resolve_tier
 
+__all__ = [
+    "ActionDecision",
+    "ArkExtensions",
+    "ChatCompletionRequest",
+    "Message",
+    "Model",
+    "ModelCheckRequest",
+    "ModelCheckResponse",
+    "ModelsResponse",
+    "SessionTitle",
+    "SteerRequest",
+    "TurnFeedbackRequest",
+    "create_router",
+    "sse_stream",
+]
+
 
 async def sse_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
-    """Render agent events as SSE. Budget checks and run logging happen inside the agent."""
+    """Render agent events as SSE. Budget checks and run logging happen inside the agent.
+
+    `ark.*` frames are built through their contract models, so an event payload the
+    emitters improvised cannot reach the panel. The catch-all reports the top-level
+    stream exception as the one canonical `ark.error` shape (`code` / `message` /
+    `category` / `turn_id?`) — the legacy `{error, category}` payload is gone."""
     try:
         async for event in events:
             if event["type"] == "chat.completion.chunk":
                 yield f"data: {json.dumps(event['data'])}\n\n"
             elif event["type"].startswith("ark."):
-                yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
+                yield ark_sse_frame(event["type"], event["data"])
 
         yield "data: [DONE]\n\n"
 
     except Exception as e:
-        error_data = {"error": str(e), "category": "server"}
-        yield f"event: ark.error\ndata: {json.dumps(error_data)}\n\n"
+        yield ark_sse_frame(
+            "ark.error", {"code": "server", "message": str(e), "category": "server"}
+        )
         yield "data: [DONE]\n\n"
-
-
-class Message(BaseModel):
-    """Chat message."""
-
-    role: str
-    content: str
-
-
-class ArkExtensions(BaseModel):
-    """Ark-specific extensions in request body.
-
-    `workbench` is the optional workbench focus (`active_note`, `attachments`). It is kept
-    verbatim here and sanitized by the agent; any malformed sub-field is dropped there rather
-    than answered with a 400, and it is never persisted.
-    """
-
-    session_id: str | None = None
-    thread: str | None = None
-    workbench: dict | None = None
-    # Which model tier serves this turn (`ark_agent.routing`): `auto` is the
-    # conversation model with nothing in front of it; an unconfigured `fast` /
-    # `deep` falls back to chat and says so in the turn's trajectory.
-    tier: Literal["auto", "fast", "chat", "deep"] = "auto"
-
-
-class ChatCompletionRequest(BaseModel):
-    """OpenAI chat completion request."""
-
-    model: str
-    messages: list[Message]
-    stream: bool = False
-    ark: ArkExtensions = Field(default_factory=ArkExtensions)
-
-
-def blank_string_is_none(value: str | None) -> str | None:
-    """The shared optional-text rule: whitespace-only means none.
-
-    An untouched input box (or an untouched form field) behaves exactly like the field
-    being absent — one body, used by the action decision's note and the turn feedback's
-    free-text fields, so the two can never drift apart.
-    """
-    if value is None:
-        return None
-    trimmed = value.strip()
-    return trimmed or None
-
-
-class ActionDecision(BaseModel):
-    """Body of POST /v1/actions/<id>."""
-
-    decision: Literal["approve", "reject"]
-    # An optional note the user attached to the decision. Whitespace-only means none, so an
-    # untouched input box behaves exactly like the old one-field request.
-    reason: str | None = None
-
-    @field_validator("reason")
-    @classmethod
-    def blank_reason_is_none(cls, value: str | None) -> str | None:
-        return blank_string_is_none(value)
-
-
-class SteerRequest(BaseModel):
-    """Body of POST /v1/sessions/<id>/steer."""
-
-    message: str
-
-
-class TurnFeedbackRequest(BaseModel):
-    """Body of POST /v1/turns/<turn_id>/feedback."""
-
-    rating: Literal["up", "down"]
-    # Optional context the user may attach. Whitespace-only means none, so an
-    # untouched form behaves exactly like a bare rating.
-    category: str | None = None
-    reason: str | None = None
-    session_id: str | None = None
-
-    @field_validator("category", "reason")
-    @classmethod
-    def blank_is_none(cls, value: str | None) -> str | None:
-        return blank_string_is_none(value)
-
-
-class SessionTitle(BaseModel):
-    """Body of PATCH /v1/sessions/<id>."""
-
-    title: str
-
-
-class ModelCheckRequest(BaseModel):
-    """Body of POST /v1/models/check. Everything is optional: an empty body probes the
-    model a chat request would use right now (`[model] chat`), `{model}` probes a candidate
-    on the chat endpoint (or its own `api_base`), and `{tier}` probes what a request naming
-    that tier would resolve to. Nothing is saved or changed by probing."""
-
-    model: str | None = None
-    api_base: str | None = None
-    tier: Literal["auto", "fast", "chat", "deep"] | None = None
-
-
-class ModelCheckResponse(BaseModel):
-    """One probe's verdict: did the endpoint answer, how fast, and if not, why and what to do."""
-
-    ok: bool
-    model: str
-    latency_ms: int
-    category: Literal["ok", "auth", "not_found", "network", "rate_limit", "timeout", "upstream", "config"]
-    message: str
-    hint: str
-
-
-class Model(BaseModel):
-    """Model list entry."""
-
-    id: str
-    object: str = "model"
-    created: int = 0
-    owned_by: str = "ark"
-
-
-class ModelsResponse(BaseModel):
-    """Models list response."""
-
-    object: str = "list"
-    data: list[Model]
-    external_mcp_errors: dict[str, list[str]] = Field(default_factory=dict)
-    # Extensions that are configured but not serving, by stable category. Without this they only
-    # reached the service log, so a host had no way to tell why a collect tool was missing.
-    extension_errors: dict[str, dict[str, str]] = Field(default_factory=dict)
-    # The tiers a chat request may name (`ark` extension). `auto` and `chat` always serve; the
-    # rest appear only when configured, so a panel can build its selector and degrade safely.
-    tiers: list[str] = Field(default_factory=list)
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -197,7 +112,7 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         )
 
     @router.post("/models/check", response_model=ModelCheckResponse)
-    async def check_models(body: ModelCheckRequest) -> dict:
+    async def check_models(body: ModelCheckRequest):
         """Probe one model's connectivity with a minimal live call (spec §6「保存前连通性探针」).
 
         The call is non-streaming, capped at `max_tokens=1` and a short timeout, and changes
@@ -248,7 +163,14 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
 
         async def event_stream_with_session() -> AsyncIterator[str]:
             """Emit session event first, then stream the turn."""
-            yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id, 'turn_id': turn_id})}\n\n"
+            yield ark_sse_frame(
+                "ark.session",
+                {
+                    "session_id": session_id,
+                    "turn_id": turn_id,
+                    "thread": request_body.ark.thread,
+                },
+            )
             async for line in sse_stream(agent.run_turn(messages, turn_id=turn_id, tier=tier, workbench=workbench)):
                 yield line
 
@@ -270,7 +192,7 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
             raise HTTPException(status_code=409, detail=error)
         return StreamingResponse(sse_stream(agent.resume(pending)), media_type="text/event-stream")
 
-    @router.post("/sessions/{session_id}/steer")
+    @router.post("/sessions/{session_id}/steer", response_model=SteerResponse)
     async def steer_session(session_id: str, body: SteerRequest):
         """Queue a user interjection for the session's active turn.
 
@@ -300,9 +222,9 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
                 status_code=409,
                 detail="the turn closed while the message was being queued; nothing was consumed",
             )
-        return {"session_id": session_id, "status": "queued", "position": len(state.steer_queue)}
+        return SteerResponse(session_id=session_id, status="queued", position=len(state.steer_queue))
 
-    @router.post("/sessions/{session_id}/end")
+    @router.post("/sessions/{session_id}/end", response_model=SessionEndResponse)
     async def end_session(session_id: str) -> dict:
         """End a session and save checkpoint.
 
@@ -337,12 +259,12 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
 
         return {"session_id": session_id, **result}
 
-    @router.get("/sessions")
+    @router.get("/sessions", response_model=SessionListResponse)
     async def list_sessions(limit: int = 20) -> dict:
         """Recent conversations in this vault, newest first."""
         return {"data": session_store.list_sessions(config.vault, limit)}
 
-    @router.get("/sessions/{session_id}")
+    @router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
     async def get_session(session_id: str) -> dict:
         """One conversation, whole, so a client can render it again."""
         record = session_store.load(config.vault, session_id)
@@ -350,7 +272,7 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
             raise HTTPException(status_code=404, detail="session not found")
         return record
 
-    @router.patch("/sessions/{session_id}")
+    @router.patch("/sessions/{session_id}", response_model=SessionRenameResponse)
     async def rename_session(session_id: str, body: SessionTitle) -> dict:
         """Rename a conversation; a name the user chose is never overwritten by a later turn."""
         record = session_store.rename(config.vault, session_id, body.title)
@@ -366,7 +288,7 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         session_manager.remove(session_id)
         return Response(status_code=204)
 
-    @router.post("/turns/{turn_id}/feedback")
+    @router.post("/turns/{turn_id}/feedback", response_model=TurnFeedbackResponse)
     async def post_turn_feedback(turn_id: str, body: TurnFeedbackRequest) -> dict:
         """Record one rating on a finished turn in the local sidecar log.
 
@@ -383,7 +305,7 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
             session_id=body.session_id,
         )
 
-    @router.get("/turns/feedback")
+    @router.get("/turns/feedback", response_model=TurnFeedbackListResponse)
     async def list_turn_feedback(
         limit: int = 20, rating: Literal["up", "down"] | None = None
     ) -> dict:

@@ -1,2 +1,5 @@
 # Git hooks are shell scripts: a CRLF shebang line breaks them on POSIX shells.
 scripts/hooks/* text eol=lf
+# The committed contract snapshot is byte-compared by tests (pytest and Vitest read the
+# exact bytes): a CRLF checkout would fail the live-export-vs-committed byte equality.
+packages/ark-agent/contract.schema.json text eol=lf
