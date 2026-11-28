@@ -814,6 +814,80 @@ body {
   }
 }
 
+/* ------------------------------------------------------- turn feedback -- */
+
+/*
+ * The rating bar under a finished assistant bubble: two thumbs and the source-check
+ * follow-up, quieter than the prose above it. The slot is the panel's anchor point; the
+ * bar itself is drawn by the pure-DOM component (`turnFeedback.ts`).
+ */
+.ark-turn-feedback-slot {
+  margin-top: var(--ark-space-2);
+}
+
+.ark-turn-feedback-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-2);
+  flex-wrap: wrap;
+}
+
+.ark-feedback-btn {
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-muted);
+  background: none;
+  border: 1px solid var(--ark-border-soft);
+  border-radius: var(--ark-radius);
+  padding: 2px var(--ark-space-2);
+  cursor: pointer;
+}
+
+.ark-feedback-btn:hover {
+  color: var(--ark-text);
+  border-color: var(--ark-border);
+}
+
+.ark-feedback-verify {
+  border-style: dashed;
+}
+
+.ark-turn-feedback-form {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-2);
+  flex-wrap: wrap;
+  margin-top: var(--ark-space-2);
+}
+
+.ark-feedback-field {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ark-feedback-category,
+.ark-feedback-reason {
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text);
+  background: var(--ark-bg-raised);
+  border: 1px solid var(--ark-border-soft);
+  border-radius: var(--ark-radius);
+  padding: 2px var(--ark-space-2);
+}
+
+.ark-feedback-reason {
+  min-width: 0;
+  flex: 1;
+}
+
+.ark-feedback-status {
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-muted);
+}
+
+.ark-turn-feedback-error .ark-feedback-status {
+  color: var(--ark-danger);
+}
+
 /* --------------------------------------------------------- pending action -- */
 
 .ark-pending-action {

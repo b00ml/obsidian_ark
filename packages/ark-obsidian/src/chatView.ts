@@ -31,6 +31,7 @@ import {
   renameSession,
   sendActionDecision,
   sendChatRequest,
+  sendTurnFeedback,
 } from './chatClient';
 import { createTierSelector, tierChoiceExists, type Tier } from './tiers';
 import type { ArkSettings } from './settings';
@@ -43,6 +44,7 @@ import { planStreamAction } from './streamUpdate';
 import { ACTION_LABELS, describeError, type ErrorAction } from './errorText';
 import { sessionAge, sessionMeta, sessionTitle } from './sessionText';
 import { renderPendingAction as renderPendingActionCard } from './pendingActionCard';
+import { VERIFY_SOURCES_PROMPT, renderTurnFeedback } from './turnFeedback';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -92,6 +94,7 @@ export class ChatView extends ItemView {
     linkify: (container) => this.linkify(container),
     toggleToolCall: (callId) => this.toggleToolCall(callId),
     openNote: (path) => this.openNote(path),
+    renderTurnFeedback: (container, turnId) => this.renderTurnFeedback(container, turnId),
   });
 
   /** Rendered HTML per markdown source, so a rebuild does not blank replies already on screen. */
@@ -769,9 +772,37 @@ export class ChatView extends ItemView {
   private finishTurn(): void {
     this.state = stopStreaming(this.state);
     this.panel.finishTurn();
+    this.attachFeedbackBar();
     this.syncInputState();
     this.syncToolbar();
     this.scrollToBottom();
+  }
+
+  /**
+   * Draw the rating bar under the reply that just finished, when its turn id is known.
+   *
+   * The id rode in on the SSE stream (`ark.session`, then the terminal events) and was
+   * bound to the last assistant message by `applyEvent`; without it there is nothing to
+   * rate against, so the bubble simply stays without a bar.
+   */
+  private attachFeedbackBar(): void {
+    const last = this.state.messages[this.state.messages.length - 1];
+    if (last && isAssistantMessage(last) && last.turnId) {
+      this.panel.attachFeedback(last.turnId);
+    }
+  }
+
+  /** The bubble's rating bar: submit to the sidecar endpoint, verify sources as a follow-up. */
+  private renderTurnFeedback(container: HTMLElement, turnId: string): void {
+    renderTurnFeedback(container, {
+      submit: async (input) => {
+        await sendTurnFeedback(this.settings.serverUrl, this.settings.token, turnId, {
+          ...input,
+          session_id: this.sessionId ?? undefined,
+        });
+      },
+      verifySources: () => this.sendUserMessage(VERIFY_SOURCES_PROMPT),
+    });
   }
 
   private async approveAction(actionId: string, reason?: string): Promise<void> {
@@ -828,6 +859,9 @@ export class ChatView extends ItemView {
   private async undo(): Promise<void> {
     const snapshot = this.state.lastSnapshot;
     if (!snapshot) return;
+    // The server sends `commit: null` for a turn that wrote nothing: there is no snapshot
+    // of it to undo, and "已撤销 null" would be a lie.
+    if (typeof snapshot.commit !== 'string' || snapshot.commit === '') return;
 
     try {
       const outcome = parseUndoResult(await this.mcpClient.undo({ commit: snapshot.commit }));

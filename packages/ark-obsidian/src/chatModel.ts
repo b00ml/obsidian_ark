@@ -43,6 +43,11 @@ export interface AssistantMessage {
   toolCalls: ToolCall[];
   /** Notes this turn's read-only tools touched; the panel renders one chip per path. */
   references?: NoteReference[];
+  /**
+   * The server turn this reply belongs to, announced on the SSE stream (`ark.session`,
+   * and again on the terminal events). A rating on the bubble posts against it.
+   */
+  turnId?: string;
 }
 
 export interface UndoResult {
@@ -97,6 +102,24 @@ function dedupeReferences(references: NoteReference[]): NoteReference[] {
 }
 
 /**
+ * Bind a streamed turn id to the assistant bubble it belongs to.
+ *
+ * The server announces `turn_id` on the session event and repeats it on the terminal
+ * events; during a turn the last message is exactly the bubble the turn is writing, so
+ * that is the one the id lands on. A message that already carries the id is left alone,
+ * and a user message (or no message) means there is nothing to bind yet.
+ */
+function bindTurnId(state: ChatState, turnId: string | undefined): ChatState {
+  if (!turnId) return state;
+  const last = state.messages[state.messages.length - 1];
+  if (!last || last.role !== 'assistant' || !('toolCalls' in last) || last.turnId) return state;
+  return {
+    ...state,
+    messages: [...state.messages.slice(0, -1), { ...last, turnId }],
+  };
+}
+
+/**
  * Apply an SSE event to the current state and return a new state.
  */
 export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
@@ -123,8 +146,10 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
   }
 
   switch (event.type) {
-    case 'ark.session':
-      return state; // session_id tracked elsewhere
+    case 'ark.session': {
+      // session_id tracked elsewhere; the turn id binds to the reply bubble.
+      return bindTurnId(state, event.turn_id);
+    }
 
     case 'ark.tool_call': {
       const last = state.messages[state.messages.length - 1];
@@ -201,31 +226,40 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
     }
 
     case 'ark.pending_action':
-      return {
-        ...state,
-        streaming: false,
-        pendingAction: {
-          action_id: event.action_id,
-          tool: event.tool,
-          arguments: event.arguments,
-          summary: event.summary,
-          state: 'pending',
+      return bindTurnId(
+        {
+          ...state,
+          streaming: false,
+          pendingAction: {
+            action_id: event.action_id,
+            tool: event.tool,
+            arguments: event.arguments,
+            summary: event.summary,
+            state: 'pending',
+          },
         },
-      };
+        event.turn_id
+      );
 
     case 'ark.snapshot':
-      return {
-        ...state,
-        lastSnapshot: event,
-        undoResult: null,
-      };
+      return bindTurnId(
+        {
+          ...state,
+          lastSnapshot: event,
+          undoResult: null,
+        },
+        event.turn_id
+      );
 
     case 'ark.error':
-      return {
-        ...state,
-        streaming: false,
-        error: { code: event.code, message: event.message },
-      };
+      return bindTurnId(
+        {
+          ...state,
+          streaming: false,
+          error: { code: event.code, message: event.message },
+        },
+        event.turn_id
+      );
 
     case 'ark.plan':
       return {
@@ -344,6 +378,7 @@ export function restoreChatState(record: SessionRecord): ChatState {
     messages.push({
       role: 'assistant',
       content: answer,
+      turnId: turn.turn_id,
       toolCalls: tools.map((tool, index) => ({
         call_id: `${turn.turn_id ?? record.session_id}-${index}`,
         tool: tool.tool,

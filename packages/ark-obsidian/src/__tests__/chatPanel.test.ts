@@ -16,9 +16,10 @@ function makePanel() {
   const linkify = vi.fn();
   const toggleToolCall = vi.fn<(callId: string) => ToolCall | undefined>();
   const openNote = vi.fn();
-  const panel = new ChatPanel({ renderMarkdown, linkify, toggleToolCall, openNote });
+  const renderTurnFeedback = vi.fn();
+  const panel = new ChatPanel({ renderMarkdown, linkify, toggleToolCall, openNote, renderTurnFeedback });
   panel.mount(root);
-  return { root, panel, renderMarkdown, linkify, toggleToolCall, openNote };
+  return { root, panel, renderMarkdown, linkify, toggleToolCall, openNote, renderTurnFeedback };
 }
 
 function assistant(content: string, toolCalls: ToolCall[] = [], references?: NoteReference[]): AssistantMessage {
@@ -436,5 +437,66 @@ describe('mount / finishTurn', () => {
     panel.appendMessage(assistant(''), { animate: true, live: true });
     panel.finishTurn();
     expect(() => panel.appendDelta('late')).not.toThrow();
+  });
+});
+
+describe('turn feedback bar', () => {
+  function assistantWithTurn(content: string, turnId?: string): AssistantMessage {
+    return turnId === undefined
+      ? assistant(content)
+      : { role: 'assistant', content, toolCalls: [], turnId };
+  }
+
+  it('renders the rating bar for a finished bubble that carries a turn id', () => {
+    const { root, panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('回答', 'turn-1'), { animate: false });
+
+    expect(renderTurnFeedback).toHaveBeenCalledTimes(1);
+    const [container, turnId] = renderTurnFeedback.mock.calls[0]!;
+    expect(turnId).toBe('turn-1');
+    expect((container as HTMLElement).className).toBe('ark-turn-feedback-slot');
+    expect(root.querySelector('.ark-turn-feedback-slot')).not.toBeNull();
+  });
+
+  it('renders no rating bar while the turn id is unknown', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistant('回答'), { animate: false });
+    expect(renderTurnFeedback).not.toHaveBeenCalled();
+  });
+
+  it('does not rate a bubble that is still streaming', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('', 'turn-1'), { animate: true, live: true });
+    panel.appendDelta('正在写');
+    expect(renderTurnFeedback).not.toHaveBeenCalled();
+  });
+
+  it('attaches the bar once the live turn finishes, and never twice', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('', 'turn-1'), { animate: true, live: true });
+    panel.appendDelta('回答完');
+    panel.finishTurn();
+
+    panel.attachFeedback('turn-1');
+    panel.attachFeedback('turn-1');
+
+    expect(renderTurnFeedback).toHaveBeenCalledTimes(1);
+    expect(renderTurnFeedback.mock.calls[0]![1]).toBe('turn-1');
+  });
+
+  it('keeps one bar per turn across different turns', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('第一条', 'turn-1'), { animate: false });
+    panel.appendMessage({ role: 'user', content: '下一个问题' }, { animate: false });
+    panel.appendMessage(assistantWithTurn('第二条', 'turn-2'), { animate: false });
+
+    expect(renderTurnFeedback).toHaveBeenCalledTimes(2);
+    expect(renderTurnFeedback.mock.calls.map((call) => call[1])).toEqual(['turn-1', 'turn-2']);
+  });
+
+  it('attaches nothing when there is no message on screen', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.attachFeedback('turn-1');
+    expect(renderTurnFeedback).not.toHaveBeenCalled();
   });
 });

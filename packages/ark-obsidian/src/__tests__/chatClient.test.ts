@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   chatFailureMessage,
   fetchModelTiers,
+  listTurnFeedback,
   parseSSE,
   probeConnection,
   sendChatRequest,
   sendActionDecision,
   sendSteer,
+  sendTurnFeedback,
   endSession,
   type SSEEvent,
 } from '../chatClient';
@@ -42,6 +44,34 @@ describe('parseSSE', () => {
     const events = await collect(makeStream(text));
     expect(events).toHaveLength(1);
     expect(events[0]).toEqual({ type: 'ark.session', session_id: 'sess-123', thread: null });
+  });
+
+  it('keeps turn_id on ark.session and the terminal snapshot', async () => {
+    const text = [
+      'event: ark.session',
+      'data: {"session_id":"sess-123","thread":null,"turn_id":"turn-abc"}',
+      '',
+      'event: ark.snapshot',
+      'data: {"session_id":"sess-123","turn_id":"turn-abc","totals":{"input":10,"output":2},"commit":null,"files":0}',
+      '',
+    ].join('\n');
+    const events = await collect(makeStream(text));
+    expect(events[0]).toMatchObject({ type: 'ark.session', session_id: 'sess-123', turn_id: 'turn-abc' });
+    expect(events[1]).toMatchObject({ type: 'ark.snapshot', turn_id: 'turn-abc' });
+  });
+
+  it('keeps turn_id on ark.error and ark.pending_action when the server sends it', async () => {
+    const text = [
+      'event: ark.error',
+      'data: {"code":"budget","message":"spent","turn_id":"turn-abc"}',
+      '',
+      'event: ark.pending_action',
+      'data: {"action_id":"a1","tool":"write","arguments":"{}","turn_id":"turn-abc"}',
+      '',
+    ].join('\n');
+    const events = await collect(makeStream(text));
+    expect(events[0]).toMatchObject({ type: 'ark.error', code: 'budget', turn_id: 'turn-abc' });
+    expect(events[1]).toMatchObject({ type: 'ark.pending_action', action_id: 'a1', turn_id: 'turn-abc' });
   });
 
   it('parses ark.tool_call and ark.tool_result events', async () => {
@@ -394,6 +424,94 @@ describe('endSession', () => {
 
     const result = await endSession('http://localhost:8650', 'token', 'sess-1');
     expect(result).toEqual({ status: 'saved', excerpt: 'Test conversation' });
+  });
+});
+
+describe('sendTurnFeedback', () => {
+  /** A full record: every field the panel reads is in the fixture. */
+  const record = {
+    turn_id: 'turn-abc',
+    rating: 'down',
+    category: '事实错误',
+    reason: '引用了不存在的笔记',
+    session_id: 'sess-1',
+    recorded_at: '2026-11-28T00:00:00+00:00',
+    trace_path: '.ark/traces/2026-11-28/turn-abc.json',
+  };
+
+  it('posts the rating to the turn feedback endpoint', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => record });
+
+    const result = await sendTurnFeedback('http://localhost:8650', 'token', 'turn-abc', {
+      rating: 'down',
+      category: '事实错误',
+      reason: '引用了不存在的笔记',
+      session_id: 'sess-1',
+    });
+
+    expect(result).toEqual(record);
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/turns/turn-abc/feedback',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Authorization: 'Bearer token' }),
+        body: JSON.stringify({
+          rating: 'down',
+          category: '事实错误',
+          reason: '引用了不存在的笔记',
+          session_id: 'sess-1',
+        }),
+      })
+    );
+  });
+
+  it('passes a server refusal on to the caller', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 422, text: async () => 'bad rating' });
+
+    await expect(
+      sendTurnFeedback('http://localhost:8650', 'token', 'turn-abc', { rating: 'down' })
+    ).rejects.toThrow('422: bad rating');
+  });
+});
+
+describe('listTurnFeedback', () => {
+  const record = {
+    turn_id: 'turn-abc',
+    rating: 'down',
+    category: null,
+    reason: null,
+    session_id: null,
+    recorded_at: '2026-11-28T00:00:00+00:00',
+    trace_path: null,
+  };
+
+  it('gets recent records with the filters in the query string', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: [record] }) });
+
+    const rows = await listTurnFeedback('http://localhost:8650', 'token', { limit: 5, rating: 'down' });
+
+    expect(rows).toEqual([record]);
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/turns/feedback?limit=5&rating=down',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token' }) })
+    );
+  });
+
+  it('requests without a query string when no filter is given', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: [] }) });
+
+    await listTurnFeedback('http://localhost:8650', 'token');
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/turns/feedback',
+      expect.anything()
+    );
+  });
+
+  it('returns an empty list when the server sends no data key', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+
+    await expect(listTurnFeedback('http://localhost:8650', 'token')).resolves.toEqual([]);
   });
 });
 
