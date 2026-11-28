@@ -155,14 +155,19 @@ class RunLog:
             entry["error"] = error
         self._write_entry(entry)
 
-    def record_confirmation(self, turn_id: str, tool_name: str, result: str) -> None:
-        """Record the outcome of a write confirmation: "approve", "reject" or "expired"."""
-        self._write_entry(
-            {
-                "type": "confirmation",
-                "turn_id": turn_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "tool_name": tool_name,
-                "result": result,
-            }
-        )
+    def record_confirmation(self, turn_id: str, tool_name: str, result: str, reason: str | None = None) -> None:
+        """Record the outcome of a write confirmation: "approve", "reject" or "expired".
+
+        `reason` is the optional note the user attached to the decision, recorded verbatim so the
+        log shows what the model was told, not just which button was clicked.
+        """
+        entry = {
+            "type": "confirmation",
+            "turn_id": turn_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "tool_name": tool_name,
+            "result": result,
+        }
+        if reason is not None:
+            entry["reason"] = reason
+        self._write_entry(entry)

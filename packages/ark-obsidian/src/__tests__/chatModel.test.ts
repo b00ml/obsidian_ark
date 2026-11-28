@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { PlanStep } from '../chatClient';
 import {
   type ChatState,
   addUserMessage,
@@ -37,6 +38,35 @@ describe('addUserMessage', () => {
 });
 
 describe('applyEvent', () => {
+  it('stores the working plan from ark.plan and replaces it on every update', () => {
+    const steps: PlanStep[] = [
+      { title: '读主线笔记', status: 'in_progress', anchor: 'note.md 第 1-3 行' },
+      { title: '写综述', status: 'pending' },
+    ];
+    let state = applyEvent(initialChatState(), { type: 'ark.plan', steps });
+    expect(state.workingPlan).toEqual(steps);
+    state = applyEvent(state, { type: 'ark.plan', steps: [{ title: '写综述', status: 'done' }] });
+    expect(state.workingPlan).toEqual([{ title: '写综述', status: 'done' }]);
+  });
+
+  it('keeps an explicitly emptied plan, so a clear is visible', () => {
+    let state = applyEvent(initialChatState(), {
+      type: 'ark.plan',
+      steps: [{ title: '读笔记', status: 'pending' }],
+    });
+    state = applyEvent(state, { type: 'ark.plan', steps: [] });
+    expect(state.workingPlan).toEqual([]);
+  });
+
+  it('forgets the plan when the user starts the next message', () => {
+    let state = applyEvent(initialChatState(), {
+      type: 'ark.plan',
+      steps: [{ title: '读笔记', status: 'pending' }],
+    });
+    state = addUserMessage(state, '换个问题');
+    expect(state.workingPlan).toBeNull();
+  });
+
   it('starts a new assistant message on first delta', () => {
     const state = initialChatState();
     const next = applyEvent(state, { delta: 'Hi' });
@@ -169,6 +199,7 @@ describe('resetChatState', () => {
       streaming: true,
       pendingAction: { action_id: 'a1', tool: 'write', arguments: '{}', state: 'pending' },
       lastSnapshot: { type: 'ark.snapshot', commit: 'abc', files: 1 },
+      workingPlan: null,
       undoResult: null,
       error: null,
     };

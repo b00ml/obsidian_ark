@@ -28,6 +28,8 @@ from ark_agent.checkpoint import (
 )
 from ark_agent.confirmation import LOCAL_TOOLS, needs_confirmation, PendingAction, side_effect_of
 from ark_agent.guard import DEFAULT_EMPTY_SEARCH_THRESHOLD, LoopGuard, reuse_message
+from ark_agent.plan import PlanError, normalize_steps
+from ark_agent.plan import render as render_working_plan
 from ark_agent.projection import (
     DEFAULT_FOLD_CHAR_THRESHOLD,
     DEFAULT_KEEP_RECENT_STEPS,
@@ -65,6 +67,28 @@ REJECTED_TEXT = "用户拒绝执行"
 # The host name every agent save carries: it is what `updated_by` and the commit source record.
 HOST = "ark-agent"
 
+
+def reject_receipt(reason: str | None) -> str:
+    """The tool receipt a rejected call leaves behind.
+
+    With the user's note, the receipt carries the note itself and what the model may do about it
+    (fix the arguments and resubmit, or stop); without one it is the bare refusal the loop has
+    always sent. The note is the user's words, passed through verbatim - the loop adds no
+    interpretation of what the user meant.
+    """
+    if not reason:
+        return REJECTED_TEXT
+    return (
+        f"{REJECTED_TEXT}。用户给出了拒绝理由：{reason}\n"
+        "请根据该理由修正参数后重新提交；若理由表明此事不应继续，请直接向用户说明并停止。"
+    )
+
+
+def approval_note(reason: str) -> str:
+    """The suffix appended to an approved call's receipt when the user attached a note."""
+    return f"\n\n[用户批准附言]：{reason}"
+
+
 # How a tool call ended. "ok" and "failed" are proved; "not_run" means no call was made at all;
 # "indeterminate" means the call was made and nobody knows whether it took effect.
 OK = "ok"
@@ -87,12 +111,15 @@ class ToolOutcome:
     """One tool call's result text and whether it is known to have happened.
 
     `meta` is the `_meta` the tool published alongside its text (Core's `read` puts its line
-    navigation there), which the projection renders for the model.
+    navigation there), which the projection renders for the model. `event` is an `ark.*` event
+    the call also produced and the panel should see before the receipt (`ark_plan` rewrites the
+    working plan); a call that touches no panel state leaves it None.
     """
 
     text: str
     state: str = OK
     meta: dict | None = None
+    event: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -184,6 +211,10 @@ class TurnState:
     queue: list[dict] = field(default_factory=list)  # tool calls not yet run, in order
     results: list[dict] = field(default_factory=list)  # tool messages for the calls already run
     decided: str | None = None  # user decision for queue[0], set when the pause is resolved
+    decision_reason: str | None = None  # the note the user attached to that decision, if any
+    # User interjections waiting to join the conversation, oldest first. Drained after the
+    # current tool batch settles and before the next model request; see `_drain_steer`.
+    steer_queue: list[str] = field(default_factory=list)
     paused: bool = False
     closed: bool = False
     trace: "TraceRecorder | None" = None  # full trajectory of this turn, if tracing is on
@@ -277,11 +308,18 @@ class Agent:
         self.pending_actions: dict[str, PendingAction] = {}
         # Store external tools list (will be populated per-turn)
         self.external_tools = []
+        # The turn this session is currently running or has paused for confirmation, if any. A
+        # steer is queued on it while it lives; `_close` clears the reference when it ends.
+        self.active_state: TurnState | None = None
 
         # The system area, assembled from named sections so a part can be replaced, not appended.
         self.system = SystemPrompt()
         self.system.set("behavior", DEFAULT_PLANNING_CONVENTION)
         self.system.set("skills", skill_index(self.skills))
+        # The current turn's working plan, as the model last wrote it with `ark_plan`. It lives in
+        # the `working_plan` system section (never folded), and `_close` clears both on every way
+        # out of a turn, so a finished task's checklist never leaks into the next turn.
+        self._plan: list[dict] = []
         # Skill bodies the server read itself (`/<skill>`): they stay in the system area for the session.
         self.mounted_skill_bodies: dict[str, str] = {}
         # Which tool groups this session has activated, and what the registry published. Built per
@@ -433,6 +471,27 @@ class Agent:
         if unknown:
             receipt += f" 未发布的组（跳过）：{', '.join(unknown)}。"
         return receipt
+
+    def _run_plan(self, arguments: dict) -> ToolOutcome:
+        """Update the turn's working plan from the model's `ark_plan` call.
+
+        The checklist is written to the system area's `working_plan` section, where history
+        folding cannot reach it and `_close` will clear it; an empty list clears it now. The
+        update is announced to the panel as an `ark.plan` event, and the tool message stays a
+        short receipt so the conversation buffer never holds a second copy of the plan.
+        """
+        try:
+            steps = normalize_steps(arguments.get("steps"))
+        except PlanError as e:
+            return ToolOutcome(f"Error: {e}", FAILED)
+        self._plan = steps
+        self.system.set("working_plan", render_working_plan(steps))
+        event = {"type": "ark.plan", "data": {"steps": [dict(step) for step in steps]}}
+        if steps:
+            receipt = f"已更新当前任务计划：共 {len(steps)} 步，已写入系统区（本轮内不会被折叠）。"
+        else:
+            receipt = "已清空当前任务计划。"
+        return ToolOutcome(receipt, OK, event=event)
 
     def _refresh_tool_groups(self) -> None:
         """Re-render the `tool_groups` section from what is currently mounted."""
@@ -707,26 +766,49 @@ class Agent:
                 model_name=self.config.chat_model or "",
                 max_steps=self.max_steps,
             )
-        async for event in self._drive(state):
-            yield event
+        self.active_state = state
+        drive = self._drive(state)
+        try:
+            async for event in drive:
+                yield event
+        finally:
+            # The consumer went away (panel closed, SSE stream dropped): closing the drive runs
+            # its finally, which settles the turn - snapshot, run log, session file, and the
+            # working plan's clear. A drive that finished normally closes as a no-op; leaving it
+            # to the garbage collector would make every one of those settlements a maybe.
+            await drive.aclose()
 
     async def resume(self, pending: PendingAction) -> AsyncIterator[dict]:
         """Continue the turn paused at `pending` (already claimed with a decision)."""
-        async for event in self._drive(pending.state):
-            yield event
+        self.active_state = pending.state
+        drive = self._drive(pending.state)
+        try:
+            async for event in drive:
+                yield event
+        finally:
+            await drive.aclose()
 
-    def claim_action(self, action_id: str, decision: str) -> tuple[PendingAction | None, str | None]:
-        """Take a user decision for a pending action: (pending, None) or (None, reason for the 409)."""
+    def claim_action(
+        self, action_id: str, decision: str, reason: str | None = None
+    ) -> tuple[PendingAction | None, str | None]:
+        """Take a user decision for a pending action: (pending, None) or (None, why the 409).
+
+        `reason` is the optional note the user attached to the decision. It is stored on both the
+        pending action and the paused turn (which consumes it when the call is settled), and
+        recorded in the run log and the trace. It never reaches the tool's arguments.
+        """
         pending = self.pending_actions.get(action_id)
         if pending is None:
             return None, "unknown action"
-        reason = pending.claim(decision)
-        if reason:
-            return None, reason
+        error = pending.claim(decision)
+        if error:
+            return None, error
+        pending.decision_reason = reason
         pending.state.decided = decision
-        self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, decision)
+        pending.state.decision_reason = reason
+        self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, decision, reason=reason)
         if pending.state.trace is not None:
-            pending.state.trace.confirmation(tool=pending.tool_name, decision=decision)
+            pending.state.trace.confirmation(tool=pending.tool_name, decision=decision, reason=reason)
         return pending, None
 
     def watch_expiry(self, pending: PendingAction) -> None:
@@ -754,6 +836,13 @@ class Agent:
         if state.closed:
             return None
         state.closed = True
+        # The working plan was this turn's scratchpad: answered, cancelled, errored, out of steps
+        # or halted on an unknown write - whatever ended it, the next turn's system area starts
+        # without the previous task's checklist.
+        self._plan = []
+        self.system.clear("working_plan")
+        if self.active_state is state:
+            self.active_state = None
         commit = None
         try:
             result = history.finish_operation(self.vault, state.op_id, state.summary)
@@ -947,6 +1036,14 @@ class Agent:
                         "data": {"session_id": self.session_id, "turn_id": state.turn_id, **state.last_step},
                     }
 
+                # The tool batch has settled and nothing else has been decided yet: this is the
+                # gap user interjections wait for. Drained here, they are part of the conversation
+                # the next model request is built from - and of the step-limit and budget checks
+                # below, which still apply.
+                if state.steer_queue:
+                    async for event in self._drain_steer(state, conversation):
+                        yield event
+
                 if state.step >= self.max_steps:
                     # Out of steps. The turn does not throw away what it found: it either spends
                     # one tool-less model call on a summary of the evidence, or reports the stage
@@ -1088,6 +1185,11 @@ class Agent:
                     return
 
                 if not tool_calls:
+                    if state.steer_queue:
+                        # The model answered without tools, but an interjection arrived before the
+                        # stream closed: loop back so it is drained into the conversation and the
+                        # turn continues, within the same step and budget guards as every step.
+                        continue
                     # Final snapshot of a turn that ends here: the step that just answered, plus the
                     # whole turn's spend, so the panel can label the trace without waiting for ark.snapshot
                     # from _drive (which carries the commit).
@@ -1319,6 +1421,23 @@ class Agent:
         else:
             conversation.insert(0, {"role": "system", "content": rendered})
 
+    async def _drain_steer(self, state: TurnState, conversation: list[dict]) -> AsyncIterator[dict]:
+        """Empty the steer queue into the conversation, oldest first.
+
+        Each interjection becomes a `role: "user"` message in both the turn's conversation buffer
+        and the session's history, gets its own `ark.steer` event on the wire, and is recorded in
+        the trace. The next model request is built from the same buffer, so nothing is re-asked or
+        re-interpreted: the model simply reads the user's words.
+        """
+        while state.steer_queue:
+            message = state.steer_queue.pop(0)
+            entry = {"role": "user", "content": message}
+            conversation.append(entry)
+            self.messages.append(entry)
+            if state.trace is not None:
+                state.trace.steer(message)
+            yield {"type": "ark.steer", "data": {"message": message, "turn_id": state.turn_id}}
+
     async def _run_queue(self, state: TurnState, session) -> AsyncIterator[dict]:
         """Run the queued tool calls; stop (paused) at the first one needing confirmation.
 
@@ -1353,7 +1472,7 @@ class Agent:
             tool_name = tool_call["function"]["name"]
             if not self.disclosure.available(tool_name):
                 return None
-            if tool_name in LOCAL_TOOLS:  # a Skill load or a group activation changes the surface
+            if tool_name in LOCAL_TOOLS:  # a Skill load, a group activation or a plan update answers *this* step
                 return None
             if needs_confirmation(tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)):
                 return None
@@ -1422,6 +1541,7 @@ class Agent:
         arguments = _parsed_arguments(tool_call["function"]["arguments"])
 
         decision, state.decided = state.decided, None
+        decision_reason, state.decision_reason = state.decision_reason, None
         refused = None
         if decision is None:
             yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
@@ -1453,7 +1573,7 @@ class Agent:
         if refused is not None:
             outcome = refused
         elif decision == "reject":
-            outcome = ToolOutcome(REJECTED_TEXT, NOT_RUN)
+            outcome = ToolOutcome(reject_receipt(decision_reason), NOT_RUN)
         else:
             side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
             reuse = self.guard.reusable(
@@ -1464,6 +1584,14 @@ class Agent:
                 if reuse is not None
                 else await self._execute_tool(state, session, tool_name, arguments)
             )
+        if decision == "approve" and decision_reason:
+            # The note rides on the receipt, never on the arguments: the tool ran exactly as it
+            # was approved, and the note is context for the steps that follow.
+            outcome.text = f"{outcome.text}{approval_note(decision_reason)}"
+        # A call that also produced a panel event (`ark_plan` rewrites the working plan) announces
+        # it before its receipt, so the panel shows the new state together with the result.
+        if outcome.event is not None:
+            yield outcome.event
         yield self._settle(state, tool_call, arguments, outcome, int((perf_counter() - started) * 1000))
         if outcome.state == INDETERMINATE:
             # Nobody knows whether this call took effect, so the call itself is never resent.
@@ -1563,12 +1691,14 @@ class Agent:
         decides what may follow, so the outcome travels with the text instead of becoming a
         generic error string.
         """
-        # Handle local tools: the two meta tools this process publishes itself. They settle
+        # Handle local tools: the meta tools this process publishes itself. They settle
         # synchronously and touch no data, so they need neither a timeout nor an unknown outcome.
         if tool_name == "ark_load_skill":
             return self._run_load_skill(arguments)
         if tool_name == "ark_enable_toolset":
             return self._run_enable_toolset(arguments)
+        if tool_name == "ark_plan":
+            return self._run_plan(arguments)
 
         side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
         try:
@@ -1622,8 +1752,9 @@ class Agent:
         """Convert the tools this step may offer to OpenAI function-calling format.
 
         When the published surface is over the disclosure threshold, only the mounted groups are
-        sent: `core` plus whatever has been activated. The two local meta tools always travel, since
-        they are the model's only way to load a Skill body or ask for another group.
+        sent: `core` plus whatever has been activated. The local meta tools always travel, since
+        they are the model's only way to load a Skill body, ask for another group, or maintain the
+        working plan.
         """
         tools = []
         visible = self.disclosure.visible()
@@ -1674,6 +1805,59 @@ class Agent:
                             },
                         },
                         "required": ["groups"],
+                    },
+                },
+            }
+        )
+
+        # The turn's working-plan draft: always offered, never folded away, cleared when the
+        # turn ends. The whole checklist travels on every call - the schema says so, so the
+        # model sends the full updated list rather than a delta.
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "ark_plan",
+                    "description": (
+                        "Maintain this turn's task checklist in the system area (never folded "
+                        "away). Use it when a task spans more than a handful of steps: send the "
+                        "whole updated list in order, mark each step's status, and attach an "
+                        "anchor (note path, line range) where evidence was already read. Send an "
+                        "empty steps list to clear the plan."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "steps": {
+                                "type": "array",
+                                "maxItems": 20,
+                                "description": (
+                                    "The whole checklist, in order. An empty list clears the plan."
+                                ),
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "title": {
+                                            "type": "string",
+                                            "description": "One step in one short sentence",
+                                        },
+                                        "status": {
+                                            "type": "string",
+                                            "enum": ["pending", "in_progress", "done", "skipped"],
+                                            "description": "Where this step stands right now",
+                                        },
+                                        "anchor": {
+                                            "type": "string",
+                                            "description": (
+                                                "Where the evidence lives, e.g. 笔记/A.md 第 12-30 行"
+                                            ),
+                                        },
+                                    },
+                                    "required": ["title", "status"],
+                                },
+                            },
+                        },
+                        "required": ["steps"],
                     },
                 },
             }
