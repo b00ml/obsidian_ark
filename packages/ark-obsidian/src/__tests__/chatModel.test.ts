@@ -192,9 +192,9 @@ describe('restoreChatState', () => {
 
     expect(state.messages).toEqual([
       { role: 'user', content: '你好' },
-      { role: 'assistant', content: '你好，需要什么？', toolCalls: [] },
+      { role: 'assistant', content: '你好，需要什么？', toolCalls: [], turnId: 't1' },
       { role: 'user', content: '整理一下' },
-      { role: 'assistant', content: '整理好了', toolCalls: [] },
+      { role: 'assistant', content: '整理好了', toolCalls: [], turnId: 't2' },
     ]);
     expect(state.streaming).toBe(false);
     expect(state.pendingAction).toBeNull();
@@ -243,5 +243,61 @@ describe('restoreChatState', () => {
       turns: [{ turn_id: 't1', user: '   ', assistant: '' }],
     });
     expect(state.messages).toEqual([]);
+  });
+});
+
+describe('turn id binding', () => {
+  function assistantState(): ChatState {
+    let state = initialChatState();
+    state = addUserMessage(state, '帮我查一下');
+    state = applyEvent(state, { delta: '答案是' });
+    return state;
+  }
+
+  it('binds the turn id from the terminal snapshot to the reply bubble', () => {
+    const state = applyEvent(assistantState(), {
+      type: 'ark.snapshot',
+      commit: null,
+      files: 0,
+      turn_id: 'turn-1',
+    });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ turnId: 'turn-1' });
+  });
+
+  it('does not bind while the last message is the user prompt (ark.session arrives first)', () => {
+    let state = addUserMessage(initialChatState(), '你好');
+    state = applyEvent(state, { type: 'ark.session', session_id: 's1', thread: null, turn_id: 'turn-2' });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ role: 'user' });
+
+    // The reply the turn then writes picks the id up from the terminal snapshot.
+    state = applyEvent(state, { delta: '你好' });
+    state = applyEvent(state, { type: 'ark.snapshot', commit: null, files: 0, turn_id: 'turn-2' });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ turnId: 'turn-2' });
+  });
+
+  it('binds from ark.error too, so a failed turn still names its turn', () => {
+    const state = applyEvent(assistantState(), {
+      type: 'ark.error',
+      code: 'model',
+      message: 'boom',
+      turn_id: 'turn-3',
+    });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ turnId: 'turn-3' });
+  });
+
+  it('binds only once: a later event with the same id leaves the message untouched', () => {
+    const bound = applyEvent(assistantState(), {
+      type: 'ark.snapshot',
+      commit: null,
+      files: 0,
+      turn_id: 'turn-1',
+    });
+    const again = applyEvent(bound, {
+      type: 'ark.snapshot',
+      commit: null,
+      files: 0,
+      turn_id: 'turn-1',
+    });
+    expect(again.messages[again.messages.length - 1]).toBe(bound.messages[bound.messages.length - 1]);
   });
 });

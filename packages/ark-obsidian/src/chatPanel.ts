@@ -34,6 +34,8 @@ export interface ChatPanelDeps {
   linkify(container: HTMLElement): void;
   /** Flip the expanded flag of a tool call and return the updated call. */
   toggleToolCall(callId: string): ToolCall | undefined;
+  /** Draw the turn-rating bar into `container` for the turn with this id. */
+  renderTurnFeedback(container: HTMLElement, turnId: string): void;
 }
 
 /** Class that opts a message into the entry animation. */
@@ -89,6 +91,8 @@ export class ChatPanel {
   private turnOutputTokens = 0;
   private readonly stepEls = new Map<string, HTMLElement>();
   private readonly calls = new Map<string, ToolCall>();
+  /** Turn ids whose rating bar is already on screen, so a turn never gets two. */
+  private readonly feedbackTurns = new Set<string>();
   /**
    * How many messages have been shown to the user. Deliberately survives `reset`, so a rebuild
    * still knows which messages are old.
@@ -111,6 +115,7 @@ export class ChatPanel {
     this.turnOutputTokens = 0;
     this.stepEls.clear();
     this.calls.clear();
+    this.feedbackTurns.clear();
   }
 
   /** How many messages the user has already seen. */
@@ -169,6 +174,12 @@ export class ChatPanel {
         for (const call of message.toolCalls) this.appendStep(trace, call);
         if (options.live === true) this.liveTrace = trace;
         this.refreshTraceHeader(trace);
+      }
+      // A finished turn the panel already knows the id of (a restored conversation, or a
+      // rebuilt view) gets its rating bar right away; the turn that just streamed gets it
+      // from `attachFeedback` once `finishTurn` has closed it.
+      if (options.live !== true && message.turnId) {
+        this.attachFeedbackTo(msgEl, message.turnId);
       }
     } else if (message.role === 'user') {
       contentEl.textContent = message.content;
@@ -301,6 +312,33 @@ export class ChatPanel {
     // Same element, same position in the list: only its content changes, so nothing can flash.
     this.deps.renderMarkdown(contentEl, text);
     return true;
+  }
+
+  /**
+   * Draw the rating bar for a finished turn under the bubble that is on screen last.
+   *
+   * Called when the turn's stream has closed and the state knows the reply's `turnId`.
+   * A turn gets one bar no matter how often it is asked for.
+   */
+  attachFeedback(turnId: string): void {
+    const msgEl = this.msgEls[this.msgEls.length - 1];
+    if (msgEl === undefined) return;
+    this.attachFeedbackTo(msgEl, turnId);
+  }
+
+  private attachFeedbackTo(msgEl: HTMLElement, turnId: string): void {
+    if (!turnId || this.feedbackTurns.has(turnId)) return;
+    // The bar lives in its own slot below the content; the dep renders into it, and the
+    // class check keeps a rebuild from stacking a second bar on an already-rated bubble.
+    if (msgEl.querySelector('.ark-turn-feedback')) {
+      this.feedbackTurns.add(turnId);
+      return;
+    }
+    const slot = this.doc.createElement('div');
+    slot.className = 'ark-turn-feedback-slot';
+    msgEl.appendChild(slot);
+    this.deps.renderTurnFeedback(slot, turnId);
+    this.feedbackTurns.add(turnId);
   }
 
   /** Point the token appender at a bubble's content element. */

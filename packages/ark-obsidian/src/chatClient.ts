@@ -22,6 +22,11 @@ export interface ArkSessionEvent {
   type: 'ark.session';
   session_id: string;
   thread: string | null;
+  /**
+   * This request's turn, announced before any text of the turn exists so the reply
+   * bubble can bind to it. Also on the terminal events.
+   */
+  turn_id?: string;
 }
 
 export interface ArkToolCallEvent {
@@ -49,6 +54,8 @@ export interface ArkPendingActionEvent {
   type: 'ark.pending_action';
   action_id: string;
   tool: string;
+  /** The turn this paused call belongs to, so the resumed stream can still be bound. */
+  turn_id?: string;
   /** A JSON object, the same shape `ark.tool_call` carries - not a pre-rendered string. */
   arguments?: unknown;
   /** One sentence describing what the call will do, when the server sends one. */
@@ -60,13 +67,16 @@ export interface ArkSnapshotEvent {
   /** Which model step this snapshot closes; absent on the turn's final snapshot. */
   step?: number;
   session_id?: string;
+  /** The turn this snapshot belongs to; every snapshot of a turn carries it. */
+  turn_id?: string;
   /** How long that step's model call took. */
   duration_ms?: number;
   /** Tokens that step spent. */
   usage?: { prompt: number; completion: number };
   /** The whole turn's spend, on the final snapshot. */
   totals?: { input: number; output: number };
-  commit: string;
+  /** The snapshot to undo; null when the turn wrote nothing (the server sends null). */
+  commit: string | null;
   files: number;
 }
 
@@ -74,6 +84,8 @@ export interface ArkErrorEvent {
   type: 'ark.error';
   code: string;
   message: string;
+  /** The turn that failed, when the error happened inside one. */
+  turn_id?: string;
 }
 
 export interface StreamChunk {
@@ -403,5 +415,69 @@ export async function probeConnection(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** One rating the user left on a finished chat turn. */
+export interface TurnFeedbackRecord {
+  turn_id: string;
+  rating: 'up' | 'down';
+  /** The complaint class the user picked, when they picked one. */
+  category?: string | null;
+  /** The user's own words, when they wrote any. */
+  reason?: string | null;
+  session_id?: string | null;
+  recorded_at: string;
+  /** The turn's trace file, vault-relative, or null when none exists. */
+  trace_path?: string | null;
+}
+
+export interface TurnFeedbackInput {
+  rating: 'up' | 'down';
+  category?: string;
+  reason?: string;
+  session_id?: string;
+}
+
+/**
+ * Rate a finished turn.
+ *
+ * The record lands in the vault's local `.ark/turn-feedback.jsonl` sidecar - never in the
+ * vault Git worktree and never in Core's long-term-memory log `ark/feedback.jsonl`.
+ */
+export async function sendTurnFeedback(
+  baseUrl: string,
+  token: string,
+  turnId: string,
+  input: TurnFeedbackInput
+): Promise<TurnFeedbackRecord> {
+  const res = await fetch(`${baseUrl}/v1/turns/${encodeURIComponent(turnId)}/feedback`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
+  return res.json();
+}
+
+/** Recent turn feedback, newest first; `rating` filters, `limit` caps. */
+export async function listTurnFeedback(
+  baseUrl: string,
+  token: string,
+  options: { limit?: number; rating?: 'up' | 'down' } = {}
+): Promise<TurnFeedbackRecord[]> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set('limit', String(options.limit));
+  if (options.rating !== undefined) params.set('rating', options.rating);
+  const query = params.toString();
+  const res = await fetch(`${baseUrl}/v1/turns/feedback${query ? `?${query}` : ''}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
+  const body = (await res.json()) as { data?: TurnFeedbackRecord[] };
+  return body.data ?? [];
 }
 

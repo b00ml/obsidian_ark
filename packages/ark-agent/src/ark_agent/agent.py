@@ -656,8 +656,13 @@ class Agent:
             "extract_result": receipt["extraction"],
         }
 
-    async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
-        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""
+    async def run_turn(self, messages: list[dict], turn_id: str | None = None) -> AsyncIterator[dict]:
+        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action.
+
+        `turn_id` is a pre-generated id the HTTP layer already announced on `ark.session`;
+        logging the turn under the same id is what keeps the announced id and the trace
+        file name one and the same.
+        """
         # Initialize or append conversation history
         if not self.messages:
             # First turn: initialize with all incoming messages
@@ -672,7 +677,7 @@ class Agent:
             if last_user_msg:
                 self.messages.append(last_user_msg)
 
-        turn_id = self.run_log.start_turn(self.session_id, messages)
+        turn_id = self.run_log.start_turn(self.session_id, messages, turn_id)
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         self._current_user = last_user
         self._mount_slash_skill(last_user)
@@ -834,7 +839,7 @@ class Agent:
         except Exception as error:
             state.stop_reason = "error"
             state.totals["error"] = f"server error: {error}"
-            yield {"type": "ark.error", "data": {"error": str(error), "category": "server"}}
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": str(error), "category": "server"}}
             finished = True
         finally:
             # Not finished and not paused means the turn was cut short, and nobody is left to
@@ -847,6 +852,7 @@ class Agent:
             yield {
                 "type": "ark.snapshot",
                 "data": {
+                    "turn_id": state.turn_id,
                     "commit": state.commit["commit"],
                     "files": state.commit["files"],
                     "totals": {
@@ -938,7 +944,7 @@ class Agent:
                     state.results = []
                     yield {
                         "type": "ark.snapshot",
-                        "data": {"session_id": self.session_id, **state.last_step},
+                        "data": {"session_id": self.session_id, "turn_id": state.turn_id, **state.last_step},
                     }
 
                 if state.step >= self.max_steps:
@@ -951,7 +957,7 @@ class Agent:
 
                 budget_error = self._budget_error()
                 if budget_error:
-                    yield budget_error
+                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, **budget_error["data"]}}
                     return
 
                 if self._standing_dirty:
@@ -1078,7 +1084,7 @@ class Agent:
                     self.messages.append(assistant_message)  # Track in history
 
                 except Exception as e:
-                    yield {"type": "ark.error", "data": {"error": f"model error: {str(e)}", "category": "model"}}
+                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {str(e)}", "category": "model"}}
                     return
 
                 if not tool_calls:
@@ -1089,6 +1095,7 @@ class Agent:
                         "type": "ark.snapshot",
                         "data": {
                             "session_id": self.session_id,
+                            "turn_id": state.turn_id,
                             **state.last_step,
                             "totals": {
                                 "input": state.totals["input"],
@@ -1124,7 +1131,7 @@ class Agent:
         budget_error = self._budget_error()
         if budget_error:
             state.stop_reason = "budget_exhausted"
-            yield budget_error
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, **budget_error["data"]}}
             # The user is told what the turn did reach, in the same place an answer would appear:
             # the work is not discarded as a bare error.
             async for event in self._stream_text(state, self._stage_report(state)):
@@ -1174,7 +1181,7 @@ class Agent:
                     assistant_text += delta.content
         except Exception as e:
             state.stop_reason = "error"
-            yield {"type": "ark.error", "data": {"error": f"model error: {str(e)}", "category": "model"}}
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {str(e)}", "category": "model"}}
             return
         prompt = (step_usage.prompt_tokens or 0) if step_usage else 0
         completion = (step_usage.completion_tokens or 0) if step_usage else 0
@@ -1204,6 +1211,7 @@ class Agent:
             "type": "ark.snapshot",
             "data": {
                 "session_id": self.session_id,
+                "turn_id": state.turn_id,
                 **state.last_step,
                 "totals": {"input": state.totals["input"], "output": state.totals["output"]},
             },
@@ -1430,6 +1438,7 @@ class Agent:
                 yield {
                     "type": "ark.pending_action",
                     "data": {
+                        "turn_id": state.turn_id,
                         "action_id": pending.action_id,
                         "tool": tool_name,
                         "arguments": arguments,
@@ -1470,6 +1479,7 @@ class Agent:
                 yield {
                     "type": "ark.error",
                     "data": {
+                        "turn_id": state.turn_id,
                         "code": "tool_indeterminate",
                         "category": "tool",
                         "message": outcome.text,
