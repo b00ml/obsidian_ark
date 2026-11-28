@@ -1,0 +1,45 @@
+#!/bin/sh
+# Installed by `python scripts/install-git-hooks.py`, which copies this file to
+# .git/hooks/pre-commit. Skip once with `git commit --no-verify`.
+#
+# The two gates a commit should never skip: ruff (unused imports, duplicate
+# definitions, common bug patterns) and the subprocess-encoding checker whose
+# failure class only exists on a GBK Windows box, where nothing else catches it.
+# Both take seconds; the full test suite stays a decision (docs/testing.md).
+# `tsc` is not here on purpose: esbuild-time typechecking belongs to the
+# per-file trigger in .pre-commit-config.yaml, and a 10-30s check on every
+# commit is a tax on small, frequent worktree commits.
+#
+# Both gates run through the *global* interpreter's `uv`, matching the commands
+# in docs/testing.md: the .venv interpreter has the project's dependencies but
+# not the `uv` module itself, and `uv run` is what keeps ruff and the checker
+# in sync with the lockfile.
+
+repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$repo" || exit 0
+
+if command -v python >/dev/null 2>&1; then
+  py=python
+elif command -v python3 >/dev/null 2>&1; then
+  py=python3
+else
+  echo "pre-commit: no python on PATH; skipping (fix your PATH or commit with --no-verify)"
+  exit 0
+fi
+
+echo "pre-commit: ruff"
+if ! "$py" -m uv run --group dev ruff check packages plugins evals; then
+  echo ""
+  echo "pre-commit: ruff failed. Fix it, or commit once with --no-verify to skip."
+  exit 1
+fi
+
+echo "pre-commit: subprocess encoding"
+if ! "$py" scripts/check_subprocess_encoding.py; then
+  echo ""
+  echo "pre-commit: a subprocess read is missing encoding=\"utf-8\"."
+  echo "pre-commit: fix it, or commit once with --no-verify to skip."
+  exit 1
+fi
+
+exit 0
