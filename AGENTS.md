@@ -1,5 +1,9 @@
 # Ark v2
 
+### Frontend design
+
+**任何涉及前端样式、组件或界面的改动，先读根目录 `DESIGN.md`**（4px 栅格、90:10 配色、禁嵌套卡片、`button.` 选择器卫生、优先复用 `packages/ark-ui/` 原语、真实浏览器渲染验收；禁止安装外部通用 UI Skill）。
+
 ## Agent skills
 
 ### Issue tracker

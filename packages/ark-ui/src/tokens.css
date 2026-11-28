@@ -1,0 +1,75 @@
+/*
+ * ark-ui — shared design tokens for both Ark shells (Obsidian plugin + future standalone /app).
+ *
+ * Structure:
+ *   1. `:root` block — host-agnostic defaults so `/app` renders without an Obsidian variable
+ *      supply. Inside Obsidian these are shadowed by the body-level tokens in
+ *      `packages/ark-obsidian/styles.css` (element declarations beat inherited ones), so this
+ *      block never alters the plugin's appearance.
+ *   2. `[data-ark-theme=...]` blocks — the restrained presets, activated only on containers the
+ *      theme controller marks. There is deliberately NO `host` block: the default preset must
+ *      not override the host by even one variable.
+ *
+ * Accent overrides from the controller arrive as one inline `--ark-accent` on the same
+ * container, which wins over every rule here. Tokens untouched by a preset simply keep the
+ * host/base values — presets are minimal, not skins.
+ */
+
+/* ------------------------------------------------------------ base tokens -- */
+
+:root {
+  --ark-bg: #ffffff;
+  --ark-bg-sunken: #f7f7f7;
+  --ark-bg-raised: #ffffff;
+  --ark-border: #e2e2e2;
+  --ark-border-soft: #ededed;
+  --ark-text: #222222;
+  --ark-text-muted: #666666;
+  --ark-text-faint: #9a9a9a;
+  --ark-accent: #4f8a8b;
+  --ark-accent-text: #ffffff;
+}
+
+/* ---------------------------------------------------------------- presets -- */
+
+/* 默认中性: plain neutral grey-white, no warmth, no opinion. */
+[data-ark-theme='neutral'] {
+  --ark-bg: #ffffff;
+  --ark-bg-sunken: #f7f7f7;
+  --ark-bg-raised: #ffffff;
+  --ark-border: #e2e2e2;
+  --ark-border-soft: #ededed;
+  --ark-text: #222222;
+  --ark-text-muted: #666666;
+  --ark-text-faint: #9a9a9a;
+  --ark-accent: #4f8a8b;
+  --ark-accent-text: #ffffff;
+}
+
+/* 暖纸张: the warm cream of paper, for long reading sessions. */
+[data-ark-theme='paper'] {
+  --ark-bg: #fffef9;
+  --ark-bg-sunken: #f7f5f0;
+  --ark-bg-raised: #ffffff;
+  --ark-border: #e2ded5;
+  --ark-border-soft: #eae7df;
+  --ark-text: #2c2c2c;
+  --ark-text-muted: #6b6760;
+  --ark-text-faint: #a19d94;
+  --ark-accent: #3d7a7b;
+  --ark-accent-text: #ffffff;
+}
+
+/* 高对比: pure black on pure white, hard borders, for accessibility needs. */
+[data-ark-theme='contrast'] {
+  --ark-bg: #ffffff;
+  --ark-bg-sunken: #f0f0f0;
+  --ark-bg-raised: #ffffff;
+  --ark-border: #1a1a1a;
+  --ark-border-soft: #cccccc;
+  --ark-text: #000000;
+  --ark-text-muted: #333333;
+  --ark-text-faint: #555555;
+  --ark-accent: #0f6668;
+  --ark-accent-text: #ffffff;
+}

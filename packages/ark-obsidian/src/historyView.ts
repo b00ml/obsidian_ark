@@ -1,7 +1,8 @@
+import { createGenerationGuard, mountSplitDiffView } from '../../ark-ui/src/index';
 import { ItemView, Modal, Notice, type WorkspaceLeaf } from 'obsidian';
 import { type HistoryFilter, emptyFilter, historyArgs, sourceOptions, undoArgs } from './historyFilter';
-import { type HistoryEntry, parseDiffLines, parseHistory } from './historyLineParser';
-import type { ArkMcpClient } from './mcpClient';
+import { type HistoryEntry, parseHistory } from './historyLineParser';
+import { type ArkMcpClient, type ToolText } from './mcpClient';
 import { connectionProblem } from './settings';
 import type { ArkSettings } from './settings';
 import { parseUndoResult } from './undoResultParser';
@@ -35,8 +36,18 @@ export class HistoryView extends ItemView {
   private selected = new Set<string>();
   private expanded = new Set<string>();
   private diffs = new Map<string, string>();
+  /** Shas whose stored text is a connection problem, not a diff (rendered as an error state). */
+  private diffProblems = new Set<string>();
   private problem = '';
   private conflicts: string[] = [];
+  /**
+   * One monotonic generation token covering BOTH the list refresh and the diff fetch: when the
+   * user changes a filter, refreshes, or expands another snapshot, every in-flight older request
+   * resolves to `null` and is silently dropped instead of overwriting newer view state.
+   */
+  private requests = createGenerationGuard();
+  /** Unmount callbacks for the mounted SplitDiffViews of the current render pass. */
+  private diffMounts: Array<() => void> = [];
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -72,37 +83,55 @@ export class HistoryView extends ItemView {
   }
 
   async refresh(): Promise<void> {
-    this.problem = '';
+    let outcome: ToolText | null = null;
     try {
-      const result = await this.getClient().history({ ...historyArgs(this.filter) });
-      if (result.isError) {
-        this.problem = result.text;
-      } else {
-        this.entries = parseHistory(result.text);
-        this.knownSources = sourceOptions([...this.entries, ...this.knownSources.map(sourceStub)], this.filter.source);
-        const present = new Set(this.entries.map((e) => e.sha));
-        this.selected = new Set([...this.selected].filter((sha) => present.has(sha)));
-      }
+      outcome = await this.requests.run(() => this.getClient().history({ ...historyArgs(this.filter) }));
     } catch (error) {
-      this.problem = connectionProblem(error, this.getSettings());
+      // `run` only rethrows when this request is still the newest generation.
+      outcome = { isError: true, text: connectionProblem(error, this.getSettings()) };
+    }
+    if (outcome === null) return; // a newer refresh/expand superseded this one — stay silent
+    this.problem = '';
+    if (outcome.isError) {
+      this.problem = outcome.text;
+    } else {
+      this.applyList(parseHistory(outcome.text));
     }
     this.render();
   }
 
+  /** Accept a freshly fetched (already filtered) row list and re-derive the view state from it. */
+  private applyList(entries: HistoryEntry[]): void {
+    this.entries = entries;
+    this.knownSources = sourceOptions([...entries, ...this.knownSources.map(sourceStub)], this.filter.source);
+    const present = new Set(entries.map((e) => e.sha));
+    this.selected = new Set([...this.selected].filter((sha) => present.has(sha)));
+  }
+
   private async expand(entry: HistoryEntry): Promise<void> {
-    if (this.expanded.has(entry.sha)) {
-      this.expanded.delete(entry.sha);
-    } else {
-      this.expanded.add(entry.sha);
-      if (!this.diffs.has(entry.sha)) {
-        try {
-          // `history` has no per-commit lookup, so ask for the diff of rows at this path/source.
-          const result = await this.getClient().history({ ...historyArgs(this.filter, { diff: true }), limit: 200 });
-          for (const row of parseHistory(result.text)) this.diffs.set(row.sha, row.diff ?? '(no changes)');
-        } catch (error) {
-          this.diffs.set(entry.sha, connectionProblem(error, this.getSettings()));
-        }
-      }
+    const collapsing = this.expanded.has(entry.sha);
+    if (collapsing) this.expanded.delete(entry.sha);
+    else this.expanded.add(entry.sha);
+    // Paint the toggle immediately so an expansion shows its pending state without waiting.
+    this.render();
+    if (collapsing) return;
+    if (this.diffs.has(entry.sha) || this.diffProblems.has(entry.sha)) return; // already cached
+    try {
+      // `history` has no per-commit lookup, so ask for the diff of rows at this path/source.
+      const rows = await this.requests.run(async () => {
+        const result = await this.getClient().history({ ...historyArgs(this.filter, { diff: true }), limit: 200 });
+        return parseHistory(result.text);
+      });
+      if (rows === null) return; // a newer refresh/expand superseded this fetch — stay silent
+      for (const row of rows) this.diffs.set(row.sha, row.diff ?? '');
+      // This fetch carried the same filtered list as a refresh would; adopting it keeps the view
+      // on the newest generation even when it superseded a slower in-flight refresh.
+      this.applyList(rows);
+    } catch (error) {
+      // `run` rethrows only when this fetch is still the newest generation; superseded
+      // failures already resolved to null and never reach this catch.
+      this.diffProblems.add(entry.sha);
+      this.diffs.set(entry.sha, connectionProblem(error, this.getSettings()));
     }
     this.render();
   }
@@ -127,6 +156,7 @@ export class HistoryView extends ItemView {
         new Notice(`已撤销 ${outcome.undone.length} 个快照。`);
         this.selected.clear();
         this.diffs.clear();
+        this.diffProblems.clear();
       } else if (outcome.kind === 'conflict') {
         this.conflicts = outcome.files;
         new Notice('撤销与后续改动冲突，详见面板里的文件列表。');
@@ -140,6 +170,9 @@ export class HistoryView extends ItemView {
   }
 
   private render(): void {
+    // Drop the previous render's SplitDiffView mounts before rebuilding the DOM.
+    for (const unmount of this.diffMounts) unmount();
+    this.diffMounts = [];
     const root = this.host ?? this.contentEl;
     root.empty();
     root.addClass('ark-history');
@@ -223,20 +256,14 @@ export class HistoryView extends ItemView {
       head.createSpan({ cls: 'ark-history-summary', text: entry.summary });
 
       if (!this.expanded.has(entry.sha)) continue;
-      const diff = this.diffs.get(entry.sha);
-      if (diff === undefined) {
-        body.createDiv({ cls: 'ark-history-diff ark-history-diff-pending', text: '载入中…' });
-        continue;
-      }
-      const pre = body.createEl('pre', { cls: 'ark-history-diff' });
-      const lines = parseDiffLines(diff);
-      if (lines.length === 0) {
-        pre.createSpan({ cls: 'ark-history-diff-empty', text: diff });
-        continue;
-      }
-      for (const line of lines) {
-        // One block element per line, so each can carry its own colour and background.
-        pre.createSpan({ cls: `ark-history-line ark-history-line-${line.kind}`, text: line.text === '' ? ' ' : line.text });
+      const text = this.diffs.get(entry.sha);
+      const mount = body.createDiv({ cls: 'ark-history-diff ark-history-diff-mount' });
+      if (text === undefined) {
+        this.diffMounts.push(mountSplitDiffView(mount, { loading: true }));
+      } else if (this.diffProblems.has(entry.sha)) {
+        this.diffMounts.push(mountSplitDiffView(mount, { error: text }));
+      } else {
+        this.diffMounts.push(mountSplitDiffView(mount, { diff: text }));
       }
     }
   }

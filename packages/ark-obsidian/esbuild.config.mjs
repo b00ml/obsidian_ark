@@ -1,5 +1,5 @@
 import esbuild from 'esbuild';
-import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, copyFileSync, appendFileSync, existsSync, mkdirSync } from 'node:fs';
 
 const manifest = JSON.parse(readFileSync('./manifest.json', 'utf-8'));
 
@@ -33,6 +33,20 @@ if (existsSync('./styles.css')) {
 } else {
   // Create empty styles.css if none exists
   writeFileSync('./dist/styles.css', '/* Ark Obsidian Plugin Styles */\n');
+}
+
+// Append the ark-ui shared token stylesheet (theme presets live in `[data-ark-theme=...]`
+// blocks there; the controller's `host` preset writes nothing, so it stays inert unless used).
+const arkUiTokens = '../ark-ui/src/tokens.css';
+if (existsSync(arkUiTokens)) {
+  appendFileSync('./dist/styles.css', `\n/* ---- appended from packages/ark-ui/src/tokens.css ---- */\n${readFileSync(arkUiTokens, 'utf-8')}`);
+}
+
+// Append the ark-ui SplitDiffView stylesheet. Every selector is `ark-diff-*` scoped, so it can
+// only affect the diff view; appending keeps `styles.css` itself free of shared-primitive CSS.
+const arkUiDiffCss = '../ark-ui/src/splitDiff/splitDiff.css';
+if (existsSync(arkUiDiffCss)) {
+  appendFileSync('./dist/styles.css', `\n/* ---- appended from packages/ark-ui/src/splitDiff/splitDiff.css ---- */\n${readFileSync(arkUiDiffCss, 'utf-8')}`);
 }
 
 console.log('\n✓ Built dist/main.js');

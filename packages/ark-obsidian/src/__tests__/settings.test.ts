@@ -20,12 +20,33 @@ describe('settings', () => {
       profiles: [],
       activeProfileId: '',
       lastSessionId: '',
+      themePreset: 'host',
+      accentColor: '',
     });
   });
 
   it('fills missing saved fields from the defaults', () => {
     expect(mergeSettings({ token: 'abc' })).toEqual({ ...DEFAULT_SETTINGS, token: 'abc' });
     expect(mergeSettings(null)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('keeps saved theme preset and accent from older or newer data', () => {
+    expect(mergeSettings({ themePreset: 'paper', accentColor: '#8b7cf6' })).toMatchObject({
+      themePreset: 'paper',
+      accentColor: '#8b7cf6',
+    });
+  });
+
+  it('falls back to host / no accent for saved theme values of the wrong shape', () => {
+    // loadData() hands back untyped JSON; cast models the real (untrusted) wire shape.
+    const saved = (data: Record<string, unknown>) => data as Partial<ArkSettings>;
+    expect(mergeSettings(saved({ themePreset: 'banana' })).themePreset).toBe('host');
+    expect(mergeSettings(saved({ themePreset: 42 })).themePreset).toBe('host');
+    expect(mergeSettings(saved({ accentColor: 'red' })).accentColor).toBe('');
+    expect(mergeSettings(saved({ accentColor: '#12345' })).accentColor).toBe('');
+    expect(mergeSettings(saved({ accentColor: 7 })).accentColor).toBe('');
+    // Valid input is normalized so what is persisted stays canonical.
+    expect(mergeSettings(saved({ accentColor: '#ABC' })).accentColor).toBe('#aabbcc');
   });
 
   it('builds the MCP endpoint from the address, ignoring trailing slashes', () => {

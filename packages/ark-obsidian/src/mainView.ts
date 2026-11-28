@@ -1,4 +1,5 @@
 import { ItemView, setIcon, type WorkspaceLeaf } from 'obsidian';
+import { applyTheme as applyThemeToElement } from '../../ark-ui/src/index';
 import type ArkPlugin from './main';
 import { ChatView } from './chatView';
 import { HistoryView } from './historyView';
@@ -81,12 +82,21 @@ export class ArkMainView extends ItemView {
     this.render();
   }
 
+  /** Apply the settings' theme preset + accent onto this view's root container. */
+  applyTheme(): void {
+    applyThemeToElement(this.containerEl.children[1], {
+      preset: this.plugin.settings.themePreset,
+      accent: this.plugin.settings.accentColor || null,
+    });
+  }
+
   private render(): void {
     this.disposePluginView?.();
     this.disposePluginView = undefined;
     const container = this.containerEl.children[1];
     container.empty();
     container.addClass('ark-main-container');
+    this.applyTheme();
 
     this.renderNav(container);
     this.renderCurrentTab(container);
