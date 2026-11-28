@@ -60,6 +60,7 @@ Object.assign(Setting.prototype, {
   addToggle(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
   addSlider(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
   addDropdown(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
+  addColorPicker(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
   addExtraButton(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
   addButton(cb: (c: StubComponent) => void) { cb(stubComponent()); return this; },
 });

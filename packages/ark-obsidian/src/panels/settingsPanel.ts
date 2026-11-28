@@ -1,4 +1,5 @@
 import { Notice, Setting, requestUrl } from 'obsidian';
+import { normalizeAccent, normalizePreset } from '../../../ark-ui/src/index';
 import type ArkPlugin from '../main';
 import { applyModelConfig, testConnection, type ModelProfile } from '../modelConfig';
 import { isServeRunning, serveHealthy, startServe, stopServe, stopNotRunningCopy } from '../serverControl';
@@ -8,10 +9,57 @@ import { renderPluginSettings } from './pluginSettingsPanel';
 declare const require: (id: string) => any;
 const { readFileSync, writeFileSync } = require('fs') as typeof import('fs');
 
+/** Save the theme fields and re-apply them to every open Ark view immediately. */
+async function applyThemeSetting(plugin: ArkPlugin, mutate: () => void): Promise<void> {
+  mutate();
+  await plugin.saveSettings();
+  plugin.applyThemeToMainViews();
+}
+
 export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void {
   const panel = container.createDiv({ cls: 'ark-settings-panel' });
   const header = panel.createDiv({ cls: 'ark-panel-header' });
   header.createEl('h2', { text: '设置' });
+
+  // Appearance: compact preset picker + optional accent + reset. `host` (default) writes
+  // nothing, so the user's Obsidian theme stays untouched unless they opt in.
+  const appearanceSection = panel.createDiv({ cls: 'ark-settings-section' });
+  appearanceSection.createEl('h3', { text: '外观' });
+
+  new Setting(appearanceSection)
+    .setName('主题预设')
+    .setDesc('「跟随宿主」不改动 Obsidian 原生主题；其余预设仅作用于 Ark 面板。')
+    .addDropdown((dd) => {
+      dd.addOption('host', '跟随宿主');
+      dd.addOption('neutral', '中性');
+      dd.addOption('paper', '暖纸张');
+      dd.addOption('contrast', '高对比');
+      dd.setValue(plugin.settings.themePreset);
+      dd.onChange(async (value) => {
+        await applyThemeSetting(plugin, () => {
+          plugin.settings.themePreset = normalizePreset(value);
+        });
+      });
+    });
+
+  new Setting(appearanceSection)
+    .setName('强调色')
+    .setDesc('可选。留空则使用当前预设的默认强调色。')
+    .addColorPicker((cp) => {
+      cp.setValue(plugin.settings.accentColor || '#4f8a8b');
+      cp.onChange(async (value) => {
+        await applyThemeSetting(plugin, () => {
+          plugin.settings.accentColor = normalizeAccent(value) ?? '';
+        });
+      });
+    })
+    .addButton((btn) => {
+      btn.setButtonText('清除强调色').onClick(async () => {
+        await applyThemeSetting(plugin, () => {
+          plugin.settings.accentColor = '';
+        });
+      });
+    });
 
   const pluginsSection = panel.createDiv({ cls: 'ark-settings-section' });
   pluginsSection.createEl('h3', { text: '插件' });

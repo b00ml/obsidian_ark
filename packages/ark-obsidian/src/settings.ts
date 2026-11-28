@@ -1,4 +1,5 @@
 import type { ModelProfile } from './modelConfig';
+import { normalizeAccent, normalizePreset, type ArkThemePreset } from '../../ark-ui/src/index';
 
 export interface ArkSettings {
   serverUrl: string;
@@ -14,6 +15,10 @@ export interface ArkSettings {
   activeProfileId: string;
   /** The conversation that was open last, so the drawer can point at it. Empty = none. */
   lastSessionId: string;
+  /** Restrained theme preset for Ark panels; `host` (the default) overrides nothing. */
+  themePreset: ArkThemePreset;
+  /** Optional accent override as `#rrggbb`; empty string = preset/host default. */
+  accentColor: string;
 }
 
 export const DEFAULT_SETTINGS: ArkSettings = {
@@ -25,6 +30,8 @@ export const DEFAULT_SETTINGS: ArkSettings = {
   profiles: [],
   activeProfileId: '',
   lastSessionId: '',
+  themePreset: 'host',
+  accentColor: '',
 };
 
 export const TOKEN_SYNC_NOTICE =
@@ -32,7 +39,12 @@ export const TOKEN_SYNC_NOTICE =
   '(for example Obsidian Sync or a git-tracked vault). Keep .obsidian/ out of anything you share.';
 
 export function mergeSettings(saved: Partial<ArkSettings> | null | undefined): ArkSettings {
-  return { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+  const merged = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+  // Saved data of any shape must end in a safe theme: an unknown preset or colour string
+  // falls back to host / no override instead of reaching the DOM as garbage.
+  merged.themePreset = normalizePreset(merged.themePreset);
+  merged.accentColor = normalizeAccent(merged.accentColor) ?? '';
+  return merged;
 }
 
 export function mcpUrl(serverUrl: string): string {

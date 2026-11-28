@@ -8,6 +8,15 @@ export class ItemView {
   }
 }
 export class Modal {}
+/** Base for the plugin class itself; tests drive a real ArkPlugin without Obsidian runtime. */
+export class Plugin {
+  app: unknown;
+  manifest: unknown;
+  constructor(app?: unknown, manifest?: unknown) {
+    this.app = app;
+    this.manifest = manifest;
+  }
+}
 /** Records its messages, so tests can assert that code raised the right notice. */
 export class Notice {
   static shown: string[] = [];

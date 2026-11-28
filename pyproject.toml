@@ -6,7 +6,7 @@ dependencies = []
 
 [tool.uv.workspace]
 members = ["packages/*"]
-exclude = ["packages/ark-obsidian"]
+exclude = ["packages/ark-obsidian", "packages/ark-ui"]
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3.6", "pyyaml==6.0.3", "ruff>=0.9"]

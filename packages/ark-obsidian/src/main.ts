@@ -62,6 +62,13 @@ export default class ArkPlugin extends Plugin {
     void this.saveData(this.settings);
   }
 
+  /** Re-apply the theme to every open Ark view (the settings changed). */
+  applyThemeToMainViews(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(ARK_MAIN_VIEW_TYPE)) {
+      if (leaf.view instanceof ArkMainView) leaf.view.applyTheme();
+    }
+  }
+
   private async openMainView(): Promise<void> {
     const existing = this.app.workspace.getLeavesOfType(ARK_MAIN_VIEW_TYPE)[0];
     const leaf = existing ?? this.app.workspace.getRightLeaf(false);
