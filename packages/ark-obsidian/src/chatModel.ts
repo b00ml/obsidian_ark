@@ -16,7 +16,12 @@ export interface ToolResult {
 export interface ToolCall {
   call_id: string;
   tool: string;
-  arguments: string;
+  /**
+   * The parsed arguments object the server sent (`ark.tool_call`), not a string. `unknown`
+   * forces every reader to render deliberately; the restored-conversation builder keeps ''
+   * for calls the session record never carried arguments for.
+   */
+  arguments: unknown;
   result?: ToolResult;
   expanded: boolean;
 }
@@ -149,6 +154,16 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
     case 'ark.session': {
       // session_id tracked elsewhere; the turn id binds to the reply bubble.
       return bindTurnId(state, event.turn_id);
+    }
+
+    case 'ark.steer': {
+      // The server merged the interjection into the conversation between two tool batches.
+      // It becomes a user message here; the chunk handler starts a fresh assistant bubble
+      // for whatever the model answers next, so the transcript reads in true order.
+      return {
+        ...state,
+        messages: [...state.messages, { role: 'user' as const, content: event.message }],
+      };
     }
 
     case 'ark.tool_call': {
@@ -365,6 +380,19 @@ export function resetChatState(): ChatState {
  * stale search result into a later turn would mislead the model, and the full body is in the trace
  * under the same `turn_id`. So a restored trace shows the steps it took, not what they returned.
  */
+/** What pressing Enter means right now: nothing, a normal send, or a mid-turn interjection. */
+export type ComposerAction = 'none' | 'send' | 'steer';
+
+/**
+ * Route the composer's Enter press. While a turn runs, the same text is a `steer` — the
+ * server merges it between tool batches without cutting the stream — and idle text is a
+ * normal message. Empty text is never anything.
+ */
+export function composerAction(streaming: boolean, text: string): ComposerAction {
+  if (text.trim() === '') return 'none';
+  return streaming ? 'steer' : 'send';
+}
+
 export function restoreChatState(record: SessionRecord): ChatState {
   const messages: (ChatMessage | AssistantMessage)[] = [];
   for (const turn of record.turns) {

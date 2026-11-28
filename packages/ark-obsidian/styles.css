@@ -1810,6 +1810,12 @@ button.ark-reference-chip:hover {
   color: var(--ark-text);
 }
 
+/* The "+N 更多" expander reads as a control, not as another note. */
+button.ark-reference-chip--more {
+  border-style: dashed;
+  opacity: 0.75;
+}
+
 .ark-attachments {
   display: flex;
   flex-wrap: wrap;

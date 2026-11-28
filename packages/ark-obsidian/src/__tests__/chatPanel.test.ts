@@ -234,7 +234,10 @@ describe('the trace', () => {
 
     expect(toggleToolCall).toHaveBeenCalledWith('c1');
     const step = msgEl.querySelector('.ark-trace-step')!;
-    expect(step.querySelector('.ark-trace-step-args')?.textContent).toBe('{"query":"三体"}');
+    // The expanded view runs the arguments through the same normalizer as the collapsed
+    // header: the wire shape is a parsed object, and the old raw-JSON dump showed live
+    // users "[object Object]".
+    expect(step.querySelector('.ark-trace-step-args')?.textContent).toBe('query=三体');
     expect(step.querySelector('.ark-trace-step-result')?.textContent).toBe('3 notes');
   });
 
@@ -498,5 +501,35 @@ describe('turn feedback bar', () => {
     const { panel, renderTurnFeedback } = makePanel();
     panel.attachFeedback('turn-1');
     expect(renderTurnFeedback).not.toHaveBeenCalled();
+  });
+});
+
+describe('reference chip cap', () => {
+  it('shows the cap, collapses the rest behind +N, and expands on click', () => {
+    const { panel, openNote } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    const many: NoteReference[] = Array.from({ length: 12 }, (_, i) => ({ path: `notes/n${i}.md`, title: `N${i}` }));
+    panel.addReferences(many);
+    const strip = doc.querySelector('.ark-references')!;
+    let chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(9); // 8 notes + the expander
+    expect(chips[7]!.textContent).toBe('N7');
+    expect(chips[8]!.textContent).toBe('+4 更多');
+    (chips[8] as HTMLElement).click();
+    chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(12);
+    (chips[11] as HTMLElement).click();
+    expect(openNote).toHaveBeenCalledWith('notes/n11.md');
+  });
+
+  it('keeps counting across batches: a second batch past the cap joins the expander', () => {
+    const { panel } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addReferences(Array.from({ length: 8 }, (_, i) => ({ path: `notes/a${i}.md` })));
+    panel.addReferences(Array.from({ length: 3 }, (_, i) => ({ path: `notes/b${i}.md` })));
+    const strip = doc.querySelector('.ark-references')!;
+    const chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(9); // 8 notes + one expander
+    expect(chips[8]!.textContent).toBe('+3 更多');
   });
 });

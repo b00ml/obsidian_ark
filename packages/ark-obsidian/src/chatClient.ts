@@ -68,7 +68,13 @@ export interface ArkToolCallEvent {
   type: 'ark.tool_call';
   call_id: string;
   tool: string;
-  arguments: string;
+  /**
+   * The parsed arguments object the server sends — the same shape `ark.pending_action`
+   * carries, not a JSON string. Typed `unknown` so every reader renders it deliberately:
+   * declaring it `string` is what made the live trace throw `raw.trim is not a function`
+   * while the string-shaped fixtures stayed green.
+   */
+  arguments: unknown;
 }
 
 export interface ArkToolResultEvent {

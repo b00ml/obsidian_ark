@@ -16,6 +16,7 @@ import {
   type ToolCall,
   addUserMessage,
   applyEvent,
+  composerAction,
   initialChatState,
   resetChatState,
   restoreChatState,
@@ -41,6 +42,7 @@ import {
   renameSession,
   sendActionDecision,
   sendChatRequest,
+  sendSteer,
   sendTurnFeedback,
 } from './chatClient';
 import { createTierSelector, tierChoiceExists, type Tier } from './tiers';
@@ -422,7 +424,15 @@ export class ChatView extends ItemView {
     }));
     const send = (): void => {
       const text = textarea.value.trim();
-      if (text === '' || this.state.streaming) return;
+      const action = composerAction(this.state.streaming, text);
+      if (action === 'none') return;
+      if (action === 'steer') {
+        // A running turn takes the same Enter press as an interjection: the server merges
+        // it between tool batches and the stream carries back an ark.steer event, which is
+        // what renders the bubble. The input only clears once the server has queued it.
+        void this.steer(text, textarea);
+        return;
+      }
       textarea.value = '';
       this.autosizeInput(textarea);
       void this.sendMessage(text);
@@ -442,7 +452,7 @@ export class ChatView extends ItemView {
         send();
       }
     };
-    inputContainer.createDiv({ cls: 'ark-hint', text: 'Enter 发送 · Shift+Enter 换行' });
+    inputContainer.createDiv({ cls: 'ark-hint', text: 'Enter 发送 · 运行中 Enter=插话 · Shift+Enter 换行' });
 
     this.syncToolbar();
     this.syncInputState();
@@ -450,7 +460,13 @@ export class ChatView extends ItemView {
   }
 
   private syncInputState(): void {
-    if (this.inputEl) this.inputEl.disabled = this.state.streaming;
+    if (this.inputEl) {
+      // The composer stays usable while a turn runs: the same Enter press is now a mid-turn
+      // interjection (`composerAction`), so disabling the textarea would leave the steer
+      // loop with no entry at all. The placeholder says which meaning Enter carries now.
+      this.inputEl.disabled = false;
+      this.inputEl.placeholder = this.state.streaming ? '运行中——输入内容按 Enter 插话…' : '输入消息…';
+    }
     this.syncSendButton();
   }
 
@@ -625,6 +641,24 @@ export class ChatView extends ItemView {
         return;
       }
     }
+  }
+
+  /** Send a mid-turn interjection (`steer`) for the running turn; the stream never cuts. */
+  private async steer(content: string, textarea: HTMLTextAreaElement): Promise<void> {
+    if (this.sessionId === null) {
+      new Notice('当前没有运行中的会话，无法插话');
+      return;
+    }
+    try {
+      await sendSteer(this.settings.serverUrl, this.settings.token, this.sessionId, content);
+    } catch (err: any) {
+      // A 409 means there is nothing to steer (the turn just closed). The text stays in the
+      // input, so the user's words are never silently dropped by a race with the turn's end.
+      new Notice(`插话未送达：${err?.message ?? err}`);
+      return;
+    }
+    textarea.value = '';
+    this.autosizeInput(textarea);
   }
 
   private async sendMessage(content: string): Promise<void> {

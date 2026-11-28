@@ -133,3 +133,20 @@ describe('actionArgumentsText', () => {
     expect(actionArgumentsText(cyclic)).toBe('');
   });
 });
+
+describe('summariseArguments over the wire shapes', () => {
+  it('summarises the parsed object the server actually sends', () => {
+    expect(summariseArguments({ path: '笔记/A.md', range: [1, 2] })).toBe('path=笔记/A.md · range=[1,2]');
+  });
+
+  it('still reads a raw JSON string - a broken call shows its own raw text', () => {
+    expect(summariseArguments('{"path":"a.md"}')).toBe('path=a.md');
+    expect(summariseArguments('not json at all')).toBe('not json at all');
+  });
+
+  it('an empty object means no arguments, either shape', () => {
+    expect(summariseArguments({})).toBe('');
+    expect(summariseArguments('{}')).toBe('');
+    expect(summariseArguments(undefined)).toBe('');
+  });
+});

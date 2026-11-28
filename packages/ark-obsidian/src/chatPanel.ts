@@ -43,6 +43,9 @@ export interface ChatPanelDeps {
 /** Class that opts a message into the entry animation. */
 export const NEW_MESSAGE_CLASS = 'ark-message-enter';
 
+/** Chips one strip shows before it collapses the rest behind a "+N 更多" expander. */
+export const MAX_VISIBLE_REFERENCE_CHIPS = 8;
+
 export function isAssistantMessage(message: PanelMessage): message is AssistantMessage {
   return message.role === 'assistant' && 'toolCalls' in message;
 }
@@ -269,22 +272,61 @@ export class ChatPanel {
     return strip;
   }
 
-  /** Append one chip per unseen path; the label prefers the title, the tooltip the breadcrumb. */
+  /**
+   * Append one chip per unseen path; the label prefers the title, the tooltip the breadcrumb.
+   * A broad search can name dozens of notes, and a wall of chips is its own noise, so past
+   * the cap the strip shows one "+N 更多" chip that expands the rest in place. Counts live
+   * on the strip element: a turn's references can arrive in several batches.
+   */
   private addReferencesTo(strip: HTMLElement | null, references: NoteReference[]): void {
     if (strip === null) return;
+    let shown = Number(strip.dataset.arkChipCount ?? '0');
+    let hidden = Number(strip.dataset.arkChipHidden ?? '0');
+    let moreChip = strip.querySelector<HTMLElement>('.ark-reference-chip--more');
+    const newlyHidden: NoteReference[] = [];
     for (const ref of references) {
       if (!ref || typeof ref.path !== 'string' || ref.path === '' || this.refPaths.has(ref.path)) continue;
       this.refPaths.add(ref.path);
-      const chip = strip.ownerDocument.createElement('button');
-      chip.className = 'ark-reference-chip';
-      chip.setAttribute('type', 'button');
-      chip.setAttribute('aria-label', `打开参考笔记 ${ref.path}`);
-      chip.textContent = (typeof ref.title === 'string' && ref.title !== '' ? ref.title : ref.path);
-      const section = typeof ref.section === 'string' && ref.section !== '' ? ref.section : null;
-      chip.setAttribute('title', section === null ? ref.path : `${ref.path} · ${section}`);
-      chip.addEventListener('click', () => this.deps.openNote(ref.path));
-      strip.appendChild(chip);
+      if (shown < MAX_VISIBLE_REFERENCE_CHIPS) {
+        this.appendReferenceChip(strip, ref);
+        shown += 1;
+        continue;
+      }
+      newlyHidden.push(ref);
+      if (moreChip === null) {
+        moreChip = strip.ownerDocument.createElement('button');
+        moreChip.className = 'ark-reference-chip ark-reference-chip--more';
+        moreChip.setAttribute('type', 'button');
+        strip.appendChild(moreChip);
+      }
     }
+    if (moreChip !== null && newlyHidden.length > 0) {
+      hidden += newlyHidden.length;
+      moreChip.textContent = `+${hidden} 更多`;
+      const rest = newlyHidden;
+      moreChip.addEventListener('click', () => {
+        for (const ref of rest) this.appendReferenceChip(strip, ref);
+        moreChip?.remove();
+        strip.dataset.arkChipHidden = '0';
+      });
+      strip.dataset.arkChipHidden = String(hidden);
+    }
+    strip.dataset.arkChipCount = String(shown);
+  }
+
+  /** One clickable chip: the label prefers the title, the tooltip the breadcrumb. */
+  private appendReferenceChip(strip: HTMLElement, ref: NoteReference): void {
+    const chip = strip.ownerDocument.createElement('button');
+    chip.className = 'ark-reference-chip';
+    chip.setAttribute('type', 'button');
+    chip.setAttribute('aria-label', `打开参考笔记 ${ref.path}`);
+    chip.textContent = typeof ref.title === 'string' && ref.title !== '' ? ref.title : ref.path;
+    const section = typeof ref.section === 'string' && ref.section !== '' ? ref.section : null;
+    chip.setAttribute('title', section === null ? ref.path : `${ref.path} · ${section}`);
+    chip.addEventListener('click', () => this.deps.openNote(ref.path));
+    const more = strip.querySelector<HTMLElement>('.ark-reference-chip--more');
+    if (more === null) strip.appendChild(chip);
+    else strip.insertBefore(chip, more);
   }
 
   /** How many model steps the running turn has taken, and what it has spent so far. */
@@ -556,7 +598,11 @@ export class ChatPanel {
 
     const argsEl = doc.createElement('div');
     argsEl.className = 'ark-trace-step-args';
-    argsEl.textContent = call.arguments === '' ? '（无参数）' : call.arguments;
+    // The expanded view shows every argument, not the two-entry summary the collapsed
+    // header uses; the wire shape is a parsed object, so this goes through the same
+    // normalizer instead of assuming a string.
+    const argsDetail = summariseArguments(call.arguments, Number.MAX_SAFE_INTEGER, 2000);
+    argsEl.textContent = argsDetail === '' ? '（无参数）' : argsDetail;
     stepEl.appendChild(argsEl);
 
     if (result === undefined) return;

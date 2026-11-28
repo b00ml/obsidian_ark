@@ -64,11 +64,19 @@ function shorten(value: unknown, maxValue: number): string {
 /**
  * One line describing a tool call's arguments: `path=笔记/三体.md · find=## 相关`.
  *
- * Arguments arrive as a JSON string. When they are not JSON (a model mistake, a truncated frame)
- * the raw text is shown instead of an empty line — a broken call is exactly when the arguments
- * matter.
+ * The wire carries the arguments as a parsed object (`ark.tool_call`), and a restored
+ * conversation may hold an empty placeholder. A JSON *string* is still accepted — a model
+ * mistake or a truncated frame arrives exactly as that raw text, and a broken call is
+ * exactly when the arguments matter.
  */
-export function summariseArguments(raw: string, maxEntries = 2, maxValue = 32): string {
+export function summariseArguments(raw: unknown, maxEntries = 2, maxValue = 32): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw !== 'string') {
+    if (typeof raw === 'object' && !Array.isArray(raw)) {
+      return summariseEntries(raw as Record<string, unknown>, maxEntries, maxValue);
+    }
+    return shorten(raw, maxValue * 2);
+  }
   const text = raw.trim();
   if (text === '') return '';
   if (text === '{}') return '';
@@ -83,8 +91,11 @@ export function summariseArguments(raw: string, maxEntries = 2, maxValue = 32): 
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return shorten(parsed, maxValue * 2);
   }
+  return summariseEntries(parsed as Record<string, unknown>, maxEntries, maxValue);
+}
 
-  const entries = Object.entries(parsed as Record<string, unknown>);
+function summariseEntries(parsed: Record<string, unknown>, maxEntries: number, maxValue: number): string {
+  const entries = Object.entries(parsed);
   if (entries.length === 0) return '';
   return entries
     .slice(0, maxEntries)

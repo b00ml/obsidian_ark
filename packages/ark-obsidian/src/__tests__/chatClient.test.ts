@@ -77,7 +77,7 @@ describe('parseSSE', () => {
   it('parses ark.tool_call and ark.tool_result events', async () => {
     const text = [
       'event: ark.tool_call',
-      'data: {"call_id":"c1","tool":"search","arguments":"{\\"q\\":\\"test\\"}"}',
+      'data: {"call_id":"c1","tool":"search","arguments":{"q":"test"}}',
       '',
       'event: ark.tool_result',
       'data: {"call_id":"c1","ok":true,"result":"Found 3 results"}',
@@ -89,7 +89,7 @@ describe('parseSSE', () => {
       type: 'ark.tool_call',
       call_id: 'c1',
       tool: 'search',
-      arguments: '{"q":"test"}',
+      arguments: { q: 'test' },
     });
     expect(events[1]).toEqual({
       type: 'ark.tool_result',
