@@ -473,3 +473,25 @@ def test_candidates_with_an_unknown_kind_or_a_quote_not_in_the_excerpt_are_dropp
     assert len(result["extraction"]["ids"]) == 1
     assert result["extraction"]["dropped"] == 2
     assert len(memory_files(server.vault)) == 1
+
+
+def test_a_think_wrapped_reply_still_extracts(start, fake_model):
+    """Reasoning models (DeepSeek-R1, QwQ) may wrap the JSON in <think> blocks; the shared
+    sanitizer (`ark_core.thinking`) strips them before parsing, so the monologue never lands
+    in a memory entry.
+
+    Layered on purpose: current LiteLLM already pulls `<think>` into `reasoning_content` for
+    OpenAI-compatible replies, so this test would also pass without the sanitizer. It pins the
+    user-visible outcome; the sanitizer's own rules live in `test_thinking.py`, and the wire-in
+    keeps the guarantee ours even when a LiteLLM upgrade or a different gateway stops helping.
+    """
+    server = start()
+    fake_model.content = "<think>逐条对照摘录，只留长期复用的偏好……</think>" + json.dumps(CANDIDATES, ensure_ascii=False)
+
+    result = save(server)
+
+    assert result["extraction"]["status"] == "done"
+    assert len(result["extraction"]["ids"]) == 2
+    texts = "".join(f.read_text(encoding="utf-8") for f in memory_files(server.vault))
+    assert "逐条对照摘录" not in texts
+    assert "先给结论再给细节" in texts
