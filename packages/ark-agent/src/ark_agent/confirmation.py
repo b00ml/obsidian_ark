@@ -85,6 +85,7 @@ class PendingAction:
         self.created_at = datetime.now()
         self.expires_at = self.created_at + timedelta(seconds=pending_expiry_seconds())
         self.status = "pending"  # pending | approve | reject | expired
+        self.decision_reason: str | None = None  # the note the user attached, when they decide
         self.timer = None
 
     def claim(self, decision: str) -> str | None:

@@ -5,6 +5,7 @@ import {
   probeConnection,
   sendChatRequest,
   sendActionDecision,
+  sendSteer,
   endSession,
   type SSEEvent,
 } from '../chatClient';
@@ -122,6 +123,17 @@ describe('parseSSE', () => {
     expect(events[0]).toEqual({ type: 'ark.plan', steps: [] });
   });
 
+  it('parses ark.steer event with the interjection and its turn', async () => {
+    const text = `event: ark.steer\ndata: {"message":"先别发，改走归档流程","turn_id":"t-1"}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      type: 'ark.steer',
+      message: '先别发，改走归档流程',
+      turn_id: 't-1',
+    });
+  });
+
   it('handles cross-chunk line splits', async () => {
     const stream = new ReadableStream({
       start(controller) {
@@ -232,6 +244,32 @@ describe('sendActionDecision', () => {
     );
   });
 
+  it('carries the note with the decision when one was typed', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, body: new ReadableStream() });
+
+    await sendActionDecision('http://localhost:8650', 'token', 'a1', 'reject', '收件人错了');
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/actions/a1',
+      expect.objectContaining({
+        body: JSON.stringify({ decision: 'reject', reason: '收件人错了' }),
+      })
+    );
+  });
+
+  it('omits the note field entirely when none was typed', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, body: new ReadableStream() });
+
+    await sendActionDecision('http://localhost:8650', 'token', 'a1', 'approve', undefined);
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/actions/a1',
+      expect.objectContaining({
+        body: JSON.stringify({ decision: 'approve' }),
+      })
+    );
+  });
+
   it('throws on 409 expired action', async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: false,
@@ -240,6 +278,38 @@ describe('sendActionDecision', () => {
     });
 
     await expect(sendActionDecision('http://localhost:8650', 'token', 'a1', 'approve')).rejects.toThrow('409: Action expired');
+  });
+});
+
+describe('sendSteer', () => {
+  it('posts the interjection to the session and reports the queue position', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ session_id: 's1', status: 'queued', position: 1 }),
+    });
+
+    const result = await sendSteer('http://localhost:8650', 'token', 's1', '先别发，改走归档流程');
+
+    expect(result).toEqual({ session_id: 's1', status: 'queued', position: 1 });
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/sessions/s1/steer',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Authorization: 'Bearer token' }),
+        body: JSON.stringify({ message: '先别发，改走归档流程' }),
+      })
+    );
+  });
+
+  it('throws with the status when there is no active turn', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      text: async () => '{"detail":"no active turn in this session"}',
+    });
+
+    await expect(sendSteer('http://localhost:8650', 'token', 's1', 'hello'))
+      .rejects.toThrow('409');
   });
 });
 
