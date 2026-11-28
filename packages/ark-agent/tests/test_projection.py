@@ -219,7 +219,8 @@ async def test_the_session_record_never_holds_a_tool_body(tmp_path: Path, fake_m
     record = session_store.load(vault, "projection")
     assert record is not None
     turn = record["turns"][0]
-    assert turn["tools"] == [{"tool": "mcp__ark-core__read", "ok": True}]
+    # The record names where the call aimed (the restart micro-summary's `target`), never a body.
+    assert turn["tools"] == [{"tool": "mcp__ark-core__read", "ok": True, "target": "长笔记.md"}]
     assert "第 1 段记录" not in json.dumps(record, ensure_ascii=False)
 
 

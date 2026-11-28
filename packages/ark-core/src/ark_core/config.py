@@ -135,6 +135,9 @@ class Config:
     agent_tool_timeout_seconds: float | None = None
     agent_max_steps: int | None = None
     agent_empty_search_threshold: int | None = None
+    #: `[agent] compact_threshold_ratio`: how full the model's window may get before the early
+    #: turns are compressed; unset means the agent's own default.
+    agent_compact_threshold_ratio: float | None = None
     #: Vault-relative directory prefixes whose notes the AI must never discover (`[core] ai_exclude`).
     ai_exclude: ExcludeDirs = field(default_factory=ExcludeDirs)
 
@@ -265,6 +268,17 @@ def load_config(path: Path) -> Config:
         raise ConfigError(
             f"{path}: [agent] tool_timeout_seconds must be a positive number of seconds, got {tool_timeout!r}"
         )
+    # The compaction watermark's scale: a ratio below 0.3 would summarize on nearly every turn,
+    # one above 0.95 never leaves the window room to answer in.
+    compact_ratio = agent.get("compact_threshold_ratio")
+    if compact_ratio is not None and (
+        isinstance(compact_ratio, bool)
+        or not isinstance(compact_ratio, int | float)
+        or not 0.3 < compact_ratio <= 0.95
+    ):
+        raise ConfigError(
+            f"{path}: [agent] compact_threshold_ratio must be in (0.3, 0.95], got {compact_ratio!r}"
+        )
     try:
         if not isinstance(data_dir, str) or not data_dir.strip():
             raise PathGuardError("data_dir must be a nonempty vault directory")
@@ -307,5 +321,6 @@ def load_config(path: Path) -> Config:
         agent_tool_timeout_seconds=tool_timeout,
         agent_max_steps=max_steps,
         agent_empty_search_threshold=empty_search_threshold,
+        agent_compact_threshold_ratio=float(compact_ratio) if compact_ratio is not None else None,
         ai_exclude=ai_exclude,
     )

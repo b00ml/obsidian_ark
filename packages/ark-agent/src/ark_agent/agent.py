@@ -26,8 +26,10 @@ from ark_agent.checkpoint import (
     tidy_input,
     written_paths,
 )
+from ark_agent import compaction
 from ark_agent.confirmation import LOCAL_TOOLS, needs_confirmation, PendingAction, side_effect_of
 from ark_agent.guard import DEFAULT_EMPTY_SEARCH_THRESHOLD, LoopGuard, reuse_message
+from ark_agent.history_repair import repair as repair_history
 from ark_agent.plan import PlanError, normalize_steps
 from ark_agent.plan import render as render_working_plan
 from ark_agent.projection import (
@@ -243,6 +245,9 @@ class TurnState:
     # Where this turn's model calls go: the resolved `tier` route. Set once at `run_turn`, so a
     # paused-and-resumed turn keeps serving from the same model it started on.
     route: "RouteDecision | None" = None
+    # One compaction attempt per turn: a failed or skipped attempt is recorded and not retried
+    # at every step, so an unusable summarizer cannot burn the budget on every request.
+    compaction_attempted: bool = False
 
 
 class Agent:
@@ -286,6 +291,12 @@ class Agent:
             max_tool_result_chars=int(
                 getattr(config, "agent_max_tool_result_chars", None) or DEFAULT_MAX_TOOL_RESULT_CHARS
             ),
+        )
+        # The compaction watermark's scale (`[agent] compact_threshold_ratio`, default 0.75) over
+        # `[model] context_window`. Without a window there is no watermark and no compression:
+        # existing small sessions keep running with zero extra model calls.
+        self.compact_ratio = float(
+            getattr(config, "agent_compact_threshold_ratio", None) or compaction.DEFAULT_THRESHOLD_RATIO
         )
         self.origins = Origins()  # call_id -> where that tool message came from, for folding
         self._turn_ordinal = 0  # how many turns this agent has run, so `past turn` is answerable
@@ -579,6 +590,104 @@ class Agent:
     def _contract_meta(self, tool_name: str) -> dict | None:
         """The trusted `_meta` last listed for a tool, for `side_effect_of`."""
         return getattr(self, "_live_contracts", {}).get(tool_name)
+
+    def _tool_side_effect(self, tool_name: str) -> str | None:
+        """The side effect a tool's trusted contract declares, for the repair receipts' wording."""
+        return side_effect_of(tool_name, self._contract_meta(tool_name))
+
+    def _repair_history(self, conversation: list[dict]) -> None:
+        """Pair every tool call with its receipt in both buffers, in place.
+
+        Run before every model request and when a cancelled turn settles back into the buffer:
+        an unanswered call or an orphan receipt would make the next request a protocol
+        violation the upstream rejects with HTTP 400. The repair is idempotent — a history
+        that is already paired is scanned and left byte for byte alone.
+        """
+        for buffer in (self.messages, conversation):
+            repaired = repair_history(buffer, side_effect_of=self._tool_side_effect)
+            if repaired is not buffer:
+                buffer[:] = repaired
+
+    def _watermark_exceeded(self, view: list[dict]) -> bool:
+        """Whether the projection's estimated tokens pass `[model] context_window` at the ratio."""
+        window = getattr(self.config, "model_context_window", None)
+        return bool(window) and compaction.estimate_view_tokens(view) > compaction.watermark(window, self.compact_ratio)
+
+    async def _maybe_compact(self, state: TurnState, view: list[dict]) -> bool:
+        """Compress the early completed turns into one validated summary when the watermark passes.
+
+        One attempt per turn. A summary is accepted only through the three validation levels
+        (`ark_agent.compaction.validate`); a validation failure, an exhausted budget or a model
+        error leaves the conversation exactly as it was, with the outcome recorded in the trace
+        (`skipped` / `rejected_validation` / `failed`). A success replaces the early messages
+        in the in-memory buffer only — the session file and traces on disk keep their evidence.
+        """
+        window = getattr(self.config, "model_context_window", None)
+        if not window:
+            return False
+        if compaction.estimate_view_tokens(view) <= compaction.watermark(window, self.compact_ratio):
+            return False
+        if state.compaction_attempted:
+            return False
+        state.compaction_attempted = True
+
+        plan = compaction.plan(self.messages)
+        if plan is None:
+            self._record_compaction(state, "skipped", reason="not enough early completed turns to compress")
+            return False
+        start, end = plan
+        early = self.messages[start:end]
+        replaced_chars = sum(len(str(message.get("content") or "")) for message in early)
+        model, api_base = compaction.resolve_model(self.config)
+        if not model:
+            self._record_compaction(state, "skipped", reason="no model configured for compression")
+            return False
+        allowed, reason = self.usage_tracker.check_budget(
+            self.session_id, self.config.agent_session_tokens, self.config.agent_daily_tokens
+        )
+        if not allowed:
+            self._record_compaction(state, "skipped", reason=f"budget: {reason}")
+            return False
+
+        try:
+            reply = await self._chat_completion(model, api_base, compaction.build_prompt(early))
+        except Exception as error:
+            self._record_compaction(state, "failed", reason=f"model error: {error}", model=model)
+            return False
+        summary, validation_error = compaction.validate(reply, replaced_chars)
+        if summary is None:
+            self._record_compaction(state, "rejected_validation", reason=validation_error, model=model)
+            return False
+        # In-memory only: the spliced summary lives in the conversation buffer, never on disk.
+        self.messages[:] = compaction.splice(self.messages, start, end, compaction.summary_message(summary))
+        self._record_compaction(
+            state,
+            "compacted",
+            model=model,
+            replaced_messages=end - start,
+            summary_chars=len(summary),
+        )
+        return True
+
+    def _record_compaction(
+        self,
+        state: TurnState,
+        status: str,
+        *,
+        reason: str | None = None,
+        model: str | None = None,
+        replaced_messages: int = 0,
+        summary_chars: int = 0,
+    ) -> None:
+        """One compaction outcome into the running trace, when a trace is being written."""
+        if state.trace is not None:
+            state.trace.compaction(
+                status,
+                reason=reason,
+                model=model,
+                replaced_messages=replaced_messages,
+                summary_chars=summary_chars,
+            )
 
     async def checkpoint(self) -> dict:
         """Save the session's progress as a thinking breakpoint on its topic thread.
@@ -892,6 +1001,9 @@ class Agent:
                 }
             )
             state.trace.end(stop_reason=state.stop_reason, error=state.totals["error"])
+        # The turn may have been cut off mid-tool-batch: the surviving buffer must not carry an
+        # unanswered call into the next turn (or into a checkpoint), or the session gets stuck.
+        self._repair_history(state.conversation)
         self._save_session(state, commit)
         return commit
 
@@ -1088,6 +1200,9 @@ class Agent:
                 if self._standing_dirty:
                     await self._refresh_standing(session)
                 self._sync_system_message(conversation)
+                # A cancelled or failed earlier stretch may have left the buffers unpaired; the
+                # request must never carry an unanswered call or an orphan receipt.
+                self._repair_history(conversation)
                 # Rebuilt every step: `ark_enable_toolset` (or a Skill just loaded) changes the
                 # mounted set, and the next request must carry the schemas that now apply.
                 tools = self._format_tools_for_litellm(inprocess_tools.tools, self.external_mcp.tools)
@@ -1097,6 +1212,11 @@ class Agent:
                 # What this request actually carries: the buffer, projected. The buffer itself
                 # (`conversation`, and `self.messages` behind it) keeps every raw receipt.
                 request_messages, projected = self._projection(conversation, step=state.step)
+                if await self._maybe_compact(state, request_messages):
+                    # The early turns are gone from the buffer; both the view and the buffer's
+                    # conversation rebuild before this step's request is served.
+                    conversation = state.conversation = self._prepare_messages(self.messages)
+                    request_messages, projected = self._projection(conversation, step=state.step)
                 # What the model no longer holds as a body: a repeat read of one of these must be
                 # allowed to run, because a stub is an anchor, not evidence.
                 state.folded = {entry["call_id"] for entry in projected.get("folded", [])}
@@ -1663,7 +1783,12 @@ class Agent:
         self._note_written(state, tool_name, arguments, outcome.success)
         self.guard.note_write(side_effect in (contract.VAULT_WRITE, contract.EXTERNAL_WRITE) and outcome.success)
         self.run_log.record_tool_call(state.turn_id, tool_name, arguments, outcome.success)
-        state.tools.append({"tool": tool_name, "ok": outcome.success})
+        record = {"tool": tool_name, "ok": outcome.success}
+        target = session_store.tool_target(arguments)
+        if target:
+            # One short identifier for the session file's operation micro-summary; never a body.
+            record["target"] = target
+        state.tools.append(record)
         # Where this receipt came from: the projection needs the age, the arguments and Core's
         # `_meta` to decide between a stub, a navigation header and the raw body. It is kept on
         # the agent, not on the turn, because a later turn still has to tell how old it is.

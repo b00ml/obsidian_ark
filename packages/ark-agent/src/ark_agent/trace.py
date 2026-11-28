@@ -24,6 +24,7 @@ Shape (trace_version 1)::
       ],
       "confirmations": [{"tool": "...", "decision": "approve", "reason": "why, when given"}],
       "steers": [{"message": "a user interjection that joined mid-turn", "at": "..."}],
+      "compaction": {"status": "compacted", "replaced_messages": 0, "summary_chars": 0, "at": "..."},
       "outcome": {"commit": "...", "changed_paths": [...], "git_head": "...", "stop_reason": "completed"},
       "totals": {"input_tokens": 0, "output_tokens": 0, "model_calls": 0, "tool_calls": 0},
       "stop_reason": "completed",
@@ -99,6 +100,7 @@ class TraceRecorder:
             "confirmations": [],
             "steers": [],
             "outcome": None,
+            "compaction": None,
             "totals": {
                 "input_tokens": 0,
                 "output_tokens": 0,
@@ -282,6 +284,30 @@ class TraceRecorder:
     def steer(self, message: str) -> None:
         """Record one user interjection that joined the conversation mid-turn."""
         self._doc["steers"].append({"message": self._clean(message), "at": utc_now()})
+        self.flush()
+
+    def compaction(
+        self,
+        status: str,
+        *,
+        reason: str | None = None,
+        model: str | None = None,
+        replaced_messages: int = 0,
+        summary_chars: int = 0,
+    ) -> None:
+        """One watermark-compaction outcome: `compacted`, `skipped`, `rejected_validation` or `failed`.
+
+        A `skipped` or failed attempt names why it did not run; a success names the model that
+        compressed and how much of the buffer it replaced. The original messages are evidence
+        either way — the record never carries the summary in place of them.
+        """
+        entry: dict = {"status": status, "replaced_messages": replaced_messages, "summary_chars": summary_chars}
+        if reason is not None:
+            entry["reason"] = self._clean(reason)
+        if model is not None:
+            entry["model"] = model
+        entry["at"] = utc_now()
+        self._doc["compaction"] = entry
         self.flush()
 
     def outcome(self, data: dict) -> None:
