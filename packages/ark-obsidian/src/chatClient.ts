@@ -3,6 +3,8 @@
  * Parses standard `data: {...}` lines and `event: ark.*` lines.
  */
 
+import { parseTiers, type Tier } from './tiers';
+
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -15,6 +17,8 @@ export interface ChatRequest {
   ark?: {
     session_id?: string;
     thread?: string;
+    /** Which model tier serves this turn; the server falls back to chat when unconfigured. */
+    tier?: Tier;
   };
 }
 
@@ -535,5 +539,23 @@ export async function listTurnFeedback(
   }
   const body = (await res.json()) as { data?: TurnFeedbackRecord[] };
   return body.data ?? [];
+}
+
+/**
+ * The tiers the server can serve, for the panel's selector.
+ *
+ * Any failure is the default pair, never an error: a selector that cannot load must not
+ * block the chat.
+ */
+export async function fetchModelTiers(baseUrl: string, token: string): Promise<Tier[]> {
+  try {
+    const res = await fetch(`${baseUrl.trim().replace(/\/+$/, '')}/v1/models`, {
+      headers: authHeaders(token),
+    });
+    if (!res.ok) return parseTiers({});
+    return parseTiers(await res.json());
+  } catch {
+    return parseTiers({});
+  }
 }
 

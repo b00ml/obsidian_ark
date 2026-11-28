@@ -147,9 +147,27 @@ class TraceRecorder:
 
     # ----------------------------------------------------------------- events
 
-    def begin(self, *, messages: list[dict], model_name: str, max_steps: int) -> None:
-        """Record the turn's input."""
-        self._doc["model"] = {"name": model_name, "max_steps": max_steps}
+    def begin(
+        self,
+        *,
+        messages: list[dict],
+        model_name: str,
+        max_steps: int,
+        requested_tier: str | None = None,
+        fallback: bool | None = None,
+    ) -> None:
+        """Record the turn's input.
+
+        The model block names what actually served, not only what is configured:
+        `requested_tier` is what the client asked for and `fallback` whether the
+        requested tier had no model and chat stepped in (ticket 01's tier routing).
+        """
+        model = {"name": model_name, "max_steps": max_steps}
+        if requested_tier is not None:
+            model["requested_tier"] = requested_tier
+        if fallback is not None:
+            model["fallback"] = fallback
+        self._doc["model"] = model
         self._doc["prompt"] = {"messages": self._clean(messages)}
         self.flush()
 

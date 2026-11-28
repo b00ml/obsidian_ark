@@ -27,6 +27,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from ark_core.thinking import strip_think_blocks
+
 SECTIONS = ("当前假设", "未决问题", "待定决策", "下一步", "已确认")
 THREAD = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 # A session's own history can be long; only its shape matters here, not its length.
@@ -288,8 +290,12 @@ def _json_object(text: str, what: str) -> dict[str, Any]:
 
 
 def parse_organised(text: str) -> OrganisedReply:
-    """One organising reply, validated: five sections only, a real thread name, something to save."""
-    payload = _json_object(text, "the organising reply")
+    """One organising reply, validated: five sections only, a real thread name, something to save.
+
+    A reasoning model's `<think>` blocks are stripped before the JSON is read, so the monologue
+    is never mistaken for a section (and never saved into a thread).
+    """
+    payload = _json_object(strip_think_blocks(text), "the organising reply")
     try:
         organised = OrganisedReply.model_validate(payload)
     except ValidationError as error:

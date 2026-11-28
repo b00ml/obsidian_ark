@@ -224,3 +224,87 @@ def test_config_rejects_an_unusable_tool_timeout(tmp_path, value):
     with pytest.raises(ConfigError, match="tool_timeout_seconds must be a positive number"):
         load_config(config_path)
 
+
+
+def test_model_tier_keys_are_configurable_and_optional(tmp_path):
+    """`[model] fast / deep` and their api bases, plus `context_window` and `deep_reasoning_effort`.
+
+    Every key is optional: an `ark.toml` that only names `chat` loads exactly as before.
+    """
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text(
+        'vault = "."\n\n[model]\n'
+        'chat = "openai/fake-chat"\n'
+        'fast = "openai/fake-fast"\n'
+        'fast_api_base = "https://fast.example.com/v1"\n'
+        'deep = "openai/fake-deep"\n'
+        'deep_api_base = "https://deep.example.com/v1"\n'
+        "context_window = 65536\n"
+        'deep_reasoning_effort = "high"\n',
+        encoding="utf-8",
+    )
+
+    from ark_core.config import load_config
+
+    config = load_config(config_path)
+    assert config.fast_model == "openai/fake-fast"
+    assert config.fast_api_base == "https://fast.example.com/v1"
+    assert config.deep_model == "openai/fake-deep"
+    assert config.deep_api_base == "https://deep.example.com/v1"
+    assert config.model_context_window == 65536
+    assert config.deep_reasoning_effort == "high"
+
+    config_path.write_text('vault = "."\n\n[model]\nchat = "openai/fake-chat"\n', encoding="utf-8")
+    config = load_config(config_path)
+    assert config.fast_model is None
+    assert config.fast_api_base is None
+    assert config.deep_model is None
+    assert config.deep_api_base is None
+    assert config.model_context_window is None
+    assert config.deep_reasoning_effort is None
+    assert config.model_fallbacks == ()
+
+
+def test_model_fallbacks_accept_names_and_objects(tmp_path):
+    """A fallback is a bare model name or `{model, api_base?}`; both shapes may mix."""
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text(
+        'vault = "."\n\n[model]\n'
+        'fallbacks = ["openai/backup-a", {model = "openai/backup-b", api_base = "https://b.example.com/v1"}]\n',
+        encoding="utf-8",
+    )
+
+    from ark_core.config import load_config
+
+    fallbacks = load_config(config_path).model_fallbacks
+    assert [(f.model, f.api_base) for f in fallbacks] == [
+        ("openai/backup-a", None),
+        ("openai/backup-b", "https://b.example.com/v1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ('fast = 42', "[model] fast must be a string"),
+        ('deep = ["x"]', "[model] deep must be a string"),
+        ('fast_api_base = 1', "[model] fast_api_base must be a string"),
+        ('deep_api_base = true', "[model] deep_api_base must be a string"),
+        ('deep_reasoning_effort = 3', "[model] deep_reasoning_effort must be a string"),
+        ("context_window = 0", "[model] context_window must be a positive whole number"),
+        ("context_window = true", "[model] context_window must be a positive whole number"),
+        ("fallbacks = \"backup\"", "[model] fallbacks must be a list"),
+        ('fallbacks = [42]', "[model] fallbacks entry must be a model name or a"),
+        ('fallbacks = [{api_base = "https://x"}]', "[model] fallbacks entry must be a model name or a"),
+        ('fallbacks = [{model = "m", api_base = 2}]', "[model] fallbacks entry's api_base must be a string"),
+    ],
+)
+def test_config_rejects_an_unusable_model_tier_key(tmp_path, line, message):
+    """A bad tier key is refused at load time with the key named, not at first use."""
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text(f'vault = "."\n\n[model]\n{line}\n', encoding="utf-8")
+
+    from ark_core.config import ConfigError, load_config
+
+    with pytest.raises(ConfigError, match=message.replace("[model]", r"\[model\]")):
+        load_config(config_path)

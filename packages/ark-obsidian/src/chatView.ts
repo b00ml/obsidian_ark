@@ -21,6 +21,7 @@ import {
   type SessionSummary,
   deleteSession,
   endSession,
+  fetchModelTiers,
   listSessions,
   loadSession,
   parseSSE,
@@ -30,6 +31,7 @@ import {
   sendChatRequest,
   sendTurnFeedback,
 } from './chatClient';
+import { createTierSelector, tierChoiceExists, type Tier } from './tiers';
 import type { ArkSettings } from './settings';
 import { settingsProblem } from './settings';
 import { generatePrompt, type CurrentNoteCommand } from './currentNoteCommands';
@@ -71,6 +73,10 @@ export class ChatView extends ItemView {
   /** The connection light: one element, three words. */
   private connEl: HTMLElement | null = null;
   private connTimer: number | null = null;
+  /** The model tiers the server serves, and the one the user picked for the next turn. */
+  private tiers: Tier[] = ['auto', 'chat'];
+  private tier: Tier = 'auto';
+  private tierEl: HTMLElement | null = null;
   private menuEl: HTMLElement | null = null;
   /** "总结 / 整理 / 询问" only mean something for the open note, so they live next to its name. */
   private ctxBarEl: HTMLElement | null = null;
@@ -164,6 +170,26 @@ export class ChatView extends ItemView {
     this.connEl.title = `${settings.serverUrl}${this.app.vault?.getName?.() ? ` · ${this.app.vault.getName()}` : ''}`;
     const text = this.connEl.querySelector<HTMLElement>('.ark-conn-label');
     if (text) text.setText(label);
+    // While we know the server answers, also learn which tiers it serves, so the selector
+    // tracks an ark.toml edit without reopening the panel. Failures keep the default pair.
+    if (state === 'ok') {
+      const tiers = await fetchModelTiers(settings.serverUrl, settings.token);
+      if (tiers.join(',') !== this.tiers.join(',')) {
+        this.tiers = tiers;
+        this.renderTierSelector();
+      }
+    }
+  }
+
+  /** Rebuild the tier selector in place; hidden entirely when only auto/chat serve. */
+  private renderTierSelector(): void {
+    const host = this.tierEl;
+    if (!host) return;
+    host.empty();
+    if (!tierChoiceExists(this.tiers)) return;
+    host.appendChild(createTierSelector(this.tiers, this.tier, (tier) => {
+      this.tier = tier;
+    }));
   }
 
   /**
@@ -259,6 +285,10 @@ export class ChatView extends ItemView {
     this.connEl = actions.createSpan({ cls: 'ark-conn', attr: { 'aria-live': 'polite' } });
     this.connEl.createSpan({ cls: 'ark-conn-dot' });
     this.connEl.createSpan({ cls: 'ark-conn-label', text: '检查中…' });
+    // The tier selector fills in once the connection probe reports what the server serves;
+    // until then (and when no fast/deep tier is configured) it stays empty and invisible.
+    this.tierEl = actions.createDiv({ cls: 'ark-tier' });
+    this.renderTierSelector();
     iconButton(actions, 'plus', '新对话', () => void this.newConversation());
     const moreBtn = iconButton(actions, 'more-horizontal', '更多', () => this.toggleMenu());
     moreBtn.addClass('ark-menu-btn');
@@ -545,7 +575,12 @@ export class ChatView extends ItemView {
         model: this.settings.model || 'deepseek-flash',
         messages: this.state.messages.map((m) => ({ role: m.role, content: m.content })),
         stream: true as const,
-        ark: this.sessionId ? { session_id: this.sessionId } : undefined,
+        ark: {
+          session_id: this.sessionId ?? undefined,
+          // The server falls back to chat when the chosen tier is not configured; the
+          // trajectory records the substitution, so a missing fast/deep never fails a turn.
+          tier: this.tier,
+        },
       };
 
       const stream = await sendChatRequest(
