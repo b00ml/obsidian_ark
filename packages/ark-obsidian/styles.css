@@ -873,6 +873,17 @@ body {
   color: var(--ark-text-muted);
 }
 
+.ark-pending-action-reason {
+  resize: vertical;
+  min-height: 44px;
+  padding: var(--ark-space-2);
+  border-radius: var(--ark-radius-sm);
+  border: 1px solid var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+}
+
 .ark-pending-action-buttons {
   display: flex;
   gap: var(--ark-space-2);

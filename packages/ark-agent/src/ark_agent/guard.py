@@ -16,9 +16,9 @@ A failed read is never reused either: a failure is not evidence about the vault.
 
 Nothing here knows tool names. Whether a call is read-only, and therefore eligible at all, is
 answered by the trusted contract (`ark_agent.confirmation.side_effect_of`); emptiness is read off
-the receipt's own shape. The one exception is the agent's own two meta tools: they are declared
+the receipt's own shape. The one exception is the agent's own meta tools: they are declared
 `read` because they touch no data, but each call answers *this* step, so reusing an earlier receipt
-would hide a freshly mounted Skill or tool group.
+would hide a freshly mounted Skill, tool group or plan update.
 """
 
 from __future__ import annotations
@@ -140,9 +140,10 @@ class LoopGuard:
         nothing was written since, and its receipt is still in the model's view rather than folded
         into a stub. Anything else means the evidence is gone or stale, and calling again is right.
 
-        `ark_load_skill` and `ark_enable_toolset` are never reused: their answer describes the state
-        of *this* step (what is mounted now), so replaying an older receipt would be answering a
-        different question - and both are idempotent, so running them again costs nothing.
+        `ark_load_skill`, `ark_enable_toolset` and `ark_plan` are never reused: their answer
+        describes the state of *this* step (what is mounted now, what the plan says now), so
+        replaying an older receipt would be answering a different question - and all are
+        idempotent, so running them again costs nothing.
         """
         if side_effect != contract.READ or tool in LOCAL_TOOLS:
             return None

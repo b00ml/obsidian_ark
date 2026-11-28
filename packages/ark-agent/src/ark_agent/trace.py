@@ -22,7 +22,8 @@ Shape (trace_version 1)::
                          "success": true, "result": "...", "result_chars": 0,
                          "truncated": false, "duration_ms": 0}]}
       ],
-      "confirmations": [{"tool": "...", "decision": "approve"}],
+      "confirmations": [{"tool": "...", "decision": "approve", "reason": "why, when given"}],
+      "steers": [{"message": "a user interjection that joined mid-turn", "at": "..."}],
       "outcome": {"commit": "...", "changed_paths": [...], "git_head": "...", "stop_reason": "completed"},
       "totals": {"input_tokens": 0, "output_tokens": 0, "model_calls": 0, "tool_calls": 0},
       "stop_reason": "completed",
@@ -96,6 +97,7 @@ class TraceRecorder:
             "prompt": {"messages": []},
             "steps": [],
             "confirmations": [],
+            "steers": [],
             "outcome": None,
             "totals": {
                 "input_tokens": 0,
@@ -270,10 +272,16 @@ class TraceRecorder:
         self._doc["totals"]["tool_calls"] += 1
         self.flush()
 
-    def confirmation(self, *, tool: str, decision: str) -> None:
-        self._doc["confirmations"].append(
-            {"tool": tool, "decision": decision, "at": utc_now()}
-        )
+    def confirmation(self, *, tool: str, decision: str, reason: str | None = None) -> None:
+        entry = {"tool": tool, "decision": decision, "at": utc_now()}
+        if reason is not None:
+            entry["reason"] = reason
+        self._doc["confirmations"].append(entry)
+        self.flush()
+
+    def steer(self, message: str) -> None:
+        """Record one user interjection that joined the conversation mid-turn."""
+        self._doc["steers"].append({"message": self._clean(message), "at": utc_now()})
         self.flush()
 
     def outcome(self, data: dict) -> None:

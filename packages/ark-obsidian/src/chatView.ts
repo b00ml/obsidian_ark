@@ -484,8 +484,8 @@ export class ChatView extends ItemView {
   private renderPendingAction(container: HTMLElement, action: PendingAction): void {
     // The card itself lives in its own module so it can be tested without an Obsidian workspace.
     renderPendingActionCard(container, action, {
-      approve: (id) => void this.approveAction(id),
-      reject: (id) => void this.rejectAction(id),
+      approve: (id, reason) => void this.approveAction(id, reason),
+      reject: (id, reason) => void this.rejectAction(id, reason),
     });
   }
 
@@ -713,7 +713,7 @@ export class ChatView extends ItemView {
     this.scrollToBottom();
   }
 
-  private async approveAction(actionId: string): Promise<void> {
+  private async approveAction(actionId: string, reason?: string): Promise<void> {
     try {
       this.state = updateActionState(this.state, 'approved');
       this.render();
@@ -722,7 +722,8 @@ export class ChatView extends ItemView {
         this.settings.serverUrl,
         this.settings.token,
         actionId,
-        'approve'
+        'approve',
+        reason
       );
       await this.processStream(stream);
     } catch (err: any) {
@@ -734,7 +735,7 @@ export class ChatView extends ItemView {
     }
   }
 
-  private async rejectAction(actionId: string): Promise<void> {
+  private async rejectAction(actionId: string, reason?: string): Promise<void> {
     try {
       this.state = updateActionState(this.state, 'rejected');
       this.render();
@@ -743,7 +744,8 @@ export class ChatView extends ItemView {
         this.settings.serverUrl,
         this.settings.token,
         actionId,
-        'reject'
+        'reject',
+        reason
       );
       await this.processStream(stream);
     } catch (err: any) {

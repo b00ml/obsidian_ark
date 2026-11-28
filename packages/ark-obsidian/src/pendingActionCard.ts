@@ -15,10 +15,11 @@ import { actionArgumentsText } from './traceText';
 /** What the buttons say. Exported so a test asserts the words, not a selector. */
 export const APPROVE_LABEL = '批准';
 export const REJECT_LABEL = '拒绝';
+export const REASON_PLACEHOLDER = '附言（可选）：拒绝时说明理由，批准时补充说明';
 
 export interface PendingActionHandlers {
-  approve: (actionId: string) => void;
-  reject: (actionId: string) => void;
+  approve: (actionId: string, reason?: string) => void;
+  reject: (actionId: string, reason?: string) => void;
 }
 
 function div(doc: Document, className: string, text?: string): HTMLElement {
@@ -34,6 +35,15 @@ function button(doc: Document, label: string, className?: string): HTMLButtonEle
   el.textContent = label;
   if (className !== undefined) el.className = className;
   return el;
+}
+
+/**
+ * The note the user typed, or nothing: a blank input means "no note", so a decision made without
+ * one travels as exactly the request it always was.
+ */
+function reasonOf(input: HTMLTextAreaElement | null): string | undefined {
+  const value = input?.value.trim() ?? '';
+  return value === '' ? undefined : value;
 }
 
 /**
@@ -71,11 +81,21 @@ export function renderPendingAction(
   }
 
   if (action.state === 'pending') {
+    // One optional note for either decision: on a reject it becomes the reason the model reads,
+    // on an approve it is appended to the tool's receipt. Reading it at click time (not per
+    // keystroke) keeps the card stateless.
+    const reason = doc.createElement('textarea');
+    reason.className = 'ark-pending-action-reason';
+    reason.rows = 2;
+    reason.placeholder = REASON_PLACEHOLDER;
+    reason.setAttribute('aria-label', '附言（可选）');
+    card.append(reason);
+
     const buttons = div(doc, 'ark-pending-action-buttons');
     const approve = button(doc, APPROVE_LABEL, 'mod-cta');
-    approve.onclick = () => handlers.approve(action.action_id);
+    approve.onclick = () => handlers.approve(action.action_id, reasonOf(reason));
     const reject = button(doc, REJECT_LABEL);
-    reject.onclick = () => handlers.reject(action.action_id);
+    reject.onclick = () => handlers.reject(action.action_id, reasonOf(reason));
     buttons.append(approve, reject);
     card.append(buttons);
   } else {

@@ -13,8 +13,18 @@ from typing import Any
 from ark_agent.toolsets import tool_group_summary as _render_tool_groups
 
 # `external_mcp` sits next to `standing`: both are context the server assembled before the first
-# model request, and both must survive history folding.
-SECTION_ORDER = ("behavior", "standing", "external_mcp", "skills", "tool_groups", "active_skills")
+# model request, and both must survive history folding. `working_plan` is the turn's own task
+# checklist (`ark_plan` writes it): it lives last so the sections the server assembles come first,
+# and like every section here it is never subject to history folding.
+SECTION_ORDER = (
+    "behavior",
+    "standing",
+    "external_mcp",
+    "skills",
+    "tool_groups",
+    "active_skills",
+    "working_plan",
+)
 
 #: The agent's own inline step-planning convention. It belongs to this host's prompt, never to a
 #: shared `SKILL.md`: it says how this loop works, not how any task must be done.
@@ -22,6 +32,8 @@ DEFAULT_PLANNING_CONVENTION = (
     "## 工作方式\n\n"
     "一次要跨多类动作（检索、读取、写入、外部采集）时，先用一两句短话列出这次要做哪几步，再调用第一批只读工具；"
     "单步就能回答的问题不必列计划。工具调用之间不要重复同样的只读请求，结果够用就作答。"
+    "步骤预计超过四五步的长任务，调用 ark_plan 把核对清单与已读锚点写进「当前任务计划」，并随进度更新状态，"
+    "避免后半段漏项或重复检索。"
 )
 
 
