@@ -1308,6 +1308,8 @@ body {
   white-space: nowrap;
 }
 
+/* The snapshot diff box; its content is the shared ark-ui SplitDiffView (styles appended from
+   packages/ark-ui/src/splitDiff/splitDiff.css at build time — `ark-diff-*` selectors there). */
 .ark-history-diff {
   margin: 4px 0 0;
   padding: var(--ark-space-2) var(--ark-space-3);
@@ -1316,40 +1318,9 @@ body {
   font-family: var(--ark-font-mono);
   font-size: var(--ark-text-xs);
   line-height: 1.5;
-  white-space: pre;
   max-height: 260px;
   overflow: auto;
   color: var(--ark-text-muted);
-}
-
-.ark-history-diff-pending,
-.ark-history-diff-empty {
-  color: var(--ark-text-faint);
-  white-space: pre-wrap;
-}
-
-/* Block, so a line's tint spans the full width of the box. */
-.ark-history-line {
-  display: block;
-  padding: 0 var(--ark-space-1);
-}
-
-.ark-history-line-add {
-  color: var(--ark-ok);
-  background: color-mix(in srgb, var(--ark-ok) 12%, transparent);
-}
-
-.ark-history-line-del {
-  color: var(--ark-danger);
-  background: color-mix(in srgb, var(--ark-danger) 12%, transparent);
-}
-
-.ark-history-line-hunk {
-  color: var(--ark-accent);
-}
-
-.ark-history-line-meta {
-  color: var(--ark-text-faint);
 }
 
 .ark-conflicts {
