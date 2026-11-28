@@ -163,7 +163,8 @@ def system_prompt(fake_model) -> str:
 
 def alive(pid: int) -> bool:
     out = subprocess.run(
-        ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, encoding="utf-8", check=False
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     ).stdout
     return str(pid) in out
 

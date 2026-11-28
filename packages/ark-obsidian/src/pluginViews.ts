@@ -1,4 +1,5 @@
 /** Service-declared trusted frontend modules; the shell owns their view lifecycle. */
+import type { ChatAttachment } from './chatClient';
 import { ReminderNotification } from './notifications';
 
 export interface PluginView {
@@ -24,6 +25,26 @@ interface ViewContext {
   registerView(view: PluginView): () => void;
   request(path: string, init?: RequestInit): Promise<unknown>;
   openNote(path: string): void;
+  /** Offer an item card to the chat composer; the chat shell owns the pending list. */
+  attachToChat(item: ChatAttachment): void;
+}
+
+/**
+ * The attachment a plugin may offer, as plain text fields: `kind` names it, the rest is
+ * optional. Anything malformed is dropped rather than thrown - a plugin with a broken card
+ * must not break its whole view.
+ */
+function attachmentOf(item: unknown): ChatAttachment | null {
+  if (typeof item !== 'object' || item === null) return null;
+  const raw = item as Record<string, unknown>;
+  const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
+  if (kind === '') return null;
+  const clean: ChatAttachment = { kind };
+  for (const key of ['id', 'path', 'title', 'snippet'] as const) {
+    const value = raw[key];
+    if (typeof value === 'string' && value.trim() !== '') clean[key] = value.trim();
+  }
+  return clean;
 }
 
 interface FrontendModule {
@@ -48,6 +69,8 @@ export class PluginViews {
   private readonly delivered = new Set<string>();
   /** Called once per newly seen notification; the shell turns it into an Obsidian Notice. */
   onNotification: (notification: ReminderNotification) => void = () => {};
+  /** Called when a plugin view offers an item card; the chat shell mounts it as a chip. */
+  onAttachToChat: (item: ChatAttachment) => void = () => {};
 
   constructor(
     private readonly settings: () => { serverUrl: string; token: string },
@@ -161,6 +184,10 @@ export class PluginViews {
               return (await this.request(`/v1/plugins/${plugin.name}${path}`, init)).json();
             },
             openNote: this.openNote,
+            attachToChat: item => {
+              const clean = attachmentOf(item);
+              if (clean !== null) this.onAttachToChat(clean);
+            },
           });
           if (dispose) retained.push(dispose);
           if (generation !== this.generation) {

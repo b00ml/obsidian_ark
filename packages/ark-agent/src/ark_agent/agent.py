@@ -40,7 +40,9 @@ from ark_agent.projection import (
     Policy,
     envelope,
     fold,
+    sanitize_workbench,
 )
+from ark_agent.references import REFERENCE_TOOLS, extract_references, reference_tool_of
 from ark_agent.routing import RouteDecision, resolve_tier
 from ark_agent.skills import discover_skills, load_skill, toolsets_of
 from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
@@ -242,6 +244,14 @@ class TurnState:
     # What the last projection replaced, by call id. A receipt the model no longer holds is
     # evidence the model does not have, so a repeat read of it must be allowed to run again.
     folded: set[str] = field(default_factory=set)
+    # The request's workbench focus, kept on the turn only. It rides every model request of this
+    # turn as a view-side block above the latest user message and is dropped with the turn: it
+    # never enters `self.messages`, the session file, or a later turn's context.
+    workbench: dict | None = None
+    # Note references this turn has touched so far (`{path, title?, section?}`), deduped by
+    # path. `reference_paths` mirrors the paths so a settled receipt adds only what is new.
+    references: list[dict] = field(default_factory=list)
+    reference_paths: set[str] = field(default_factory=set)
     # Where this turn's model calls go: the resolved `tier` route. Set once at `run_turn`, so a
     # paused-and-resumed turn keeps serving from the same model it started on.
     route: "RouteDecision | None" = None
@@ -576,7 +586,9 @@ class Agent:
         conversation.extend(messages)
         return conversation
 
-    def _projection(self, conversation: list[dict], *, step: int) -> tuple[list[dict], dict]:
+    def _projection(
+        self, conversation: list[dict], *, step: int, workbench: dict | None = None
+    ) -> tuple[list[dict], dict]:
         """The messages for one model request, plus an account of what the projection changed."""
         return fold(
             conversation,
@@ -585,6 +597,7 @@ class Agent:
             origins=self.origins,
             policy=self.policy,
             side_effect_of=lambda tool: side_effect_of(tool, self._contract_meta(tool)),
+            workbench=workbench,
         )
 
     def _contract_meta(self, tool_name: str) -> dict | None:
@@ -824,8 +837,18 @@ class Agent:
             "extract_result": receipt["extraction"],
         }
 
-    async def run_turn(self, messages: list[dict], tier: str = "auto") -> AsyncIterator[dict]:
+    async def run_turn(
+        self, messages: list[dict], turn_id: str | None = None, tier: str = "auto", workbench: dict | None = None
+    ) -> AsyncIterator[dict]:
         """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action.
+
+        `turn_id` is a pre-generated id the HTTP layer already announced on `ark.session`;
+        logging the turn under the same id is what keeps the announced id and the trace
+        file name one and the same.
+
+        `workbench` is the request's optional workbench focus. It is sanitized to plain text
+        fields and kept on this turn's state only — never on the session's message history —
+        so switching notes between turns cannot leave the old page behind.
 
         `tier` picks the model for every model call of this turn (`ark_agent.routing`): `auto`
         and `chat` are the conversation model with nothing in front of them, `fast` / `deep`
@@ -847,7 +870,7 @@ class Agent:
                 self.messages.append(last_user_msg)
 
         route = resolve_tier(tier, self.config)
-        turn_id = self.run_log.start_turn(self.session_id, messages)
+        turn_id = self.run_log.start_turn(self.session_id, messages, turn_id)
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         self._current_user = last_user
         self._mount_slash_skill(last_user)
@@ -862,6 +885,8 @@ class Agent:
             # session (restart, idle timeout) has turns the client never sent again.
             conversation=self._prepare_messages(self.messages),
             totals={"input": 0, "output": 0, "error": None},
+            # Burn-after-read: the focus lives on this turn object and dies with it.
+            workbench=sanitize_workbench(workbench),
             route=route,
         )
         trace = TraceRecorder(
@@ -1069,7 +1094,7 @@ class Agent:
         except Exception as error:
             state.stop_reason = "error"
             state.totals["error"] = f"server error: {error}"
-            yield {"type": "ark.error", "data": {"error": str(error), "category": "server"}}
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": str(error), "category": "server"}}
             finished = True
         finally:
             # Not finished and not paused means the turn was cut short, and nobody is left to
@@ -1082,6 +1107,7 @@ class Agent:
             yield {
                 "type": "ark.snapshot",
                 "data": {
+                    "turn_id": state.turn_id,
                     "commit": state.commit["commit"],
                     "files": state.commit["files"],
                     "totals": {
@@ -1173,7 +1199,7 @@ class Agent:
                     state.results = []
                     yield {
                         "type": "ark.snapshot",
-                        "data": {"session_id": self.session_id, **state.last_step},
+                        "data": {"session_id": self.session_id, "turn_id": state.turn_id, **state.last_step},
                     }
 
                 # The tool batch has settled and nothing else has been decided yet: this is the
@@ -1194,7 +1220,7 @@ class Agent:
 
                 budget_error = self._budget_error()
                 if budget_error:
-                    yield budget_error
+                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, **budget_error["data"]}}
                     return
 
                 if self._standing_dirty:
@@ -1211,12 +1237,16 @@ class Agent:
                 call_started = perf_counter()
                 # What this request actually carries: the buffer, projected. The buffer itself
                 # (`conversation`, and `self.messages` behind it) keeps every raw receipt.
-                request_messages, projected = self._projection(conversation, step=state.step)
+                request_messages, projected = self._projection(
+                    conversation, step=state.step, workbench=state.workbench
+                )
                 if await self._maybe_compact(state, request_messages):
                     # The early turns are gone from the buffer; both the view and the buffer's
                     # conversation rebuild before this step's request is served.
                     conversation = state.conversation = self._prepare_messages(self.messages)
-                    request_messages, projected = self._projection(conversation, step=state.step)
+                    request_messages, projected = self._projection(
+                        conversation, step=state.step, workbench=state.workbench
+                    )
                 # What the model no longer holds as a body: a repeat read of one of these must be
                 # allowed to run, because a stub is an anchor, not evidence.
                 state.folded = {entry["call_id"] for entry in projected.get("folded", [])}
@@ -1326,7 +1356,7 @@ class Agent:
                     self.messages.append(assistant_message)  # Track in history
 
                 except Exception as e:
-                    yield {"type": "ark.error", "data": {"error": f"model error: {str(e)}", "category": "model"}}
+                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {str(e)}", "category": "model"}}
                     return
 
                 if not tool_calls:
@@ -1342,6 +1372,7 @@ class Agent:
                         "type": "ark.snapshot",
                         "data": {
                             "session_id": self.session_id,
+                            "turn_id": state.turn_id,
                             **state.last_step,
                             "totals": {
                                 "input": state.totals["input"],
@@ -1377,7 +1408,7 @@ class Agent:
         budget_error = self._budget_error()
         if budget_error:
             state.stop_reason = "budget_exhausted"
-            yield budget_error
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, **budget_error["data"]}}
             # The user is told what the turn did reach, in the same place an answer would appear:
             # the work is not discarded as a bare error.
             async for event in self._stream_text(state, self._stage_report(state)):
@@ -1386,7 +1417,9 @@ class Agent:
         state.stop_reason = "max_steps_graceful"
         self._sync_system_message(conversation)
         conversation.append({"role": "user", "content": self.WRAP_UP})
-        request_messages, projected = self._projection(conversation, step=state.step)
+        request_messages, projected = self._projection(
+            conversation, step=state.step, workbench=state.workbench
+        )
         state.folded = {entry["call_id"] for entry in projected.get("folded", [])}
         started = perf_counter()
         try:
@@ -1428,7 +1461,7 @@ class Agent:
                     assistant_text += delta.content
         except Exception as e:
             state.stop_reason = "error"
-            yield {"type": "ark.error", "data": {"error": f"model error: {str(e)}", "category": "model"}}
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {str(e)}", "category": "model"}}
             return
         prompt = (step_usage.prompt_tokens or 0) if step_usage else 0
         completion = (step_usage.completion_tokens or 0) if step_usage else 0
@@ -1458,6 +1491,7 @@ class Agent:
             "type": "ark.snapshot",
             "data": {
                 "session_id": self.session_id,
+                "turn_id": state.turn_id,
                 **state.last_step,
                 "totals": {"input": state.totals["input"], "output": state.totals["output"]},
             },
@@ -1659,6 +1693,9 @@ class Agent:
                 outcome, duration_ms = next(settled)
             event = self._settle(state, tool_call, arguments, outcome, duration_ms)
             yield event
+            reference = self._reference_event(state, tool_call["function"]["name"], arguments, outcome)
+            if reference is not None:
+                yield reference
             if outcome.state == INDETERMINATE:
                 # A read changes nothing, so the batch goes on; the doubt stays on record.
                 state.indeterminate.append(tool_call["function"]["name"])
@@ -1702,6 +1739,7 @@ class Agent:
                 yield {
                     "type": "ark.pending_action",
                     "data": {
+                        "turn_id": state.turn_id,
                         "action_id": pending.action_id,
                         "tool": tool_name,
                         "arguments": arguments,
@@ -1736,6 +1774,9 @@ class Agent:
         if outcome.event is not None:
             yield outcome.event
         yield self._settle(state, tool_call, arguments, outcome, int((perf_counter() - started) * 1000))
+        reference = self._reference_event(state, tool_name, arguments, outcome)
+        if reference is not None:
+            yield reference
         if outcome.state == INDETERMINATE:
             # Nobody knows whether this call took effect, so the call itself is never resent.
             # An outside write ends the turn: the user has to verify the target system before
@@ -1750,6 +1791,7 @@ class Agent:
                 yield {
                     "type": "ark.error",
                     "data": {
+                        "turn_id": state.turn_id,
                         "code": "tool_indeterminate",
                         "category": "tool",
                         "message": outcome.text,
@@ -1827,6 +1869,29 @@ class Agent:
                 "duration_ms": duration_ms,
             },
         }
+
+    def _reference_event(
+        self, state: TurnState, tool_name: str, arguments: dict, outcome: ToolOutcome
+    ) -> dict | None:
+        """The `ark.references` event a settled read-only receipt produces, or None.
+
+        Only a trusted, `read`-declared tool among the reference set contributes, only a
+        successful settlement contributes (a failed call named no notes), and only paths this
+        turn has not touched before produce an event - the client accumulates the rest. The
+        event leaves before the answer body streams, because every settlement happens before
+        the next model step.
+        """
+        if not outcome.success or reference_tool_of(tool_name) not in REFERENCE_TOOLS:
+            return None
+        if side_effect_of(tool_name, state.contracts.get(tool_name)) != contract.READ:
+            return None
+        found = extract_references(tool_name, arguments, outcome.text)
+        fresh = [ref for ref in found if ref["path"] not in state.reference_paths]
+        if not fresh:
+            return None
+        state.reference_paths.update(ref["path"] for ref in fresh)
+        state.references.extend(fresh)
+        return {"type": "ark.references", "data": {"references": fresh}}
 
     async def _execute_tool(
         self, state: TurnState, session, tool_name: str, arguments: dict
