@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage, ToolCall } from '../chatModel';
 import { ChatPanel, NEW_MESSAGE_CLASS, isAssistantMessage, shouldAnimate } from '../chatPanel';
+import type { NoteReference } from '../chatClient';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 const doc = dom.window.document;
@@ -14,13 +15,14 @@ function makePanel() {
   const renderMarkdown = vi.fn();
   const linkify = vi.fn();
   const toggleToolCall = vi.fn<(callId: string) => ToolCall | undefined>();
-  const panel = new ChatPanel({ renderMarkdown, linkify, toggleToolCall });
+  const openNote = vi.fn();
+  const panel = new ChatPanel({ renderMarkdown, linkify, toggleToolCall, openNote });
   panel.mount(root);
-  return { root, panel, renderMarkdown, linkify, toggleToolCall };
+  return { root, panel, renderMarkdown, linkify, toggleToolCall, openNote };
 }
 
-function assistant(content: string, toolCalls: ToolCall[] = []): AssistantMessage {
-  return { role: 'assistant', content, toolCalls };
+function assistant(content: string, toolCalls: ToolCall[] = [], references?: NoteReference[]): AssistantMessage {
+  return { role: 'assistant', content, toolCalls, ...(references ? { references } : {}) };
 }
 
 function countNodes(el: HTMLElement): number {
@@ -303,6 +305,67 @@ describe('the trace', () => {
     const { panel } = makePanel();
     panel.appendMessage(assistant(''), { animate: true, live: true });
     expect(() => panel.setToolResult({ ...call, call_id: 'nope' })).not.toThrow();
+  });
+});
+
+describe('reference chips', () => {
+  const refs: NoteReference[] = [
+    { path: 'notes/a.md', title: 'A', section: 'notes/a.md > ## 背景' },
+    { path: 'notes/b.md' },
+  ];
+
+  it('renders the chips above the body, dedupes by path and opens the note on click', () => {
+    const { root, panel, openNote } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addReferences([refs[0], refs[0]]);
+    panel.addReferences([refs[1]]);
+
+    const strip = msgEl.querySelector('.ark-references')!;
+    const chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(2);
+    // Above the body, inside the same bubble: nothing else on screen moved.
+    expect(strip.nextElementSibling?.classList.contains('ark-message-content')).toBe(true);
+    expect(root.children).toHaveLength(1);
+    expect(chips[0]!.textContent).toBe('A');
+    expect(chips[0]!.getAttribute('title')).toBe('notes/a.md · notes/a.md > ## 背景');
+    expect(chips[1]!.textContent).toBe('notes/b.md');
+    chips[1]!.click();
+    expect(openNote).toHaveBeenCalledWith('notes/b.md');
+  });
+
+  it('survives the turn ending: the markdown render touches only the body', () => {
+    const { panel, renderMarkdown } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addReferences(refs);
+    panel.appendDelta('结论。');
+    panel.finishTurn();
+
+    expect(renderMarkdown).toHaveBeenCalled();
+    expect(msgEl.querySelectorAll('.ark-reference-chip')).toHaveLength(2);
+  });
+
+  it('keeps appending tokens into the same text node while chips arrive between them', () => {
+    const { root, panel } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true });
+    panel.appendDelta('hi ');
+    const before = countNodes(root);
+
+    panel.addReferences(refs);
+    panel.appendDelta('world');
+
+    expect(panel.liveText).toBe('hi world');
+    expect(countNodes(root)).toBe(before + 3); // the strip and two chips, nothing else
+  });
+
+  it('redraws the chips of a rebuilt bubble and still dedupes', () => {
+    const { panel, openNote } = makePanel();
+    const msgEl = panel.appendMessage(assistant('答案', [], refs), { animate: false })!;
+
+    expect(msgEl.querySelectorAll('.ark-reference-chip')).toHaveLength(2);
+    panel.addReferences(refs);
+    expect(msgEl.querySelectorAll('.ark-reference-chip')).toHaveLength(2);
+    (msgEl.querySelector('.ark-reference-chip') as HTMLElement).click();
+    expect(openNote).toHaveBeenCalledWith('notes/a.md');
   });
 });
 

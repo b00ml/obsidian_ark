@@ -16,9 +16,11 @@ import {
   updateActionState,
 } from './chatModel';
 import {
+  type ChatAttachment,
   type ConnectionState,
   type SSEEvent,
   type SessionSummary,
+  type WorkbenchFocus,
   deleteSession,
   endSession,
   listSessions,
@@ -65,6 +67,9 @@ export class ChatView extends ItemView {
   private inputEl: HTMLTextAreaElement | null = null;
   private sendBtnEl: HTMLButtonElement | null = null;
   private undoBtnEl: HTMLButtonElement | null = null;
+  /** Item cards plugin views offered via `attachToChat`, sent once with the next message. */
+  private pendingAttachments: ChatAttachment[] = [];
+  private attachmentBarEl: HTMLElement | null = null;
 
   /** The connection light: one element, three words. */
   private connEl: HTMLElement | null = null;
@@ -80,6 +85,7 @@ export class ChatView extends ItemView {
     renderMarkdown: (container, markdown) => void this.renderMarkdown(container, markdown),
     linkify: (container) => this.linkify(container),
     toggleToolCall: (callId) => this.toggleToolCall(callId),
+    openNote: (path) => this.openNote(path),
   });
 
   /** Rendered HTML per markdown source, so a rebuild does not blank replies already on screen. */
@@ -207,6 +213,41 @@ export class ChatView extends ItemView {
     }
   }
 
+  /**
+   * Take an item card a plugin view offered (a collect entry, a task), showing it as a chip
+   * above the composer. The card rides the next send as `ark.workbench.attachments` and is
+   * then gone; until then it can be removed one by one.
+   */
+  attachToChat(item: ChatAttachment): void {
+    if (!item || typeof item.kind !== 'string' || item.kind.trim() === '') return;
+    this.pendingAttachments.push(item);
+    this.refreshAttachments();
+  }
+
+  /** Repaint the composer's attachment chips; an empty list collapses the bar. */
+  private refreshAttachments(): void {
+    const bar = this.attachmentBarEl;
+    if (bar === null) return;
+    bar.empty();
+    bar.toggleClass('ark-attachments-empty', this.pendingAttachments.length === 0);
+    this.pendingAttachments.forEach((item, index) => {
+      const label = item.title || item.path || item.id || item.kind;
+      const chip = bar.createEl('span', { cls: 'ark-attachment-chip' });
+      chip.setAttribute('title', item.snippet ? `${label} · ${item.snippet}` : label);
+      chip.createSpan({ cls: 'ark-attachment-kind', text: item.kind });
+      chip.createSpan({ cls: 'ark-attachment-title', text: label });
+      const remove = chip.createEl('button', {
+        cls: 'ark-attachment-remove',
+        text: '×',
+        attr: { type: 'button', 'aria-label': `移除 ${label}` },
+      });
+      remove.onclick = () => {
+        this.pendingAttachments.splice(index, 1);
+        this.refreshAttachments();
+      };
+    });
+  }
+
   /** Pre-fill the input with an ask prompt template (called from commands). */
   prefillAskPrompt(notePath: string): void {
     const textarea = this.inputEl ?? this.root.querySelector<HTMLTextAreaElement>('.ark-input');
@@ -305,6 +346,8 @@ export class ChatView extends ItemView {
 
     // Composer
     const inputContainer = containerEl.createDiv({ cls: 'ark-input-area' });
+    this.attachmentBarEl = inputContainer.createDiv({ cls: 'ark-attachments ark-attachments-empty' });
+    this.refreshAttachments();
     const inputRow = inputContainer.createDiv({ cls: 'ark-input-row' });
     const textarea = (this.inputEl = inputRow.createEl('textarea', {
       cls: 'ark-input',
@@ -538,11 +581,20 @@ export class ChatView extends ItemView {
 
     try {
       this.abortController = new AbortController();
+      // Attachment chips burn after one send: they ride this request's workbench focus and the
+      // bar empties, whether or not the turn succeeds.
+      const ark: { session_id?: string; workbench?: WorkbenchFocus } = {};
+      if (this.sessionId) ark.session_id = this.sessionId;
+      if (this.pendingAttachments.length > 0) {
+        ark.workbench = { attachments: this.pendingAttachments.map((item) => ({ ...item })) };
+      }
+      this.pendingAttachments = [];
+      this.refreshAttachments();
       const request = {
         model: this.settings.model || 'deepseek-flash',
         messages: this.state.messages.map((m) => ({ role: m.role, content: m.content })),
         stream: true as const,
-        ark: this.sessionId ? { session_id: this.sessionId } : undefined,
+        ark: Object.keys(ark).length > 0 ? ark : undefined,
       };
 
       const stream = await sendChatRequest(
@@ -594,6 +646,17 @@ export class ChatView extends ItemView {
           const message = this.state.messages[index];
           if (message !== undefined && isAssistantMessage(message)) {
             this.panel.ensureLiveBubble(index, message);
+          }
+          break;
+        }
+        case 'references': {
+          // References usually arrive before the first token: the bubble opens here so the
+          // chips sit above the body that is about to stream.
+          const index = this.state.messages.length - 1;
+          const message = this.state.messages[index];
+          if (message !== undefined && isAssistantMessage(message)) {
+            this.panel.ensureLiveBubble(index, message);
+            this.panel.addReferences(message.references ?? []);
           }
           break;
         }

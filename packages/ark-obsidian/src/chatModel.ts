@@ -2,7 +2,7 @@
  * Chat state: messages, streaming, tool calls, confirmations, snapshots, errors.
  */
 
-import type { ArkSnapshotEvent, ChatMessage, SSEEvent, SessionRecord } from './chatClient';
+import type { ArkSnapshotEvent, ChatMessage, NoteReference, SSEEvent, SessionRecord } from './chatClient';
 
 export interface ToolResult {
   ok: boolean;
@@ -41,6 +41,8 @@ export interface AssistantMessage {
   role: 'assistant';
   content: string;
   toolCalls: ToolCall[];
+  /** Notes this turn's read-only tools touched; the panel renders one chip per path. */
+  references?: NoteReference[];
 }
 
 export interface UndoResult {
@@ -71,6 +73,20 @@ export function initialChatState(): ChatState {
     undoResult: null,
     error: null,
   };
+}
+
+/**
+ * Keep one reference per path, in arrival order; junk rows are dropped.
+ */
+function dedupeReferences(references: NoteReference[]): NoteReference[] {
+  const seen = new Set<string>();
+  const kept: NoteReference[] = [];
+  for (const ref of references) {
+    if (!ref || typeof ref.path !== 'string' || ref.path.trim() === '' || seen.has(ref.path)) continue;
+    seen.add(ref.path);
+    kept.push({ ...ref });
+  }
+  return kept;
 }
 
 /**
@@ -153,6 +169,28 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
         };
       }
       return state;
+    }
+
+    case 'ark.references': {
+      // The server dedupes by path already; the panel dedupes again, so a repeated path in the
+      // stream can never draw a second chip. References may precede the first token: the
+      // assistant message opens here so the chips have a bubble to sit above.
+      const references = dedupeReferences(event.references);
+      if (references.length === 0) return state;
+      const last = state.messages[state.messages.length - 1];
+      if (last && last.role === 'assistant' && 'toolCalls' in last) {
+        return {
+          ...state,
+          messages: [
+            ...state.messages.slice(0, -1),
+            { ...last, references: dedupeReferences([...(last.references ?? []), ...references]) },
+          ],
+        };
+      }
+      return {
+        ...state,
+        messages: [...state.messages, { role: 'assistant', content: '', toolCalls: [], references }],
+      };
     }
 
     case 'ark.pending_action':

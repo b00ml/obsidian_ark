@@ -52,6 +52,8 @@ export class ArkMainView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    // Plugin views offer item cards to the composer; the chat shell keeps them until the next send.
+    this.plugin.pluginViews.onAttachToChat = (item) => this.chat.attachToChat(item);
     this.unsubscribePlugins = this.plugin.pluginViews.subscribe(() => {
       if (this.currentTab.startsWith('plugin:')) {
         if (!this.plugin.pluginViews.views.some(v => v.id === this.currentTab)) this.currentTab = 'chat';

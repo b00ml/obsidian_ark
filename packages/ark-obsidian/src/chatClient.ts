@@ -15,7 +15,38 @@ export interface ChatRequest {
   ark?: {
     session_id?: string;
     thread?: string;
+    /** The workbench focus to burn after this one send: the active note and offered item cards. */
+    workbench?: WorkbenchFocus;
   };
+}
+
+/** The note the user is looking at, as plain text fields; any field may be omitted. */
+export interface WorkbenchActiveNote {
+  path: string;
+  visible_range?: [number, number];
+  selection?: string;
+  open_annotations_count?: number;
+}
+
+/** One item card a plugin view offered to the chat composer (`ViewContext.attachToChat`). */
+export interface ChatAttachment {
+  kind: string;
+  id?: string;
+  path?: string;
+  title?: string;
+  snippet?: string;
+}
+
+export interface WorkbenchFocus {
+  active_note?: WorkbenchActiveNote;
+  attachments?: ChatAttachment[];
+}
+
+/** A note the turn's read-only tools touched; the server dedupes by path. */
+export interface NoteReference {
+  path: string;
+  title?: string;
+  section?: string;
 }
 
 export interface ArkSessionEvent {
@@ -76,6 +107,16 @@ export interface ArkErrorEvent {
   message: string;
 }
 
+/**
+ * Notes the turn's read-only tools have settled on, pushed as soon as they are known - before
+ * any body chunk. Each event carries only the paths not sent before; the panel dedupes again
+ * and renders one clickable chip per note above the streaming bubble's body.
+ */
+export interface ArkReferencesEvent {
+  type: 'ark.references';
+  references: NoteReference[];
+}
+
 export interface StreamChunk {
   delta: string;
 }
@@ -87,6 +128,7 @@ export type SSEEvent =
   | ArkPendingActionEvent
   | ArkSnapshotEvent
   | ArkErrorEvent
+  | ArkReferencesEvent
   | StreamChunk;
 
 interface ParsedLine {

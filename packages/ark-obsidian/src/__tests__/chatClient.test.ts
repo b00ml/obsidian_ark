@@ -97,6 +97,24 @@ describe('parseSSE', () => {
     });
   });
 
+  it('parses ark.references event', async () => {
+    const text = [
+      'event: ark.references',
+      'data: {"references":[{"path":"notes/a.md","title":"A","section":"notes/a.md > ## 背景"},{"path":"notes/b.md"}]}',
+      '',
+    ].join('\n');
+    const events = await collect(makeStream(text));
+    expect(events).toEqual([
+      {
+        type: 'ark.references',
+        references: [
+          { path: 'notes/a.md', title: 'A', section: 'notes/a.md > ## 背景' },
+          { path: 'notes/b.md' },
+        ],
+      },
+    ]);
+  });
+
   it('handles cross-chunk line splits', async () => {
     const stream = new ReadableStream({
       start(controller) {
@@ -156,6 +174,32 @@ describe('sendChatRequest', () => {
     await expect(
       sendChatRequest('http://localhost:8650', 'token', { model: 'deepseek-flash', messages: [], stream: true }),
     ).rejects.toThrow('500: Internal error');
+  });
+
+  it('carries the workbench focus (attachments) in the ark extension', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      body: new ReadableStream(),
+    });
+
+    const request = {
+      model: 'deepseek-flash',
+      messages: [{ role: 'user' as const, content: 'test' }],
+      stream: true as const,
+      ark: {
+        session_id: 's1',
+        workbench: {
+          attachments: [{ kind: 'collect', id: 'c-1', path: '收件箱/采集/a.md', title: '条目', snippet: '摘录' }],
+        },
+      },
+    };
+
+    await sendChatRequest('http://localhost:8650', 'token123', request);
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/chat/completions',
+      expect.objectContaining({ body: JSON.stringify(request) })
+    );
   });
 
   it('explains a missing chat model instead of showing the JSON detail', async () => {

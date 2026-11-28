@@ -25,6 +25,8 @@ export type StreamAction =
   | { kind: 'tool-result'; callId: string }
   /** A snapshot was recorded: the undo button may become available. */
   | { kind: 'snapshot' }
+  /** Note references arrived: they go above the assistant bubble's body, not a rebuild. */
+  | { kind: 'references' }
   /** The turn is waiting for the user to approve a write. */
   | { kind: 'pending-action' }
   /** The turn failed. */
@@ -57,6 +59,8 @@ export function planStreamAction(
       return { kind: 'tool-result', callId: event.call_id };
     case 'ark.snapshot':
       return { kind: 'snapshot' };
+    case 'ark.references':
+      return { kind: 'references' };
     case 'ark.pending_action':
       return { kind: 'pending-action' };
     case 'ark.error':

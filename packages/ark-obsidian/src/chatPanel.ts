@@ -14,7 +14,7 @@
  *  - Only a message that is genuinely new gets the entry animation.
  */
 
-import type { ChatMessage } from './chatClient';
+import type { ChatMessage, NoteReference } from './chatClient';
 import type { AssistantMessage, ToolCall, ToolResult } from './chatModel';
 import {
   formatDuration,
@@ -34,6 +34,8 @@ export interface ChatPanelDeps {
   linkify(container: HTMLElement): void;
   /** Flip the expanded flag of a tool call and return the updated call. */
   toggleToolCall(callId: string): ToolCall | undefined;
+  /** Open a vault note; a reference chip is a shortcut to the source. */
+  openNote(path: string): void;
 }
 
 /** Class that opts a message into the entry animation. */
@@ -89,6 +91,10 @@ export class ChatPanel {
   private turnOutputTokens = 0;
   private readonly stepEls = new Map<string, HTMLElement>();
   private readonly calls = new Map<string, ToolCall>();
+  /** The current turn's reference strip, and the bubble it belongs to. */
+  private refStripEl: HTMLElement | null = null;
+  private refStripMsgEl: HTMLElement | null = null;
+  private readonly refPaths = new Set<string>();
   /**
    * How many messages have been shown to the user. Deliberately survives `reset`, so a rebuild
    * still knows which messages are old.
@@ -111,6 +117,9 @@ export class ChatPanel {
     this.turnOutputTokens = 0;
     this.stepEls.clear();
     this.calls.clear();
+    this.refStripEl = null;
+    this.refStripMsgEl = null;
+    this.refPaths.clear();
   }
 
   /** How many messages the user has already seen. */
@@ -162,6 +171,10 @@ export class ChatPanel {
         this.bindLive(msgEl, contentEl, message.content);
       } else {
         this.deps.renderMarkdown(contentEl, message.content);
+      }
+      // A rebuilt bubble (tab switch, an approval round trip) redraws the chips it had.
+      if (message.references !== undefined && message.references.length > 0) {
+        this.addReferencesTo(this.ensureReferenceStrip(msgEl), message.references);
       }
       if (message.toolCalls.length > 0) {
         const trace = this.buildTrace(false);
@@ -216,6 +229,51 @@ export class ChatPanel {
    */
   appendDelta(delta: string): void {
     this.liveTextNode?.appendData(delta);
+  }
+
+  /**
+   * Add this turn's note references as clickable chips above the streaming bubble's body.
+   *
+   * Events may arrive before the first token (no bubble yet) or between tokens; both land on
+   * the same strip, and a path already shown is dropped, never drawn twice. The strip is one
+   * element per turn: adding a chip touches nothing else in the panel.
+   */
+  addReferences(references: NoteReference[]): void {
+    const msgEl = this.liveMsgEl ?? this.msgEls[this.msgEls.length - 1];
+    if (msgEl === undefined) return;
+    this.addReferencesTo(this.ensureReferenceStrip(msgEl), references);
+  }
+
+  /** The strip for one turn's chips, created above the bubble's body on first use. */
+  private ensureReferenceStrip(msgEl: HTMLElement): HTMLElement | null {
+    if (this.refStripEl !== null && this.refStripMsgEl === msgEl) return this.refStripEl;
+    const contentEl = msgEl.querySelector<HTMLElement>('.ark-message-content');
+    if (contentEl === null) return null;
+    const strip = msgEl.ownerDocument.createElement('div');
+    strip.className = 'ark-references';
+    msgEl.insertBefore(strip, contentEl);
+    this.refStripEl = strip;
+    this.refStripMsgEl = msgEl;
+    this.refPaths.clear();
+    return strip;
+  }
+
+  /** Append one chip per unseen path; the label prefers the title, the tooltip the breadcrumb. */
+  private addReferencesTo(strip: HTMLElement | null, references: NoteReference[]): void {
+    if (strip === null) return;
+    for (const ref of references) {
+      if (!ref || typeof ref.path !== 'string' || ref.path === '' || this.refPaths.has(ref.path)) continue;
+      this.refPaths.add(ref.path);
+      const chip = strip.ownerDocument.createElement('button');
+      chip.className = 'ark-reference-chip';
+      chip.setAttribute('type', 'button');
+      chip.setAttribute('aria-label', `打开参考笔记 ${ref.path}`);
+      chip.textContent = (typeof ref.title === 'string' && ref.title !== '' ? ref.title : ref.path);
+      const section = typeof ref.section === 'string' && ref.section !== '' ? ref.section : null;
+      chip.setAttribute('title', section === null ? ref.path : `${ref.path} · ${section}`);
+      chip.addEventListener('click', () => this.deps.openNote(ref.path));
+      strip.appendChild(chip);
+    }
   }
 
   /** How many model steps the running turn has taken, and what it has spent so far. */

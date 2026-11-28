@@ -103,6 +103,44 @@ describe('applyEvent', () => {
     expect(next.error).toEqual({ code: 'budget', message: 'Exceeded' });
     expect(next.streaming).toBe(false);
   });
+
+  it('opens the assistant bubble when references precede the first token', () => {
+    const state = initialChatState();
+    const next = applyEvent(state, {
+      type: 'ark.references',
+      references: [{ path: 'notes/a.md', title: 'A', section: 'notes/a.md > ## 背景' }],
+    });
+    expect(next.messages).toHaveLength(1);
+    expect(next.messages[0]).toEqual({
+      role: 'assistant',
+      content: '',
+      toolCalls: [],
+      references: [{ path: 'notes/a.md', title: 'A', section: 'notes/a.md > ## 背景' }],
+    });
+  });
+
+  it('merges references into the current assistant message and dedupes by path', () => {
+    let state = applyEvent(initialChatState(), { delta: 'Hi' });
+    state = applyEvent(state, {
+      type: 'ark.references',
+      references: [{ path: 'a.md' }, { path: 'b.md', section: 'b.md > ## 记录' }],
+    });
+    state = applyEvent(state, {
+      type: 'ark.references',
+      references: [{ path: 'a.md' }, { path: 'c.md' }],
+    });
+    const last: any = state.messages[state.messages.length - 1];
+    expect(last.content).toBe('Hi');
+    expect(last.references.map((r: any) => r.path)).toEqual(['a.md', 'b.md', 'c.md']);
+  });
+
+  it('keeps the state identical for an empty or junk references batch', () => {
+    const state = applyEvent(initialChatState(), { delta: 'Hi' });
+    const empty = applyEvent(state, { type: 'ark.references', references: [] });
+    expect(empty).toBe(state);
+    const junk = applyEvent(state, { type: 'ark.references', references: [{ path: '' }, { path: '   ' }] });
+    expect(junk).toBe(state);
+  });
 });
 
 describe('toggleToolCall', () => {
