@@ -53,6 +53,31 @@ EXTENSION_TOOLS = {
 }
 UNCLASSIFIED = contract.EXTERNAL_WRITE
 
+#: What each extension's tool group can do, declared on the trusted side and published in
+#: `_meta.ark.disclosure`. This is the only place a built-in extension's disclosure lives: the
+#: agent reads it from the registry instead of keeping its own table of who does what.
+EXTENSION_DISCLOSURE = {
+    "ark-bili": contract.declaration(
+        {
+            "capability": "读取 B 站视频元信息与字幕、启动本地转写",
+            "keywords": ["视频", "字幕", "转写"],
+            "patterns": [r"\bBV[0-9A-Za-z]{10}\b"],
+        }
+    ),
+    "ark-article": contract.declaration(
+        {
+            "capability": "抓取网页与公众号文章正文",
+            "keywords": ["公众号", "文章", "网页"],
+        }
+    ),
+}
+
+
+def disclosure_of(extension: str) -> dict[str, Any] | None:
+    """The group-level disclosure Core declares for `extension`, or None for one it does not know."""
+    declared = EXTENSION_DISCLOSURE.get(extension)
+    return None if declared is None else dict(declared)
+
 
 def _env(name: str) -> dict[str, str]:
     """Only the extension's own `ARK_BILI_*`-style variables; model keys and ARK_TOKEN stay in Core."""
@@ -133,9 +158,11 @@ class Extensions:
                     self._failures[f"{name}:{tool.name}"] = failure
                     log.warning("extension %s: tool %s clashes with %s, skipped", name, tool.name, other)
                     continue
-                # Core's registry, not the child's own annotation, says what the tool may do.
+                # Core's registry, not the child's own annotation, says what the tool may do, and
+                # what its whole group is for.
                 self._tools[tool.name] = tool.model_copy(
-                    update={"meta": contract.contract(side_effect_of(name, tool.name), f"ext:{name}")}
+                    update={"meta": contract.contract(
+                        side_effect_of(name, tool.name), f"ext:{name}", disclosure=disclosure_of(name))}
                 )
                 self._owner[tool.name] = name
                 published.append(tool.name)

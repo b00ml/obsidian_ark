@@ -193,7 +193,7 @@ def _serve_locked(config: Config) -> None:
     app.add_middleware(RequestSecurityMiddleware, settings=security_settings)
     load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
     extract.preload(config)
-    index.Index(config.vault).sync()
+    index.Index(config.vault, config.ai_exclude).sync()
     asyncio.run(_run(server, app, config, plugin_host, session_manager))
 
 

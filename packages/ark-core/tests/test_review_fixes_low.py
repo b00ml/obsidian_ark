@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import ArkServer, _free_port, _read_token, _wait_until_listening
+from support import ArkServer, _free_port, _read_token, _wait_until_listening
 from test_history_undo import read, sha_of, subjects
 from test_links import add_notes, links
 

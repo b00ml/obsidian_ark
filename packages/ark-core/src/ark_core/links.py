@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ark_core import contract
+from ark_core import contract, notes
 from ark_core.config import Config
 from ark_core.history import commit_paths
 from ark_core.paths import PathGuardError, resolve_for_write, resolve_in_vault
@@ -48,6 +48,32 @@ def list_notes(vault: Path) -> list[str]:
 
 def read_text(vault: Path, rel: str) -> str:
     return (vault.resolve() / rel).read_bytes().decode("utf-8", errors="surrogateescape")
+
+
+def _visible_notes(config: Config) -> tuple[list[str], set[str]]:
+    """`(notes the AI may discover, those it may not)`, under the same valve the index applies.
+
+    `links` walks the vault itself rather than reading the derived index, so it has to make the
+    same two decisions `ark_core.notes` makes there: a `[core] ai_exclude` directory prefix, and a
+    note whose own frontmatter says `ark_ai: false`. Reading the note is unavoidable for the
+    second one, and the caller needs the excluded set anyway to filter its own results.
+    """
+    visible: list[str] = []
+    excluded: set[str] = set()
+    for path in list_notes(config.vault):
+        if config.ai_exclude.matches(path):
+            excluded.add(path)
+            continue
+        try:
+            text = read_text(config.vault, path)
+        except OSError:
+            visible.append(path)  # unreadable now; the index keeps its last decision either way
+            continue
+        if notes.is_ai_excluded(notes.parse(text)[0]):
+            excluded.add(path)
+        else:
+            visible.append(path)
+    return visible, excluded
 
 
 class Index:
@@ -202,13 +228,21 @@ def register(mcp: MCPServer, config: Config) -> None:
             resolve_in_vault(config.vault, path)
         except PathGuardError as e:
             raise ToolError(str(e)) from e
-        notes = list_notes(config.vault)
-        index = Index(notes)
         rel = resolve_in_vault(config.vault, path).relative_to(config.vault.resolve()).as_posix()
-        if rel not in index.notes:
+        all_notes = list_notes(config.vault)
+        if rel not in all_notes:
             raise ToolError(f"note not found: {path}")
-        result_out = sorted(outgoing(index, rel, read_text(config.vault, rel)))
-        backlinks = sorted(n for n in notes if rel in outgoing(index, n, read_text(config.vault, n)))
+        # The note the caller named explicitly is always readable, the same way `read` and
+        # `outline` open a private note by path. Its *neighbours* are a different question: a
+        # private note is not one, so neither the links it holds nor the links pointing at it may
+        # be reported, or the graph would leak exactly the paths and titles `search` hides.
+        neighbours, excluded = _visible_notes(config)
+        index = Index(neighbours)
+        result_out = sorted(t for t in outgoing(index, rel, read_text(config.vault, rel)) if t not in excluded)
+        backlinks = sorted(
+            n for n in neighbours
+            if n not in excluded and rel in outgoing(index, n, read_text(config.vault, n))
+        )
         return json.dumps({"outgoing": result_out, "backlinks": backlinks}, ensure_ascii=False)
 
 

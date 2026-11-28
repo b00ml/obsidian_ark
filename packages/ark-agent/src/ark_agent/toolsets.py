@@ -9,14 +9,18 @@ So when the published set is larger than `agent.tool_disclosure_threshold`, the 
 what it can do, and how many tools it holds. The model asks for a group by name; from the next step
 its schemas are mounted and its calls are allowed through.
 
-Group membership is never decided here. It is read from the trusted registry's `_meta.ark`
-(`ark_core.contract`), one tool at a time, in `register`. What this module owns is only the
-*activation* policy: which deterministic signals pre-mount a group, and what a hidden group's one
-summary line says.
+Group membership and the group's own description are never decided here. Both are read from the
+trusted registry's `_meta.ark` (`ark_core.contract`), one tool at a time, in `register`: a group's
+`disclosure` carries the one sentence shown in the summary and the keywords/regex patterns that
+pre-mount it. What this module owns is only the *activation policy* — which deterministic signals
+it applies, and how a hidden group's one summary line is rendered. A publisher that declared no
+`disclosure` degrades to the generic group name and the URL signal alone; nothing here knows any
+publisher's business by name.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,8 +41,24 @@ META_TOOL_NAMES = ("ark_load_skill", "ark_enable_toolset")
 DEFAULT_TOOL_DISCLOSURE_THRESHOLD = 30
 
 URL = re.compile(r"https?://\S+")
-BV_ID = re.compile(r"\bBV[0-9A-Za-z]{10}\b")
 MAX_NAMES_PER_ROW = 8
+
+
+@functools.lru_cache(maxsize=128)
+def _compiled(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    """Usable regex objects from a declaration, skipping any that will not compile.
+
+    A manifest's patterns are compiled when the plugin is discovered, so an illegal one is already
+    a manifest error there. This is the agent's own guard: a turn must not fail because some
+    declaration reached it unvalidated (an older process, a hand-edited registry entry).
+    """
+    usable = []
+    for pattern in patterns:
+        try:
+            usable.append(re.compile(str(pattern)))
+        except re.error:
+            continue
+    return tuple(usable)
 
 
 @dataclass(frozen=True)
@@ -49,6 +69,8 @@ class ToolRef:
     group: str  # from `_meta.ark`, or `mcp:<server>` for a user-configured external server
     side_effect: str = contract.EXTERNAL_WRITE
     schema: dict[str, Any] = field(default_factory=dict)
+    #: What the publishing registry declared its group can do, when it declared anything.
+    disclosure: dict[str, Any] | None = None
 
     @property
     def short(self) -> str:
@@ -61,41 +83,6 @@ class ToolRef:
         properties = (self.schema or {}).get("properties") or {}
         return isinstance(properties, dict) and "url" in properties
 
-
-@dataclass(frozen=True)
-class GroupHint:
-    """What the agent knows about a group it did not define: its sentence and its signals.
-
-    This is a *description* of a known publisher, not a membership list: which tools belong to the
-    group still comes from the registry. An unknown group simply gets the generic sentence.
-    """
-
-    capability: str = ""
-    video: bool = False  # a BV id belongs to this group
-    keywords: tuple[str, ...] = ()
-
-
-#: The built-in extensions and bundled plugins, by group name. A group absent from here is still
-#: disclosed and still activatable — it just says less about itself.
-GROUP_HINTS: dict[str, GroupHint] = {
-    "ext:ark-article": GroupHint(
-        capability="抓取网页与公众号文章正文",
-        keywords=("公众号", "文章", "网页"),
-    ),
-    "ext:ark-bili": GroupHint(
-        capability="读取 B 站视频元信息与字幕、启动本地转写",
-        video=True,
-        keywords=("视频", "字幕", "转写"),
-    ),
-    "plugin:collect": GroupHint(
-        capability="把链接提交到共享采集列表并查询处理状态",
-        keywords=("采集", "收藏", "加入 Collect"),
-    ),
-    "plugin:tasks": GroupHint(
-        capability="任务清单、今日到期与逾期",
-        keywords=("任务", "待办", "到期", "逾期"),
-    ),
-}
 
 _KIND = {"core": "Core 基础工具", "ext": "采集扩展", "plugin": "插件", "mcp": "外部 MCP 服务器"}
 
@@ -124,6 +111,7 @@ def read_published(
                 group=group,
                 side_effect=(declared or {}).get("side_effect", contract.EXTERNAL_WRITE),
                 schema=getattr(tool, "input_schema", None) or {},
+                disclosure=None if external else (declared or {}).get("disclosure"),
             )
         )
     return refs
@@ -135,11 +123,11 @@ def _split(group: str) -> tuple[str, str]:
     return kind, name
 
 
-def capability_of(group: str) -> str:
-    """One sentence naming what a group is for, from the group name and the known-publisher table."""
+def capability_of(group: str, declared: dict[str, Any] | None = None) -> str:
+    """One sentence naming what a group is for, from its name plus what its publisher declared."""
     kind, name = _split(group)
     label = _KIND.get(kind, kind)
-    detail = GROUP_HINTS.get(group, GroupHint()).capability
+    detail = str((declared or {}).get("capability") or "").strip()
     head = f"{label} {name}".strip()
     return f"{head}：{detail}" if detail else head
 
@@ -245,26 +233,39 @@ class ToolDisclosure:
             activated.append(group)
         return activated, unknown
 
+    def group_disclosure(self, group: str) -> dict[str, Any] | None:
+        """What the registry declared for `group`, or None when no tool in it declared anything.
+
+        One group is one publisher's own namespace, so every tool in it states the same group-level
+        facts; the first non-empty declaration wins and a later one never overwrites it.
+        """
+        for name in self._groups.get(group, []):
+            declared = self._tools[name].disclosure
+            if declared:
+                return declared
+        return None
+
     def activate_for(self, text: str) -> list[str]:
         """Pre-mount the groups a deterministic signal in the first message points at.
 
-        Three signals, all cheap and none of them a model call: a URL, a BV id, and the feature
-        words of a known publisher. Nothing is mounted on a guess — a message with no signal
-        mounts nothing, and the model can still ask for a group itself.
+        Three signals, all cheap and none of them a model call: a URL, a declared feature word, and
+        a declared regex pattern. Nothing is mounted on a guess — a message with no signal mounts
+        nothing, and the model can still ask for a group itself. What the signals *are* comes from
+        the registry's declaration, never from a table kept here: a group that declared nothing gets
+        the URL signal only if its own tools take a URL.
         """
         if not text:
             return []
         found: list[str] = []
         if URL.search(text):
             found += [group for group in self._groups if any(t.takes_url for t in self.tools_in(group))]
-        bv = bool(BV_ID.search(text))
         for group in self._groups:
-            hint = GROUP_HINTS.get(group)
-            if hint is None:
-                continue
-            if bv and hint.video:
+            declared = self.group_disclosure(group) or {}
+            keywords = tuple(str(word) for word in declared.get("keywords") or () if str(word))
+            if any(word in text for word in keywords):
                 found.append(group)
-            if any(word in text for word in hint.keywords):
+                continue
+            if any(pattern.search(text) for pattern in _compiled(declared.get("patterns") or ())):
                 found.append(group)
         activated, _ = self.activate(sorted(dict.fromkeys(found)))
         return activated
@@ -276,7 +277,7 @@ class ToolDisclosure:
         return [
             {
                 "group": group,
-                "capability": capability_of(group),
+                "capability": capability_of(group, self.group_disclosure(group)),
                 "count": len(self._groups[group]),
                 "tools": [self._tools[name].short for name in self._groups[group]],
             }
@@ -288,6 +289,7 @@ class ToolDisclosure:
         tool = self._tools.get(tool_name)
         group = tool.group if tool else ""
         return (
-            f"{tool_name} 属于尚未挂载的工具组 {group}（{capability_of(group)}）。"
+            f"{tool_name} 属于尚未挂载的工具组 {group}"
+            f"（{capability_of(group, self.group_disclosure(group))}）。"
             f"先调用 ark_enable_toolset(groups=[{group!r}]) 激活该组，下一步再调用这个工具。"
         )

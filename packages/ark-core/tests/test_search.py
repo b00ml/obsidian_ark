@@ -2,7 +2,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import ArkServer, _free_port, _read_token, _wait_until_listening, make_vault
+from support import ArkServer, _free_port, _read_token, _wait_until_listening, make_vault
 
 
 def hits(ark_server, **arguments) -> list[dict]:

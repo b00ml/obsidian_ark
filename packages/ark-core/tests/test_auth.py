@@ -3,7 +3,7 @@
 import subprocess
 import sys
 
-from conftest import make_vault
+from support import make_vault
 
 
 def test_request_with_valid_token_is_accepted(ark_server):

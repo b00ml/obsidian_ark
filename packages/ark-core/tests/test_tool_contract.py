@@ -7,6 +7,8 @@ Markdown and carries the navigation numbers in `CallToolResult._meta`.
 
 import pytest
 
+from ark_core import contract
+
 SIDE_EFFECTS = {"read", "vault_write", "external_write"}
 NAVIGATION_KEYS = ("path", "total_lines", "shown_range")
 
@@ -39,6 +41,8 @@ def test_core_tools_separate_reading_from_writing_the_vault(ark_server):
 
     assert {name for name, c in declared.items() if c["side_effect"] == "read"} >= {
         "read",
+        "outline",
+        "query_notes",
         "search",
         "links",
         "history",
@@ -59,6 +63,71 @@ def test_core_tools_separate_reading_from_writing_the_vault(ark_server):
         "forget",
         "checkpoint",
     }
+
+
+def test_a_contract_carries_the_optional_disclosure_of_its_group():
+    meta = contract.contract(
+        contract.READ, "ext:ark-bili",
+        disclosure={"capability": "读取 B 站视频元信息与字幕",
+                    "keywords": ["视频", "字幕"],
+                    "patterns": [r"\bBV[0-9A-Za-z]{10}\b"]},
+    )
+
+    declared = contract.parse(meta)
+
+    assert declared["side_effect"] == contract.READ  # the required pair is unchanged
+    assert declared["group"] == "ext:ark-bili"
+    assert declared["disclosure"] == {
+        "capability": "读取 B 站视频元信息与字幕",
+        "keywords": ("视频", "字幕"),
+        "patterns": (r"\bBV[0-9A-Za-z]{10}\b",),
+    }
+
+
+def test_a_contract_without_a_disclosure_declares_none():
+    assert contract.parse(contract.contract(contract.READ, contract.CORE)).get("disclosure") is None
+
+
+def test_a_contract_refuses_a_disclosure_a_host_could_not_use():
+    """A declaration is one shape or it is not made: half of it would mislead a host downstream."""
+    for bad in (
+        {},
+        {"capability": ""},
+        {"capability": 1},
+        {"capability": "do things", "keywords": []},
+        {"capability": "do things", "keywords": "word"},
+        {"capability": "do things", "keywords": ["ok", 3]},
+        {"capability": "do things", "keywords": ("ok",), "patterns": ["("]},
+        {"capability": "do things", "keywords": ("ok",), "unknown": 1},
+    ):
+        with pytest.raises(ValueError):
+            contract.contract(contract.READ, "ext:x", disclosure=bad)
+
+
+def test_a_malformed_disclosure_reads_as_no_contract_at_all():
+    """`parse` stays conservative: it never hands a host half a declaration it can act on."""
+    meta = contract.contract(contract.READ, "core")
+    meta["ark"]["disclosure"] = {"capability": "", "keywords": []}
+
+    assert contract.parse(meta) is None
+
+
+def test_the_extensions_registry_declares_the_disclosure_of_its_groups():
+    """The built-in collect extensions are the trusted side: their group facts live here."""
+    import re
+
+    from ark_core.extensions import disclosure_of
+
+    bili = disclosure_of("ark-bili")
+    assert "B 站" in bili["capability"]
+    assert "视频" in bili["keywords"]
+    assert any(re.search(pattern, "BV1xx411c7mD") for pattern in bili["patterns"])
+
+    article = disclosure_of("ark-article")
+    assert "文章" in article["capability"]
+    assert article["keywords"]
+
+    assert disclosure_of("ark-nope") is None
 
 
 def test_read_body_stays_pure_markdown_and_meta_carries_the_whole_file(ark_server):

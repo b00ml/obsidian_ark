@@ -99,7 +99,7 @@ def test_killed_core_leaves_a_lock_that_the_next_serve_takes_over(ark_server, tm
 
 
 def test_lock_is_released_on_normal_exit(tmp_path):
-    from conftest import make_vault, _free_port
+    from support import make_vault, _free_port
 
     vault = make_vault(tmp_path)
     port = _free_port()

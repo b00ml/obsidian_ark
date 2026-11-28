@@ -141,7 +141,7 @@ def with_memory(config: Config, resumed: dict[str, Any], budget: int,
 
 
 def register(mcp: MCPServer, config: Config) -> None:
-    notes = Index(config.vault)
+    notes = Index(config.vault, config.ai_exclude)
     memories = MemoryIndex(config.vault)
 
     @mcp.tool(meta=contract.contract(contract.READ, contract.CORE))
@@ -154,7 +154,8 @@ def register(mcp: MCPServer, config: Config) -> None:
         instead of `search` when the question is about the user rather than their notes, and
         `search` alone when you only need note paths and snippets. Each result names its source
         (memory id or note path) and status; note results carry `related_links`, up to a few
-        one-hop link pointers (path, title, direction) for the top hits — read them with `read`.
+        one-hop link pointers (path, title, direction) for the top hits, and the same `summary`
+        and `section` breadcrumb `search` reports — read the section with `read(range=...)`.
         Read-only. The two sides get half the `budget` each (estimated tokens), and one side's
         unused share goes to the other. `truncated` is true when results were cut to fit.
         """
@@ -168,7 +169,8 @@ def register(mcp: MCPServer, config: Config) -> None:
             found.append({"source": "memory", "id": h["id"], "status": h["status"], "kind": h["kind"], "mark": mark, "text": _parse(h["content"])[1]})
         mentions = [
             {"source": "note", "path": h["path"], "status": "note", "title": h["title"], "mark": "",
-             "text": h["snippet"], "related_links": h["related_links"]}
+             "text": h["snippet"], "summary": h["summary"], "section": h["section"],
+             "related_links": h["related_links"]}
             for h in notes.search(query, CANDIDATES)
         ]
         memory_cost = sum(estimate_tokens(r["mark"] + r["text"]) for r in found)

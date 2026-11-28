@@ -44,6 +44,18 @@ _Avoid_: 把抽取出的条目称为已确认
 **采集扩展**：
 只负责取回外部内容的独立扩展，如 `ark-bili`（B 站视频元数据、字幕、本地转写）和 `ark-article`（网页文章）。它们只返回内容，不写知识库，也不依赖 ark-core；写笔记由 summarize Skill 经 Core 的工具完成。`ark serve` 按 `ark.toml` 的 `[core] extensions` 把它们作为子进程拉起，并经 ark-core 这一个 MCP 入口发布它们的工具，宿主不单独配置。
 
+**AI 检索隐私阀门**：
+让私密笔记「人照常可见可改、AI 检索不可见」的机制，两个声明源取并集生效：笔记 frontmatter 的 `ark_ai: false`，与 `ark.toml` 的 `[core] ai_exclude` 目录前缀。被排除的笔记物理上不进入派生索引（`notes`、`notes_meta`、`edges`），因此 `search`、`recall`、`query_notes` 和公开笔记的 `related_links` 都看不到它，无论它作为出链源还是反链目标；下次同步会把新近被排除的笔记从索引中清除。它只管「发现」，不管「访问」：显式 `read(path)` / `outline(path)` 仍照常可读。
+_Avoid_: 把它当成文件锁、权限位或内容脱敏；它不修改笔记内容，也不阻止用户自己打开
+
+**属性派生表（`notes_meta`）**：
+派生索引里每篇可索引笔记一行的属性视图，记录 `path`、`mtime`、`content_hash`、`folder`、`title`、`summary`、`status`、`order_pos`、`frontmatter_json`、`tags_json`、`out_degree`、`in_degree` 与 `parse_error`。与索引其余部分一样是纯派生物：删掉 `.ark/index.db` 后 100% 从 Markdown 重建；单篇 frontmatter 损坏只在 `parse_error` 记一条可读诊断，不阻断全库同步。`content_hash` 是笔记原始字节的 SHA-256，作为未来异步派生任务的幂等键。
+_Avoid_: 把它当唯一真源或手工维护的表；它随时可删可重建
+
+**结构化查询（query_notes）**：
+只读工具 `query_notes`，按 `folder`、`tags_all`、`tags_any`、`where_props`、`status` 与 `orphan` 组合筛选 `notes_meta` 并排序（`sort_by` 取 `path`/`mtime`/`title`/`order_pos`/`in_degree`，可 `descending`），用于专题盘点与知识库健康巡检。`orphan` 指零出度且零入度的孤岛笔记；`order_pos` 未填的笔记在升降序中都排在最后。筛选全部下推到 SQLite，不随笔记数增长。
+_Avoid_: 把它当全文检索（那是 `search`）或当读取正文（它只返回元数据）
+
 **采集条目**：
 Collect 中代表一份外部内容的可管理记录，包含来源、处理状态与生命周期（active/archived/discarded，归档或丢弃可恢复、不删除来源与摘要笔记）；处理成功后关联一篇 Markdown 摘要笔记。
 _Avoid_: 将采集条目与采集扩展返回的原始正文或摘要笔记本身混称；把归档或丢弃当作删除
@@ -107,8 +119,36 @@ _Avoid_: 把回顾笔记当作定时自动产出的当周期实时报表，或�
 生成回顾笔记时可选的组合过滤：`tags`（字符串列表，任务须全部带有，AND 语义）与 `query`（标题与描述的大小写不敏感子串）。参数缺省、`null` 或按 Python `str.isspace()` 规则裁剪后为空白时不约束，聚合与未筛选完全一致；筛选激活时回顾正文带一行「回顾筛选」口径说明。后端以当前 Python runtime 的 `casefold` 为权威；Tasks 视图从现有资源响应取得同 runtime 的 `casefold` 与 `isspace` 规则，在受支持的 Python runtime 下与导出口径一致，不依赖浏览器 Unicode 版本。
 _Avoid_: 把看板侧过滤当作与生成口径并列的第二权威，或给未筛选的回顾脑补筛选条件
 
+**内容哈希**：
+一篇笔记文件原始字节的 SHA-256（64 位小写十六进制；文件不存在时为空串）。`read` 在 `CallToolResult._meta.content_hash` 返回它而正文保持纯净 Markdown；`patch`、`write` 与 `set_props` 的 `expected_hash` 与操作历史的幂等键都采用同一定义，因此不会出现"两个哈希各算一套"。
+_Avoid_: 对解码后的文本、行内容或修改时间求哈希；把 `range` 读到的片段当成整篇的哈希
+
+**内容冲突（VAULT_CONTENT_CONFLICT）**：
+写入带的 `expected_hash` 与笔记当前字节不一致时给出的拒绝：比对在统一写入锁内、于一切 `find` / `heading` / 定位与无变更判断之前完成，因此冲突被如实报成"笔记在我读过之后变了"，而不是被 `find not found` 或 `nothing to change` 掩盖。拒绝时文件字节、工作树与 Git 历史零改动，也不产生用户快照。省略 `expected_hash` 时没有任何比对，行为与旧版本一致。
+_Avoid_: 把冲突当成搜错词或内容已相同；在锁外先比对再写入（检查与落盘之间的窗口正是丢更新的来源）
+
 **确认卡片**：
 agent 要调用不在 `[actions] auto_approve` 名单内的工具（外部写动作）时，Obsidian 聊天面板显示的待确认卡片。用户批准后才执行，拒绝则不执行并告知模型。待确认状态不跨 `ark serve` 重启保留。
+
+**大纲（outline）**：
+一篇笔记的结构摘要，不读正文：`total_lines`、`content_hash`、frontmatter 顶层键名、首个字符串型 `summary`，以及每个 ATX 标题的 `level`、`title`、1-based `start_line` / `end_line` 与 `char_count`。章节延伸到下一个同级或更高级标题之前（子章节属于本节），代码围栏内的 `#` 行不算标题，frontmatter 损坏也不阻断标题树。行号可直接交给 `read(range=...)` 取该节正文。
+_Avoid_: 把大纲当作正文摘要或内容检索结果；把上一节的结束行算成本节起点；让围栏内的 `#` 注释出现在标题树里
+
+**批量原子替换（patch edits）**：
+`patch` 的第三种互斥模式：一次调用给出一组 `{find, replace, near_line?}`，全部基于同一份原始文本定位，合法时合并为一次写入与一个 Git 快照。任一项 `find` 为空或零命中、多处命中却无 `near_line`、`near_line` 的最小行距并列，或任意两项替换区间重叠，整批连同其中合法的项一起拒绝，零文件改动、零快照、零提交。`near_line` 只按"命中起点行到该行的绝对距离"消歧，同距离即平局。
+_Avoid_: 把批量当成逐条顺序替换（前一条的替换会挪动后一条的偏移）；只回滚失败的条目而留下已改的条目；把 `edits` 与 `find + replace` / `heading + content` 混传
+
+**章节面包屑（section）**：
+`search` 与 `recall` 的每条笔记命中自带的定位串，格式 `路径 > ## 标题`，取命中行所归属的**最近**那个 ATX 标题，而不是从一级标题一路罗列下来的完整路径——调用方要知道的是接下来该 `read` 哪一节。命中落在首个标题之前，或笔记本身没有标题，就只给 `路径`。代码围栏内的 `#` 行是被引用的代码，不算章节，与 `outline` 的标题树共用同一套判定。
+_Avoid_: 把面包屑当成整篇笔记的标题层级树（那是 `outline`）；把围栏内注释当成章节名
+
+**匹配分与排位（score / rank）**：
+`search` 命中上分轨的两个字段。`score` 是非负的相关度基线分（加权 BM25 之和），只表示这篇笔记匹配得多好：同一段文字无论是草稿还是定稿都同分，调用方可以只按它重排。`rank` 是从 1 开始的连续整数排位，也就是宿主要求呈现的顺序，`status` 的降权只作用于它。分数完全相同时按 `path` 字典序升序打破平局，所以同一次查询永远给出同一个顺序。
+_Avoid_: 把 `rank` 当成分数的排序结果而不带降权；用 `score` 去推断呈现顺序
+
+**状态降权**：
+排序时的温和调节：显式标为 `draft` 或 `archived` 的笔记在同一词项命中层级内降低排位，显式 `published` / `active` 与**未标** `status` 的笔记系数都是 1.0——没写过 `status` 的老笔记是定稿，不因缺一项属性被当成草稿。它是温和而非碾压：在同一命中层级内排序，不越过「AND 优先于 OR」，也推翻不了标题/标签/路径相对正文的 5–20 倍字段权重优势，所以标题就叫这个词的草稿仍排在正文重复提到这个词的定稿之前。
+_Avoid_: 把缺省 `status` 当草稿；让降权改写 `score` 而不是只改 `rank`
 
 **会话记录**：
 同一聊天会话中用户与助手已完成对话的文字记录，用于恢复和回看该会话；不等同于跨宿主共享的话题线程，也不包含完整工具执行轨迹。
@@ -133,6 +173,10 @@ _Avoid_: 仅依据工具名称或工具提供方判断副作用
 **工具组**：
 按来源和能力范围归类的一组 Agent 可调用工具，用于按需展示与激活；工具归属由受信注册端确定。
 _Avoid_: 由 Agent 侧静态名单作为工具归属的权威来源
+
+**组级披露声明**：
+工具提供方在受信注册端（插件 `ark-plugin.toml` 的 `[disclosure]` 段，或内置扩展在 `ark_core/extensions.py` 的注册侧）声明的组级自述：一句话能力简介、触发特征词与可选正则触发模式。它经 `_meta.ark.disclosure` 透传给自带 Agent，驱动渐进披露的摘要行与首轮预挂载；外部 `mcp.json` 的自报声明一律不计。
+_Avoid_: 在 Agent 源码里硬编码某个插件或扩展的能力与触发词；把外部服务自报的披露当成可信
 
 **只读并发批**：
 一步内模型同时发出的多个工具调用中，全批均为受信、免确认、已挂载且非本地元工具的 `read` 时，按原调用顺序并发执行、再按同一顺序回填事件与结果的那一批。批次里只要有一项写入、需确认（含命中 `auto_approve` 的外部工具）或本地元工具，整批退回串行。
