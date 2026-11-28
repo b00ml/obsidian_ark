@@ -105,9 +105,9 @@ body {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ark-space-2);
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--ark-space-2);
   border: none;
   border-radius: var(--ark-radius-sm);
   background: transparent;
@@ -137,8 +137,8 @@ body {
 .ark-nav-btn-active::after {
   content: '';
   position: absolute;
-  left: 9px;
-  right: 9px;
+  left: var(--ark-space-2);
+  right: var(--ark-space-2);
   bottom: -1px;
   height: 2px;
   border-radius: 1px;
@@ -168,7 +168,7 @@ body {
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: 8px;
+  border-radius: var(--ark-radius);
   background: var(--ark-accent);
   color: var(--ark-accent-text);
   font-size: 10px;
@@ -180,14 +180,15 @@ body {
 /* --------------------------------------------------------------- toolbar -- */
 
 /* Transitional: the pre-redesign action row. `docs/ui-redesign.md` §5.1 replaces it with the
-   context bar; until then these stay as quiet chips above the transcript. */
+   context bar; until then these stay as quiet chips above the transcript. No bottom rule of its
+   own: the nav's rule above it is the one chrome divider, and two parallel lines a few pixels
+   apart read as noise (DESIGN.md §1). */
 .ark-chat-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--ark-space-2);
   padding: var(--ark-space-2) var(--ark-space-4);
-  border-bottom: 1px solid var(--ark-border-soft);
   flex: none;
 }
 
@@ -199,7 +200,7 @@ body {
   display: flex;
   align-items: center;
   gap: var(--ark-space-2);
-  max-width: 190px;
+  max-width: 188px;
   margin-right: auto;
   padding: 0;
   border: none;
@@ -251,7 +252,7 @@ body {
   background: transparent;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
-  padding: 1px 4px;
+  padding: 0 var(--ark-space-1);
 }
 
 .ark-conn {
@@ -299,7 +300,7 @@ body {
   z-index: 10;
   display: none;
   flex-direction: column;
-  min-width: 148px;
+  min-width: 152px;
   padding: var(--ark-space-1);
   border: 1px solid var(--ark-border);
   border-radius: var(--ark-radius);
@@ -352,7 +353,7 @@ body {
 .ark-sessions-open {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--ark-space-1);
 }
 
 .ark-sessions-note {
@@ -382,7 +383,7 @@ body {
   flex-direction: column;
   align-items: stretch;
   justify-content: center;
-  gap: 1px;
+  gap: var(--ark-space-1);
   min-width: 0;
   padding: var(--ark-space-2) var(--ark-space-2);
   border: none;
@@ -418,18 +419,24 @@ body {
   line-height: 1.3;
 }
 
-/* Hover-revealed, so a list of conversations reads as a list, not as a control panel. */
+/* Hover-revealed, so a list of conversations reads as a list, not as a control panel.
+   `focus-within` keeps them reachable by keyboard, and `pointer-events: none` off-hover stops an
+   invisible button from stealing a click meant for the row (DESIGN.md §3). */
 .ark-session-actions {
   display: flex;
   flex: none;
-  gap: 2px;
+  gap: var(--ark-space-1);
   padding-right: var(--ark-space-2);
   opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ark-motion) ease;
 }
 
 .ark-session-row:hover .ark-session-actions,
+.ark-session-row:focus-within .ark-session-actions,
 .ark-session-row-confirm .ark-session-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .ark-icon-btn {
@@ -458,7 +465,7 @@ body {
 
 .ark-session-rename {
   width: 100%;
-  padding: 2px var(--ark-space-2);
+  padding: var(--ark-space-1) var(--ark-space-2);
   font-size: var(--ark-text-sm);
 }
 
@@ -471,7 +478,7 @@ body {
   flex: none;
   align-items: center;
   gap: var(--ark-space-2);
-  min-height: 30px;
+  min-height: 32px;
   padding: 0 var(--ark-space-3);
   border-bottom: 1px solid var(--ark-border-soft);
 }
@@ -483,11 +490,11 @@ body {
 .ark-ctx-note {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--ark-space-1);
   max-width: 60%;
-  height: 22px;
-  margin-left: -6px;
-  padding: 0 6px;
+  height: 24px;
+  margin-left: -4px;
+  padding: 0 var(--ark-space-2);
   border: none;
   border-radius: var(--ark-radius-sm);
   background: none;
@@ -509,8 +516,8 @@ body {
 }
 
 .ark-ctx-note-icon svg {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
 }
 
 .ark-ctx-note-path {
@@ -527,10 +534,10 @@ body {
 }
 
 .ark-ctx-chip {
-  height: 22px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 var(--ark-space-2);
   border: 1px solid var(--ark-border-soft);
-  border-radius: 11px;
+  border-radius: var(--ark-radius-lg);
   background: transparent;
   box-shadow: none;
   color: var(--ark-text-muted);
@@ -560,7 +567,7 @@ body {
 .ark-message {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--ark-space-2);
   min-width: 0;
 }
 
@@ -677,7 +684,7 @@ body {
   align-items: center;
   gap: var(--ark-space-2);
   width: 100%;
-  padding: 2px 0;
+  padding: var(--ark-space-1) 0;
   background: none;
   border: none;
   box-shadow: none;
@@ -725,7 +732,7 @@ body {
   align-items: baseline;
   gap: var(--ark-space-2);
   width: 100%;
-  padding: 3px 0;
+  padding: var(--ark-space-1) 0;
   background: none;
   border: none;
   box-shadow: none;
@@ -838,7 +845,7 @@ body {
   background: none;
   border: 1px solid var(--ark-border-soft);
   border-radius: var(--ark-radius);
-  padding: 2px var(--ark-space-2);
+  padding: var(--ark-space-1) var(--ark-space-2);
   cursor: pointer;
 }
 
@@ -871,7 +878,7 @@ body {
   background: var(--ark-bg-raised);
   border: 1px solid var(--ark-border-soft);
   border-radius: var(--ark-radius);
-  padding: 2px var(--ark-space-2);
+  padding: var(--ark-space-1) var(--ark-space-2);
 }
 
 .ark-feedback-reason {
@@ -1025,8 +1032,8 @@ body {
 
 .ark-undo-result {
   align-self: center;
-  padding: 6px 12px;
-  border-radius: 999px;
+  padding: var(--ark-space-2) var(--ark-space-3);
+  border-radius: var(--ark-radius-pill);
   background: var(--ark-bg-sunken);
   color: var(--ark-text-muted);
   font-size: var(--ark-text-xs);
@@ -1038,7 +1045,7 @@ body {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--ark-space-2);
   padding: var(--ark-space-3) var(--ark-space-4) var(--ark-space-4);
   border-top: 1px solid var(--ark-border-soft);
   background: var(--ark-bg);
@@ -1053,7 +1060,7 @@ body {
 .ark-input {
   flex: 1;
   min-width: 0;
-  padding: 8px 10px;
+  padding: var(--ark-space-2) var(--ark-space-3);
   border: 1px solid var(--ark-border);
   border-radius: var(--ark-radius);
   background: var(--ark-bg-raised);
@@ -1062,7 +1069,7 @@ body {
   font-size: var(--ark-text-md);
   line-height: 1.5;
   resize: none;
-  min-height: 38px;
+  min-height: 40px;
   max-height: 160px;
   transition: border-color var(--ark-motion) ease, box-shadow var(--ark-motion) ease;
 }
@@ -1084,7 +1091,7 @@ body {
 .ark-hint {
   color: var(--ark-text-faint);
   font-size: var(--ark-text-xs);
-  padding-left: 2px;
+  padding-left: var(--ark-space-1);
 }
 
 .ark-send-btn {
@@ -1092,8 +1099,8 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: none;
   border-radius: var(--ark-radius);
@@ -1129,9 +1136,9 @@ body {
 .ark-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ark-space-2);
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--ark-space-2);
   border: 1px solid var(--ark-border);
   border-radius: var(--ark-radius-sm);
   background: var(--ark-bg-raised);
@@ -1348,11 +1355,11 @@ body {
 .ark-filter-chip {
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
-  height: 22px;
-  padding: 0 9px;
+  gap: var(--ark-space-1);
+  height: 24px;
+  padding: 0 var(--ark-space-2);
   border: 1px solid var(--ark-border-soft);
-  border-radius: 11px;
+  border-radius: var(--ark-radius-lg);
   background: transparent;
   box-shadow: none;
   color: var(--ark-text-muted);
@@ -1383,7 +1390,7 @@ body {
 
 .ark-filter-sep {
   width: 1px;
-  height: 14px;
+  height: 16px;
   margin: 0 var(--ark-space-1);
   background: var(--ark-border-soft);
 }
@@ -1416,9 +1423,9 @@ body {
 }
 
 .ark-memory-chip {
-  padding: 0 6px;
+  padding: 0 var(--ark-space-2);
   border: 1px solid var(--ark-border-soft);
-  border-radius: 999px;
+  border-radius: var(--ark-radius-pill);
   background: var(--ark-bg-sunken);
   color: var(--ark-text-muted);
   font-size: var(--ark-text-xs);
@@ -1454,7 +1461,7 @@ body {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--ark-space-2);
   padding: var(--ark-space-3) var(--ark-space-3) var(--ark-space-3) var(--ark-space-4);
   margin-bottom: var(--ark-space-2);
   border: 1px solid var(--ark-border-soft);
@@ -1528,19 +1535,19 @@ body {
   color: var(--ark-text);
 }
 
+/* Flat sections grouped by heading and whitespace: the panel is already the container, so one
+   bordered box per section was a card inside a card (DESIGN.md §1). Obsidian's native settings
+   look stays: the `.setting-item` rows below keep their own form styling. */
 .ark-settings-section {
-  margin-bottom: var(--ark-space-4);
-  padding: var(--ark-space-3) var(--ark-space-4);
-  border: 1px solid var(--ark-border-soft);
-  border-radius: var(--ark-radius);
-  background: var(--ark-bg-raised);
+  margin-bottom: var(--ark-space-6);
+  padding: 0;
 }
 
 .ark-settings-section h3 {
   margin: 0 0 var(--ark-space-3);
   font-size: var(--ark-text-base);
   font-weight: 600;
-  color: var(--ark-text);
+  color: var(--ark-text-muted);
 }
 
 .ark-server-status {
@@ -1560,9 +1567,9 @@ body {
 .ark-status-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
+  gap: var(--ark-space-1);
+  padding: var(--ark-space-1) var(--ark-space-2);
+  border-radius: var(--ark-radius-pill);
   background: var(--ark-bg-sunken);
   color: var(--ark-text-muted);
   font-size: var(--ark-text-xs);
@@ -1600,9 +1607,9 @@ body {
 /* An empty state without a way out is a dead end, so every one of them carries one button. */
 .ark-empty-action {
   align-self: center;
-  height: 26px;
+  height: 28px;
   margin-top: var(--ark-space-2);
-  padding: 0 12px;
+  padding: 0 var(--ark-space-3);
   border: 1px solid var(--ark-border);
   border-radius: var(--ark-radius-sm);
   background: var(--ark-bg);
@@ -1750,6 +1757,17 @@ button.ark-filter-danger {
   color: var(--ark-danger);
 }
 
+/* The confirmation card's approve is its one primary action: accent fill, restated at
+   `button.<class>` specificity because the descendant reset above would otherwise flatten it
+   (and so would Obsidian's own `button:not(.clickable-icon)` rule). Reject stays a quiet
+   secondary — the card answers a question, it does not offer two shouts. */
+button.ark-pending-action-approve,
+button.ark-pending-action-approve:hover {
+  background: var(--ark-accent);
+  box-shadow: none;
+  color: var(--ark-accent-text);
+}
+
 /* --------------------------------------------------- references & attachments -- */
 
 .ark-references {
@@ -1764,10 +1782,10 @@ button.ark-reference-chip {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  height: 22px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 var(--ark-space-2);
   border: 1px solid var(--ark-border-soft);
-  border-radius: 11px;
+  border-radius: var(--ark-radius-lg);
   background: transparent;
   box-shadow: none;
   color: var(--ark-text-muted);
@@ -1800,12 +1818,12 @@ button.ark-reference-chip--more {
 .ark-attachment-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ark-space-1);
   max-width: 100%;
   height: 24px;
-  padding: 0 4px 0 9px;
+  padding: 0 var(--ark-space-1) 0 var(--ark-space-2);
   border: 1px solid var(--ark-border-soft);
-  border-radius: 12px;
+  border-radius: var(--ark-radius-lg);
   background: var(--ark-bg-sunken);
   font-size: var(--ark-text-xs);
 }
@@ -1829,7 +1847,7 @@ button.ark-attachment-remove {
   min-height: 0;
   padding: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--ark-radius);
   background: transparent;
   box-shadow: none;
   color: var(--ark-text-faint);
