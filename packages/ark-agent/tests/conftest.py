@@ -72,6 +72,16 @@ class FakeModel:
     name without its `provider/` prefix (`openai/fake-fast` arrives as `fake-fast`).
     A script entry may carry `"think"`: its text is wrapped in `<think>...</think>` ahead of the
     entry's `content`, so a test can script a reasoning-model reply.
+    Failover scenarios script failures per entry:
+      {"status": 503}                     - this attempt answers with that HTTP error
+                                            (SSE error chunk when the caller streams);
+      {"status": 401, "echo_auth": true}  - the error message embeds the request's
+                                            Authorization header, so redaction tests can
+                                            prove the key never reaches a response;
+      {"empty": true, "usage": {...}}     - the stream ends politely with no content and
+                                            no tool calls (the empty reply);
+      {"content": "hi", "break_with": 503} - content streams first, then the stream breaks
+                                            with that error code (mid-stream failure).
     """
 
     def __init__(self):
@@ -94,6 +104,16 @@ class FakeModel:
                     content_length = int(self.headers["Content-Length"])
                     body = json.loads(self.rfile.read(content_length).decode())
                     model.requests.append(body)
+
+                    def send_entry_error(status, message=None):
+                        """A scripted failure with the real HTTP status, the way a live provider
+                        reports an error that happens before any byte of the stream."""
+                        if message is None:
+                            message = f"HTTP {status}"
+                        self.send_response(status)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"error": {"message": message, "type": "server_error", "code": status}}).encode())
 
                     if model.hang:
                         model.release.wait()
@@ -148,6 +168,59 @@ class FakeModel:
                         response["content"] = (
                             f"<think>{response['think']}</think>" + response.get("content", "")
                         )
+                    if isinstance(response, dict) and response.get("status"):
+                        # A scripted failure with the real HTTP status (a live provider reports
+                        # a pre-stream error this way; keeping the code preserves classification).
+                        message = f"HTTP {response['status']}"
+                        if response.get("echo_auth"):
+                            message = f"{message} auth={self.headers.get('Authorization')}"
+                        send_entry_error(response["status"], message)
+                        return
+                    if isinstance(response, dict) and response.get("break_with"):
+                        # Content first, then the stream breaks: a mid-stream failure.
+                        code = response["break_with"]
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        chunk_id = "chatcmpl-fake"
+                        model_name = body.get("model", "fake")
+                        words = (response.get("content") or "").split()
+                        for i, word in enumerate(words):
+                            chunk = {
+                                "id": chunk_id,
+                                "object": "chat.completion.chunk",
+                                "created": 0,
+                                "model": model_name,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"content": word + (" " if i < len(words) - 1 else "")},
+                                        "finish_reason": None,
+                                    }
+                                ],
+                            }
+                            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                        error_chunk = {"error": {"message": f"HTTP {code}", "type": "server_error", "code": code}}
+                        self.wfile.write(f"data: {json.dumps(error_chunk)}\n\n".encode())
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        return
+                    if isinstance(response, dict) and response.get("empty"):
+                        # An empty reply: the stream closes politely, having said nothing.
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        chunk = {
+                            "id": "chatcmpl-fake",
+                            "object": "chat.completion.chunk",
+                            "created": 0,
+                            "model": body.get("model", "fake"),
+                            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        }
+                        if "usage" in response:
+                            chunk["usage"] = response["usage"]
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        return
 
                     if body.get("stream"):
                         self.send_response(200)

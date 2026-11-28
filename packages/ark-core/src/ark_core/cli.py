@@ -1,11 +1,12 @@
 """The `ark` command line."""
 
 import argparse
+import asyncio
 import sys
 from pathlib import Path
 
 from ark_core.config import ConfigError, load_config
-from ark_core.init import init_vault
+from ark_core.init import init_vault, load_env, read_token
 from ark_core.lock import InstanceLockedError
 from ark_core.server import serve
 from ark_core.session_store import delete as delete_session
@@ -60,6 +61,87 @@ def _trace(args) -> None:
     print(f"pruned {removed} trace(s), kept {args.keep}")
 
 
+def _doctor(args) -> None:
+    """`ark doctor`: offline config and vault health; `--probe` verifies each model slot live.
+
+    The offline half answers "is this vault servable at all"; `--probe` answers "would a
+    chat/extraction request actually reach its model" by giving every configured slot
+    (`chat`, `extract`, `fast`, `deep`, each fallback) the same minimal probe the
+    `/v1/models/check` endpoint uses, and printing one actionable hint per failure. The
+    vault's `.env` is loaded before probing, exactly as `ark serve` would load it, so the
+    keys a real request would carry are the keys the probe carries — and redaction keeps
+    them out of every printed line. Exit 1 when anything failed; WARN and SKIP do not.
+    """
+    failures = 0
+    try:
+        config = load_config(args.config)
+    except ConfigError as e:
+        print(f"FAIL  config    {e}")
+        sys.exit(1)
+    print(f"OK    config    {args.config} (vault: {config.vault})")
+    if config.vault.is_dir():
+        print(f"OK    vault     {config.vault}")
+    else:
+        print(f"FAIL  vault     {config.vault} does not exist")
+        failures += 1
+    env_file = config.vault / ".env"
+    if read_token(env_file):
+        print("OK    token     ARK_TOKEN is set")
+    else:
+        print(f"FAIL  token     no ARK_TOKEN in {env_file}: run `ark init`; ark serve refuses to start without one")
+        failures += 1
+    ark_dir = config.vault / ".ark"
+    if ark_dir.is_dir():
+        sessions = len(list((ark_dir / "sessions").glob("*.json")))
+        traces = len(list(ark_dir.rglob("traces/**/*.json")))
+        print(f"OK    state     {ark_dir} ({sessions} sessions, {traces} traces)")
+    else:
+        print(f"INFO  state     {ark_dir} does not exist yet (created on first run)")
+    if config.chat_model:
+        print(f"OK    model     chat = {config.chat_model}")
+    else:
+        print("WARN  model     no [model] chat configured: chat and extraction cannot run")
+    if config.agent_session_tokens or config.agent_daily_tokens:
+        print("OK    budget    [budget.agent] is set")
+    else:
+        print("WARN  budget    no [budget.agent]: the chat endpoint refuses requests until one is set")
+    for tier, model in (("fast", config.fast_model), ("deep", config.deep_model)):
+        if model:
+            print(f"INFO  model     {tier} = {model}")
+    if config.model_fallbacks:
+        print("INFO  model     fallbacks = " + ", ".join(entry.model for entry in config.model_fallbacks))
+
+    if not args.probe:
+        sys.exit(1 if failures else 0)
+
+    load_env(env_file)  # the keys serve would load; the probe carries what a chat request would
+    from ark_core.probe import probe_model
+
+    targets = [
+        ("chat", config.chat_model, config.chat_api_base),
+        ("extract", config.extract_model, config.extract_api_base or config.chat_api_base),
+        ("fast", config.fast_model, config.fast_api_base or config.chat_api_base),
+        ("deep", config.deep_model, config.deep_api_base or config.chat_api_base),
+    ] + [
+        (f"fallback[{index}]", entry.model, entry.api_base or config.chat_api_base)
+        for index, entry in enumerate(config.model_fallbacks)
+    ]
+
+    async def probe_all():
+        return [await probe_model(model, api_base) if model else None for _, model, api_base in targets]
+
+    for (label, _, _), result in zip(targets, asyncio.run(probe_all())):
+        if result is None:
+            print(f"SKIP  {label:<14}not configured, nothing to probe")
+        elif result.ok:
+            print(f"OK    {label:<14}{result.model}  {result.latency_ms}ms  {result.message}")
+        else:
+            print(f"FAIL  {label:<14}{result.model}  {result.category}  {result.latency_ms}ms  {result.message}")
+            print(f"      hint: {result.hint}")
+            failures += 1
+    sys.exit(1 if failures else 0)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="ark")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -67,6 +149,11 @@ def main(argv: list[str] | None = None) -> None:
     serve_parser.add_argument("--config", type=Path, default=Path("ark.toml"))
     plugins_parser = sub.add_parser("plugins", help="list discovered trusted Ark plugins")
     plugins_parser.add_argument("--config", type=Path, default=Path("ark.toml"))
+    doctor_parser = sub.add_parser("doctor", help="check vault config health; --probe also verifies model connectivity")
+    doctor_parser.add_argument("--config", type=Path, default=Path("ark.toml"))
+    doctor_parser.add_argument(
+        "--probe", action="store_true", help="also give every configured model slot one minimal live call"
+    )
     sub.add_parser("init", help="prepare the current directory as a vault")
     trace_parser = sub.add_parser("trace", help="inspect the traces an agent turn left behind")
     trace_sub = trace_parser.add_subparsers(dest="trace_command", required=True)
@@ -122,6 +209,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "trace":
         _trace(args)
+        return
+    if args.command == "doctor":
+        _doctor(args)
         return
     if args.command == "sessions":
         _sessions(args)

@@ -12,6 +12,8 @@ from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
 from ark_core import session_store
 from ark_core.config import Config
+from ark_core.probe import HINTS, probe_model
+from ark_agent.routing import resolve_tier
 
 
 async def sse_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
@@ -87,6 +89,28 @@ class SessionTitle(BaseModel):
     title: str
 
 
+class ModelCheckRequest(BaseModel):
+    """Body of POST /v1/models/check. Everything is optional: an empty body probes the
+    model a chat request would use right now (`[model] chat`), `{model}` probes a candidate
+    on the chat endpoint (or its own `api_base`), and `{tier}` probes what a request naming
+    that tier would resolve to. Nothing is saved or changed by probing."""
+
+    model: str | None = None
+    api_base: str | None = None
+    tier: Literal["auto", "fast", "chat", "deep"] | None = None
+
+
+class ModelCheckResponse(BaseModel):
+    """One probe's verdict: did the endpoint answer, how fast, and if not, why and what to do."""
+
+    ok: bool
+    model: str
+    latency_ms: int
+    category: Literal["ok", "auth", "not_found", "network", "rate_limit", "timeout", "upstream", "config"]
+    message: str
+    hint: str
+
+
 class Model(BaseModel):
     """Model list entry."""
 
@@ -135,6 +159,35 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
             external_mcp_errors=session_manager.external_mcp.connection_errors,
             extension_errors=session_manager.core_server.extensions.failures(),
         )
+
+    @router.post("/models/check", response_model=ModelCheckResponse)
+    async def check_models(body: ModelCheckRequest) -> dict:
+        """Probe one model's connectivity with a minimal live call (spec §6「保存前连通性探针」).
+
+        The call is non-streaming, capped at `max_tokens=1` and a short timeout, and changes
+        nothing. `model` wins over `tier` when both are given. An empty body with no
+        `[model] chat` configured still answers — as a `config` verdict, not an error — so
+        the panel can render the result instead of an HTTP failure. Error text is redacted
+        (`ark_core.security.redact`): no response or log line echoes an API key.
+        """
+        if body.model:
+            target_model, target_base = body.model, body.api_base or config.chat_api_base
+        elif body.tier:
+            route = resolve_tier(body.tier, config)
+            target_model, target_base = route.model, route.api_base
+        else:
+            target_model, target_base = config.chat_model, config.chat_api_base
+        if not target_model:
+            return {
+                "ok": False,
+                "model": "",
+                "latency_ms": 0,
+                "category": "config",
+                "message": "没有可探测的模型：请求未指定 model，ark.toml 也未配置 [model] chat。",
+                "hint": HINTS["config"],
+            }
+        result = await probe_model(target_model, target_base)
+        return result.as_dict()
 
     @router.post("/chat/completions")
     async def chat_completions(request_body: ChatCompletionRequest, raw_request: Request):

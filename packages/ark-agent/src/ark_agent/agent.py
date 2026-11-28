@@ -27,6 +27,7 @@ from ark_agent.checkpoint import (
     written_paths,
 )
 from ark_agent.confirmation import LOCAL_TOOLS, needs_confirmation, PendingAction, side_effect_of
+from ark_agent.failover import StepExhausted, StepFailover, candidates_for
 from ark_agent.guard import DEFAULT_EMPTY_SEARCH_THRESHOLD, LoopGuard, reuse_message
 from ark_agent.plan import PlanError, normalize_steps
 from ark_agent.plan import render as render_working_plan
@@ -792,21 +793,6 @@ class Agent:
             fallback=route.fallback if route else None,
         )
 
-    def _step_model(self, state: TurnState) -> str | None:
-        """The model this turn's requests go to: the resolved tier's, else the chat model as before."""
-        route = state.route
-        return route.model if route and route.model is not None else self.config.chat_model
-
-    def _step_api_base(self, state: TurnState) -> str | None:
-        """The endpoint for this turn's requests: the resolved tier's, else the chat one."""
-        route = state.route
-        return route.api_base if route and route.model is not None else self.config.chat_api_base
-
-    def _step_effort(self, state: TurnState) -> dict:
-        """`reasoning_effort` for the upstream call, only when the route carries one."""
-        route = state.route
-        return {"reasoning_effort": route.reasoning_effort} if route and route.reasoning_effort else {}
-
     async def resume(self, pending: PendingAction) -> AsyncIterator[dict]:
         """Continue the turn paused at `pending` (already claimed with a decision)."""
         self.active_state = pending.state
@@ -1093,7 +1079,6 @@ class Agent:
                 tools = self._format_tools_for_litellm(inprocess_tools.tools, self.external_mcp.tools)
 
                 state.step += 1
-                call_started = perf_counter()
                 # What this request actually carries: the buffer, projected. The buffer itself
                 # (`conversation`, and `self.messages` behind it) keeps every raw receipt.
                 request_messages, projected = self._projection(conversation, step=state.step)
@@ -1105,109 +1090,71 @@ class Agent:
                     # system area and folded stubs the model saw on this turn's first request.
                     self._trace_begin(state.trace, request_messages, state.route)
 
+                step_call = StepFailover(candidates_for(self.config, state.route))
+                tool_calls = []
                 try:
-                    response = await litellm.acompletion(
-                        model=self._step_model(state),
-                        messages=request_messages,
-                        tools=tools,
-                        stream=True,
-                        api_base=self._step_api_base(state),
-                        api_key=None,
-                        stream_options={"include_usage": True},
-                        **self._step_effort(state),
-                    )
-
-                    assistant_message = {"role": "assistant", "content": ""}
-                    tool_calls = []
-                    reasoning = ""
-
-                    step_usage = None
-                    async for chunk in response:
-                        if getattr(chunk, "usage", None):
-                            step_usage = chunk.usage
-                        if not chunk.choices:
-                            continue
-
-                        delta = chunk.choices[0].delta
-                        chunk_data = {
-                            "id": chunk.id,
-                            "object": "chat.completion.chunk",
-                            "created": chunk.created,
-                            "model": chunk.model,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": delta.model_dump(exclude_none=True),
-                                    "finish_reason": chunk.choices[0].finish_reason,
-                                }
-                            ],
-                        }
-
-                        yield {"type": "chat.completion.chunk", "data": chunk_data}
-
-                        if delta.content:
-                            assistant_message["content"] += delta.content
-
-                        thought = getattr(delta, "reasoning_content", None)
-                        if thought:
-                            reasoning += thought
-
-                        if delta.tool_calls:
-                            for tc in delta.tool_calls:
-                                while len(tool_calls) <= tc.index:
-                                    tool_calls.append({"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
-                                if tc.id:
-                                    tool_calls[tc.index]["id"] = tc.id
-                                if tc.function.name:
-                                    tool_calls[tc.index]["function"]["name"] = tc.function.name
-                                if tc.function.arguments:
-                                    tool_calls[tc.index]["function"]["arguments"] += tc.function.arguments
-
-                    prompt = (step_usage.prompt_tokens or 0) if step_usage else 0
-                    completion = (step_usage.completion_tokens or 0) if step_usage else 0
-                    step_duration = int((perf_counter() - call_started) * 1000)
-                    if step_usage:
-                        state.totals["input"] += prompt
-                        state.totals["output"] += completion
-                        self.usage_tracker.add_tokens(self.session_id, prompt + completion)
-
-                    # The panel shows "4 步 · 5.2s · 23.3k/426" while the turn is still running, so the
-                    # numbers have to travel with the step, not only in the closing snapshot.
-                    state.last_step = {
-                        "step": state.step,
-                        "duration_ms": step_duration,
-                        "usage": {"prompt": prompt, "completion": completion},
-                    }
-
-                    if state.trace is not None:
-                        state.trace_step = state.trace.model_call(
-                            round=state.step,
-                            duration_ms=step_duration,
-                            prompt_tokens=prompt,
-                            completion_tokens=completion,
-                            text=assistant_message["content"],
-                            reasoning=reasoning,
-                            tool_calls=[
-                                {
-                                    "id": call["id"] or "",
-                                    "name": call["function"]["name"],
-                                    "arguments": _parsed_arguments(call["function"]["arguments"]),
-                                }
-                                for call in tool_calls
-                            ],
-                            view=request_messages,
-                            projection=projected,
-                        )
-
-                    if tool_calls:
-                        assistant_message["tool_calls"] = tool_calls
-
-                    conversation.append(assistant_message)
-                    self.messages.append(assistant_message)  # Track in history
-
+                    async for kind, payload in step_call.stream(request_messages, tools=tools):
+                        if kind == "chunk":
+                            yield {"type": "chat.completion.chunk", "data": payload}
+                        else:
+                            # A pre-first-delta switch: evidence for the panel and the trace
+                            # alike, before the serving candidate's first byte goes out.
+                            if state.trace is not None:
+                                state.trace.failover(payload)
+                            yield {"type": "ark.failover", "data": payload}
+                    outcome = step_call.outcome
+                except StepExhausted as e:
+                    yield {"type": "ark.error", "data": {"error": f"model error: {e}", "category": "model"}}
+                    return
                 except Exception as e:
+                    # A break after the first business delta reached the client: the failover
+                    # gate is locked, so this is the loop's ordinary error path, not a replay.
                     yield {"type": "ark.error", "data": {"error": f"model error: {str(e)}", "category": "model"}}
                     return
+
+                prompt = outcome.prompt_tokens
+                completion = outcome.completion_tokens
+                if prompt or completion:
+                    state.totals["input"] += prompt
+                    state.totals["output"] += completion
+                    self.usage_tracker.add_tokens(self.session_id, prompt + completion)
+
+                # The panel shows "4 步 · 5.2s · 23.3k/426" while the turn is still running, so the
+                # numbers have to travel with the step, not only in the closing snapshot.
+                state.last_step = {
+                    "step": state.step,
+                    "duration_ms": outcome.duration_ms,
+                    "usage": {"prompt": prompt, "completion": completion},
+                }
+
+                if state.trace is not None:
+                    state.trace_step = state.trace.model_call(
+                        round=state.step,
+                        duration_ms=outcome.duration_ms,
+                        prompt_tokens=prompt,
+                        completion_tokens=completion,
+                        text=outcome.text,
+                        reasoning=outcome.reasoning,
+                        tool_calls=[
+                            {
+                                "id": call["id"] or "",
+                                "name": call["function"]["name"],
+                                "arguments": _parsed_arguments(call["function"]["arguments"]),
+                            }
+                            for call in outcome.tool_calls
+                        ],
+                        view=request_messages,
+                        projection=projected,
+                        model=outcome.model,
+                    )
+
+                assistant_message = {"role": "assistant", "content": outcome.text}
+                tool_calls = outcome.tool_calls
+                if tool_calls:
+                    assistant_message["tool_calls"] = tool_calls
+
+                conversation.append(assistant_message)
+                self.messages.append(assistant_message)  # Track in history
 
                 if not tool_calls:
                     if state.steer_queue:
@@ -1268,70 +1215,50 @@ class Agent:
         conversation.append({"role": "user", "content": self.WRAP_UP})
         request_messages, projected = self._projection(conversation, step=state.step)
         state.folded = {entry["call_id"] for entry in projected.get("folded", [])}
-        started = perf_counter()
+        step_call = StepFailover(candidates_for(self.config, state.route))
         try:
-            response = await litellm.acompletion(
-                model=self._step_model(state),
-                messages=request_messages,
-                tools=None,
-                stream=True,
-                api_base=self._step_api_base(state),
-                api_key=None,
-                stream_options={"include_usage": True},
-                **self._step_effort(state),
-            )
-            assistant_text = ""
-            step_usage = None
-            async for chunk in response:
-                if getattr(chunk, "usage", None):
-                    step_usage = chunk.usage
-                if not chunk.choices:
-                    continue
-                delta = chunk.choices[0].delta
-                yield {
-                    "type": "chat.completion.chunk",
-                    "data": {
-                        "id": chunk.id,
-                        "object": "chat.completion.chunk",
-                        "created": chunk.created,
-                        "model": chunk.model,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": delta.model_dump(exclude_none=True),
-                                "finish_reason": chunk.choices[0].finish_reason,
-                            }
-                        ],
-                    },
-                }
-                if delta.content:
-                    assistant_text += delta.content
+            async for kind, payload in step_call.stream(request_messages, tools=None):
+                if kind == "chunk":
+                    yield {
+                        "type": "chat.completion.chunk",
+                        "data": payload,
+                    }
+                else:
+                    if state.trace is not None:
+                        state.trace.failover(payload)
+                    yield {"type": "ark.failover", "data": payload}
+            outcome = step_call.outcome
+        except StepExhausted as e:
+            state.stop_reason = "error"
+            yield {"type": "ark.error", "data": {"error": f"model error: {e}", "category": "model"}}
+            return
         except Exception as e:
             state.stop_reason = "error"
             yield {"type": "ark.error", "data": {"error": f"model error: {str(e)}", "category": "model"}}
             return
-        prompt = (step_usage.prompt_tokens or 0) if step_usage else 0
-        completion = (step_usage.completion_tokens or 0) if step_usage else 0
-        if step_usage:
+        prompt = outcome.prompt_tokens
+        completion = outcome.completion_tokens
+        if prompt or completion:
             state.totals["input"] += prompt
             state.totals["output"] += completion
             self.usage_tracker.add_tokens(self.session_id, prompt + completion)
         state.last_step = {
             "step": state.step,
-            "duration_ms": int((perf_counter() - started) * 1000),
+            "duration_ms": outcome.duration_ms,
             "usage": {"prompt": prompt, "completion": completion},
         }
         if state.trace is not None:
             state.trace.model_call(
                 round=state.step,
-                duration_ms=state.last_step["duration_ms"],
+                duration_ms=outcome.duration_ms,
                 prompt_tokens=prompt,
                 completion_tokens=completion,
-                text=assistant_text,
+                text=outcome.text,
                 view=request_messages,
                 projection=projected,
+                model=outcome.model,
             )
-        message = {"role": "assistant", "content": assistant_text}
+        message = {"role": "assistant", "content": outcome.text}
         conversation.append(message)
         self.messages.append(message)
         yield {

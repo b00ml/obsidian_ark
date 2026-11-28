@@ -24,6 +24,8 @@ Shape (trace_version 1)::
       ],
       "confirmations": [{"tool": "...", "decision": "approve", "reason": "why, when given"}],
       "steers": [{"message": "a user interjection that joined mid-turn", "at": "..."}],
+      "failovers": [{"failed_model": "openai/a", "category": "rate_limit", "detail": "...",
+                     "next_model": "openai/b", "at": "..."}],
       "outcome": {"commit": "...", "changed_paths": [...], "git_head": "...", "stop_reason": "completed"},
       "totals": {"input_tokens": 0, "output_tokens": 0, "model_calls": 0, "tool_calls": 0},
       "stop_reason": "completed",
@@ -98,6 +100,7 @@ class TraceRecorder:
             "steps": [],
             "confirmations": [],
             "steers": [],
+            "failovers": [],
             "outcome": None,
             "totals": {
                 "input_tokens": 0,
@@ -183,12 +186,15 @@ class TraceRecorder:
         tool_calls: list[dict] | None = None,
         view: list[dict] | None = None,
         projection: dict | None = None,
+        model: str | None = None,
     ) -> dict:
         """Append one model call and return its step record for tool results.
 
         `view` is the projection this request actually carried (design §6.1 — the trace's job is
         to show what the model saw, not what the buffer held). `projection` is the account of what
-        changed on the way: folded stubs, navigation headers, per-message sizes.
+        changed on the way: folded stubs, navigation headers, per-message sizes. `model` names
+        the candidate that actually served the step, which pre-first-delta failover may have
+        moved off the route the turn began on (spec §6).
         """
         step = {
             "round": round,
@@ -212,6 +218,8 @@ class TraceRecorder:
                 for call in (tool_calls or [])
             ],
         }
+        if model:
+            step["model"] = model
         if view is not None:
             step["view"] = self._clean(view)
         if projection is not None:
@@ -282,6 +290,15 @@ class TraceRecorder:
     def steer(self, message: str) -> None:
         """Record one user interjection that joined the conversation mid-turn."""
         self._doc["steers"].append({"message": self._clean(message), "at": utc_now()})
+        self.flush()
+
+    def failover(self, record: dict) -> None:
+        """Record one pre-first-delta failover switch: the failed candidate, its category, the successor.
+
+        The record comes from `ark_agent.failover` and is already redacted; it is cleaned
+        again here so the trace stays redacted even if a future caller passes raw text.
+        """
+        self._doc["failovers"].append(self._clean(record))
         self.flush()
 
     def outcome(self, data: dict) -> None:

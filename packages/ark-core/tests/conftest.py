@@ -261,6 +261,9 @@ class FakeModel:
         self.status = 200
         self.hang = False
         self.tokens = 100
+        # Redaction tests only: when True, an error response embeds the request's
+        # Authorization header, so a test can prove the key never reaches the output.
+        self.echo_auth = False
         self.release = threading.Event()
         self.script: list[dict] = []
         self._script_index = 0
@@ -274,14 +277,17 @@ class FakeModel:
                     model.release.wait(120)
                     return
                 if model.status != 200:
+                    message = "fake failure"
+                    if model.echo_auth:
+                        message = f"{message} auth={self.headers.get('Authorization')}"
                     if body.get("stream"):
                         self.send_response(model.status)
                         self.send_header("Content-Type", "text/event-stream")
                         self.end_headers()
-                        error_payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                        error_payload = {"error": {"message": message, "type": "fake_error"}}
                         self.wfile.write(f"data: {json.dumps(error_payload)}\n\n".encode())
                     else:
-                        payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                        payload = {"error": {"message": message, "type": "fake_error"}}
                         data = json.dumps(payload).encode()
                         self.send_response(model.status)
                         self.send_header("Content-Type", "application/json")

@@ -1,54 +1,16 @@
 """Run log for agent turns."""
 
 import json
-import os
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-
-SENSITIVE_ENV_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL", "API")
-DROPPED_KEYS = ("authorization", "cookie", "set-cookie", "x-api-key")
-
-
-def collect_env_credentials() -> dict[str, str]:
-    """Collect credential values from environment variables.
-
-    Returns dict mapping value -> env var name, for redaction.
-    """
-    credentials: dict[str, str] = {}  # read per call: the vault .env is loaded after the log is built
-
-    for key, value in os.environ.items():
-        # Check if env var name suggests it contains a credential
-        if any(pattern in key.upper() for pattern in SENSITIVE_ENV_PARTS):
-            if value and len(value) > 4:  # Skip empty or trivial values
-                credentials[value] = key
-
-    return credentials
-
-
-def redact(value):
-    """Redact credentials from a value (recursively for dicts/lists)."""
-    if isinstance(value, dict):
-        result = {}
-        for k, v in value.items():
-            # Skip Authorization headers entirely
-            if str(k).lower() in DROPPED_KEYS:
-                continue
-            result[k] = redact(v)
-        return result
-    elif isinstance(value, list):
-        return [redact(item) for item in value]
-    elif isinstance(value, str):
-        # Replace credential values with env var placeholders
-        redacted = value
-        for cred_value, env_name in collect_env_credentials().items():
-            if cred_value in redacted:
-                redacted = redacted.replace(cred_value, f"${env_name}")
-        return redacted
-    else:
-        return value
+# Redaction is shared with Core (probe responses, `ark doctor`); this re-export keeps the
+# agent-side imports (`from .run_log import redact`) working while the definition lives in
+# `ark_core.security` — the one place both layers read it from.
+from ark_core.security import DROPPED_KEYS, SENSITIVE_ENV_PARTS  # noqa: F401
+from ark_core.security import collect_env_credentials, redact  # noqa: F401
 
 
 class RunLog:
