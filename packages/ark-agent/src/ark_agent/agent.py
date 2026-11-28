@@ -65,6 +65,28 @@ REJECTED_TEXT = "用户拒绝执行"
 # The host name every agent save carries: it is what `updated_by` and the commit source record.
 HOST = "ark-agent"
 
+
+def reject_receipt(reason: str | None) -> str:
+    """The tool receipt a rejected call leaves behind.
+
+    With the user's note, the receipt carries the note itself and what the model may do about it
+    (fix the arguments and resubmit, or stop); without one it is the bare refusal the loop has
+    always sent. The note is the user's words, passed through verbatim - the loop adds no
+    interpretation of what the user meant.
+    """
+    if not reason:
+        return REJECTED_TEXT
+    return (
+        f"{REJECTED_TEXT}。用户给出了拒绝理由：{reason}\n"
+        "请根据该理由修正参数后重新提交；若理由表明此事不应继续，请直接向用户说明并停止。"
+    )
+
+
+def approval_note(reason: str) -> str:
+    """The suffix appended to an approved call's receipt when the user attached a note."""
+    return f"\n\n[用户批准附言]：{reason}"
+
+
 # How a tool call ended. "ok" and "failed" are proved; "not_run" means no call was made at all;
 # "indeterminate" means the call was made and nobody knows whether it took effect.
 OK = "ok"
@@ -184,6 +206,10 @@ class TurnState:
     queue: list[dict] = field(default_factory=list)  # tool calls not yet run, in order
     results: list[dict] = field(default_factory=list)  # tool messages for the calls already run
     decided: str | None = None  # user decision for queue[0], set when the pause is resolved
+    decision_reason: str | None = None  # the note the user attached to that decision, if any
+    # User interjections waiting to join the conversation, oldest first. Drained after the
+    # current tool batch settles and before the next model request; see `_drain_steer`.
+    steer_queue: list[str] = field(default_factory=list)
     paused: bool = False
     closed: bool = False
     trace: "TraceRecorder | None" = None  # full trajectory of this turn, if tracing is on
@@ -277,6 +303,9 @@ class Agent:
         self.pending_actions: dict[str, PendingAction] = {}
         # Store external tools list (will be populated per-turn)
         self.external_tools = []
+        # The turn this session is currently running or has paused for confirmation, if any. A
+        # steer is queued on it while it lives; `_close` clears the reference when it ends.
+        self.active_state: TurnState | None = None
 
         # The system area, assembled from named sections so a part can be replaced, not appended.
         self.system = SystemPrompt()
@@ -702,26 +731,37 @@ class Agent:
                 model_name=self.config.chat_model or "",
                 max_steps=self.max_steps,
             )
+        self.active_state = state
         async for event in self._drive(state):
             yield event
 
     async def resume(self, pending: PendingAction) -> AsyncIterator[dict]:
         """Continue the turn paused at `pending` (already claimed with a decision)."""
+        self.active_state = pending.state
         async for event in self._drive(pending.state):
             yield event
 
-    def claim_action(self, action_id: str, decision: str) -> tuple[PendingAction | None, str | None]:
-        """Take a user decision for a pending action: (pending, None) or (None, reason for the 409)."""
+    def claim_action(
+        self, action_id: str, decision: str, reason: str | None = None
+    ) -> tuple[PendingAction | None, str | None]:
+        """Take a user decision for a pending action: (pending, None) or (None, why the 409).
+
+        `reason` is the optional note the user attached to the decision. It is stored on both the
+        pending action and the paused turn (which consumes it when the call is settled), and
+        recorded in the run log and the trace. It never reaches the tool's arguments.
+        """
         pending = self.pending_actions.get(action_id)
         if pending is None:
             return None, "unknown action"
-        reason = pending.claim(decision)
-        if reason:
-            return None, reason
+        error = pending.claim(decision)
+        if error:
+            return None, error
+        pending.decision_reason = reason
         pending.state.decided = decision
-        self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, decision)
+        pending.state.decision_reason = reason
+        self.run_log.record_confirmation(pending.state.turn_id, pending.tool_name, decision, reason=reason)
         if pending.state.trace is not None:
-            pending.state.trace.confirmation(tool=pending.tool_name, decision=decision)
+            pending.state.trace.confirmation(tool=pending.tool_name, decision=decision, reason=reason)
         return pending, None
 
     def watch_expiry(self, pending: PendingAction) -> None:
@@ -749,6 +789,8 @@ class Agent:
         if state.closed:
             return None
         state.closed = True
+        if self.active_state is state:
+            self.active_state = None
         commit = None
         try:
             result = history.finish_operation(self.vault, state.op_id, state.summary)
@@ -941,6 +983,14 @@ class Agent:
                         "data": {"session_id": self.session_id, **state.last_step},
                     }
 
+                # The tool batch has settled and nothing else has been decided yet: this is the
+                # gap user interjections wait for. Drained here, they are part of the conversation
+                # the next model request is built from - and of the step-limit and budget checks
+                # below, which still apply.
+                if state.steer_queue:
+                    async for event in self._drain_steer(state, conversation):
+                        yield event
+
                 if state.step >= self.max_steps:
                     # Out of steps. The turn does not throw away what it found: it either spends
                     # one tool-less model call on a summary of the evidence, or reports the stage
@@ -1082,6 +1132,11 @@ class Agent:
                     return
 
                 if not tool_calls:
+                    if state.steer_queue:
+                        # The model answered without tools, but an interjection arrived before the
+                        # stream closed: loop back so it is drained into the conversation and the
+                        # turn continues, within the same step and budget guards as every step.
+                        continue
                     # Final snapshot of a turn that ends here: the step that just answered, plus the
                     # whole turn's spend, so the panel can label the trace without waiting for ark.snapshot
                     # from _drive (which carries the commit).
@@ -1311,6 +1366,23 @@ class Agent:
         else:
             conversation.insert(0, {"role": "system", "content": rendered})
 
+    async def _drain_steer(self, state: TurnState, conversation: list[dict]) -> AsyncIterator[dict]:
+        """Empty the steer queue into the conversation, oldest first.
+
+        Each interjection becomes a `role: "user"` message in both the turn's conversation buffer
+        and the session's history, gets its own `ark.steer` event on the wire, and is recorded in
+        the trace. The next model request is built from the same buffer, so nothing is re-asked or
+        re-interpreted: the model simply reads the user's words.
+        """
+        while state.steer_queue:
+            message = state.steer_queue.pop(0)
+            entry = {"role": "user", "content": message}
+            conversation.append(entry)
+            self.messages.append(entry)
+            if state.trace is not None:
+                state.trace.steer(message)
+            yield {"type": "ark.steer", "data": {"message": message, "turn_id": state.turn_id}}
+
     async def _run_queue(self, state: TurnState, session) -> AsyncIterator[dict]:
         """Run the queued tool calls; stop (paused) at the first one needing confirmation.
 
@@ -1414,6 +1486,7 @@ class Agent:
         arguments = _parsed_arguments(tool_call["function"]["arguments"])
 
         decision, state.decided = state.decided, None
+        decision_reason, state.decision_reason = state.decision_reason, None
         refused = None
         if decision is None:
             yield {"type": "ark.tool_call", "data": {"tool": tool_name, "arguments": arguments, "call_id": tool_call["id"]}}
@@ -1444,7 +1517,7 @@ class Agent:
         if refused is not None:
             outcome = refused
         elif decision == "reject":
-            outcome = ToolOutcome(REJECTED_TEXT, NOT_RUN)
+            outcome = ToolOutcome(reject_receipt(decision_reason), NOT_RUN)
         else:
             side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
             reuse = self.guard.reusable(
@@ -1455,6 +1528,10 @@ class Agent:
                 if reuse is not None
                 else await self._execute_tool(state, session, tool_name, arguments)
             )
+        if decision == "approve" and decision_reason:
+            # The note rides on the receipt, never on the arguments: the tool ran exactly as it
+            # was approved, and the note is context for the steps that follow.
+            outcome.text = f"{outcome.text}{approval_note(decision_reason)}"
         yield self._settle(state, tool_call, arguments, outcome, int((perf_counter() - started) * 1000))
         if outcome.state == INDETERMINATE:
             # Nobody knows whether this call took effect, so the call itself is never resent.
