@@ -234,10 +234,8 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if not request_body.stream:
             raise HTTPException(status_code=400, detail="Only streaming is supported (stream: true)")
 
-        # No [budget.agent]: refuse to call the model, same rule as M1 extraction
-        if config.agent_session_tokens is None and config.agent_daily_tokens is None:
-            raise HTTPException(status_code=403, detail="No agent budget configured")
-
+        # No [budget.agent] means unlimited: the usage tracker still records every call,
+        # and explicitly configured limits keep enforcing as before.
         session_id = request_body.ark.session_id or str(uuid.uuid4())
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]

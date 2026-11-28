@@ -151,11 +151,10 @@ def test_a_bad_model_reply_fails_the_extraction_but_not_the_checkpoint(start, fa
     ("kwargs", "excerpt"),
     [
         ({"model": False}, EXCERPT),
-        ({"budget": None}, EXCERPT),
         ({}, ""),
         ({}, None),
     ],
-    ids=["no-model", "no-budget", "empty-excerpt", "no-excerpt"],
+    ids=["no-model", "empty-excerpt", "no-excerpt"],
 )
 def test_extraction_is_skipped_with_a_reason_and_the_model_is_not_called(start, fake_model, kwargs, excerpt):
     server = start(**kwargs)
@@ -495,3 +494,16 @@ def test_a_think_wrapped_reply_still_extracts(start, fake_model):
     texts = "".join(f.read_text(encoding="utf-8") for f in memory_files(server.vault))
     assert "逐条对照摘录" not in texts
     assert "先给结论再给细节" in texts
+
+
+def test_without_an_extract_budget_the_extraction_runs_and_the_spend_is_still_recorded(start, fake_model):
+    # No [budget.extract] means unlimited since the follow-up batch: the call runs and the
+    # day's usage file still carries the spend.
+    server = start(budget=None)
+    fake_model.reply_with(CANDIDATES)
+
+    result = save(server)
+
+    assert result["extraction"]["status"] == "done"
+    usage = (server.vault / ".ark" / "extract-usage.json").read_text(encoding="utf-8")
+    assert "tokens" in usage

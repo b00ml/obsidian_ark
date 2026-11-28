@@ -29,10 +29,6 @@ KINDS = ("preference", "fact", "decision", "person", "project")
 # Held from the budget check through the spend: concurrent checkpoints take turns, so each
 # one sees the previous one's usage and the budget is checked before every call.
 _USAGE_LOCK = threading.Lock()
-NO_DAILY_LIMIT = (
-    "no [budget.extract] daily_tokens is configured in ark.toml; the call does not run without a limit"
-)
-
 PROMPT = """从下列用户原话摘录中提取长期记忆候选。只保留用户亲口说出、可能跨话题长期复用的偏好、背景、\
 决策原则和关系（与谁、与什么项目、与什么约定）。不要提取一次性要求、当前话题里的假设和下一步、\
 助手的总结、工具结果、笔记或文章内容、推测或礼貌话。\
@@ -220,12 +216,11 @@ def call_metered(config: Config, model: str | None, api_base: str | None, prompt
     """
     if not model:
         return Call(reason="no [model] extract is configured in ark.toml")
-    if config.extract_daily_tokens is None:
-        return Call(reason=NO_DAILY_LIMIT)
+    limit = config.extract_daily_tokens
     with _USAGE_LOCK:
         used = _used_today(config)
-        if used >= config.extract_daily_tokens:
-            return Call(reason=f"the daily extraction budget is used up ({used} of {config.extract_daily_tokens} tokens)")
+        if limit is not None and used >= limit:
+            return Call(reason=f"the daily extraction budget is used up ({used} of {limit} tokens)")
         try:
             import litellm
 

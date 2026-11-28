@@ -1,7 +1,7 @@
 import { Notice, Setting, requestUrl } from 'obsidian';
 import type ArkPlugin from '../main';
 import { applyModelConfig, testConnection, type ModelProfile } from '../modelConfig';
-import { isServeRunning, serveHealthy, startServe, stopServe } from '../serverControl';
+import { isServeRunning, serveHealthy, startServe, stopServe, stopNotRunningCopy } from '../serverControl';
 import { renderPluginSettings } from './pluginSettingsPanel';
 
 // Obsidian plugin environment — must use require() for Node.js built-ins
@@ -164,7 +164,11 @@ export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void
       } else if (outcome.status === 'stopped') {
         new Notice(`ark serve 已停止（pid ${outcome.pid}）。`);
       } else {
-        new Notice('ark serve 未在运行。');
+        // "Not running" covers two very different situations: nothing is serving the vault,
+        // or a script-started instance is serving it without the panel's records. The health
+        // probe tells them apart, so the copy never sends the user hunting a live service.
+        const alive = await serveHealthy(plugin.settings.serverUrl, plugin.settings.token);
+        new Notice(stopNotRunningCopy(alive), 20000);
       }
       await refreshStatus();
     } catch (error) {

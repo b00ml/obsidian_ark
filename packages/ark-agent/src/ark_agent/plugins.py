@@ -364,8 +364,6 @@ class PluginLLM:
         session = self._session()
         if not self.config.chat_model:
             raise ValueError("no chat model configured: plugin model calls are refused")
-        if self.config.agent_session_tokens is None and self.config.agent_daily_tokens is None:
-            raise ValueError("no [budget.agent] configured: plugin model calls are refused")
         allowed, reason = self.tracker.check_budget(
             session, self.config.agent_session_tokens, self.config.agent_daily_tokens
         )

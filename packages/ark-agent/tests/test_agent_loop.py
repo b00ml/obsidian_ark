@@ -213,6 +213,43 @@ daily_tokens = 100000
 
 
 @pytest.mark.anyio
+async def test_a_model_failure_names_itself_with_code_and_message(tmp_path: Path, fake_model):
+    """Every ark.error carries the unified shape: code + message (the old error key is gone)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "ark.toml").write_text(
+        f"""
+vault = "."
+
+[model]
+chat = "openai/fake"
+chat_api_base = "{fake_model.api_base}"
+
+[budget.agent]
+session_tokens = 10000
+daily_tokens = 100000
+""",
+        encoding="utf-8",
+    )
+    # 503 on the only candidate: failover has nowhere to go, the step errors out.
+    fake_model.script = [{"status": 503}]
+
+    config = load_config(vault / "ark.toml")
+    agent = Agent(config=config, session_id="test-session", vault=vault, max_steps=5, core_server=create_server(config, recover=False))
+
+    events = []
+    async for event in agent.run_turn([{"role": "user", "content": "hi"}]):
+        events.append(event)
+
+    errors = [e for e in events if e["type"] == "ark.error"]
+    assert errors, "the raising model must produce an ark.error"
+    data = errors[0]["data"]
+    assert data["code"] == "model"
+    assert "503" in data["message"]  # the exhausted-chain narrative names every attempt
+    assert "error" not in data
+
+
+@pytest.mark.anyio
 async def test_events_carry_the_numbers_the_panel_shows(tmp_path: Path, fake_model):
     """A tool's duration, a step's usage and the turn's totals travel with the events.
 

@@ -1964,3 +1964,22 @@ it('a failed template read keeps the default dropdown and submissions keep worki
   expect(saveResult('collect-view-template-failure', { defaultKept: true, submissionsKept: true }))
     .toEqual({ defaultKept: true, submissionsKept: true });
 });
+
+it('mounts a per-entry 挂到聊天 button whose click hands the cleaned entry to the chat', async () => {
+  const h = harness(async () => new Response(JSON.stringify(initial)));
+  const onAttach = vi.fn();
+  h.views.onAttachToChat = onAttach;
+  await mounted(h);
+
+  const attach = dom.window.document.querySelector('.ark-collect-attach-btn')!;
+  (attach as HTMLElement).click();
+
+  expect(onAttach).toHaveBeenCalledTimes(1);
+  expect(onAttach).toHaveBeenCalledWith({
+    kind: 'collect',
+    id: 'c-111111111111',
+    path: 'Ark 工作区/collect/c-111111111111.md',
+    title: 'Existing article',
+    snippet: 'https://example.com/posts/existing',
+  });
+});

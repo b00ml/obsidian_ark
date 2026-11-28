@@ -524,6 +524,20 @@ export function lastStartLogPath(): string | null {
   return lastLogPath;
 }
 
+/**
+ * The copy a "nothing to stop" outcome deserves, given whether the service is actually alive.
+ *
+ * A script-started instance has no pid/identity record, so `stopServe` reports not-running
+ * even while the vault is being served - the panel only ever stops what it started. Saying
+ * "not running" there sent the user hunting a service that was up; the alive probe tells the
+ * two situations apart.
+ */
+export function stopNotRunningCopy(portAlive: boolean): string {
+  return portAlive
+    ? '服务在运行，但不归本面板管理（缺少 pid/身份记录，通常由部署脚本启动）：请用部署脚本停止，或从面板重启一次以接管。'
+    : 'ark serve 未在运行。';
+}
+
 export async function serveHealthy(serverUrl: string, token: string): Promise<boolean> {
   try {
     const headers: Record<string, string> = {};

@@ -141,7 +141,7 @@ def test_a_break_after_the_first_byte_is_never_replayed(start_serve, fake_model)
     assert text == "hello world"
     (error,) = [d for e, d in seen if e == "ark.error"]
     assert error["category"] == "model"
-    assert "503" in error["error"] or "MidStream" in error["error"] or "error" in error["error"]
+    assert "503" in error["message"] or "MidStream" in error["message"] or "error" in error["message"]
 
 
 def test_an_auth_error_stops_the_chain_without_retrying(start_serve, fake_model):
@@ -152,7 +152,7 @@ def test_an_auth_error_stops_the_chain_without_retrying(start_serve, fake_model)
     assert [r["model"] for r in fake_model.requests] == ["fake-chat"]
     assert failover_events(seen) == []
     (error,) = [d for e, d in seen if e == "ark.error"]
-    assert "auth" in error["error"]
+    assert "auth" in error["message"]
 
 
 def test_an_exhausted_chain_reports_every_attempt(start_serve, fake_model):
@@ -168,8 +168,8 @@ def test_an_exhausted_chain_reports_every_attempt(start_serve, fake_model):
     (switch,) = failover_events(seen)
     assert switch["next_model"] == "openai/fake-backup"
     (error,) = [d for e, d in seen if e == "ark.error"]
-    assert "fake-chat" in error["error"] and "fake-backup" in error["error"]
-    assert "empty" in error["error"]
+    assert "fake-chat" in error["message"] and "fake-backup" in error["message"]
+    assert "empty" in error["message"]
 
 
 def test_a_tool_call_step_survives_a_primary_failure(start_serve, fake_model):

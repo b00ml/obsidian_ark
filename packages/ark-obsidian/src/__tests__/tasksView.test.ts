@@ -1733,3 +1733,22 @@ it.each([
   const value = rule?.[1]?.match(new RegExp(`(?:^|;)\\s*${property}:([^;]+)`))?.[1]?.trim();
   expect(value).toMatch(/^var\(--ark-space-\d+\)(?:\s+var\(--ark-space-\d+\))*$/);
 });
+
+it('mounts a card 挂到聊天 button whose click hands the task to the chat without opening it', async () => {
+  const h = harness(async () => new Response(JSON.stringify(initial)));
+  const onAttach = vi.fn();
+  h.views.onAttachToChat = onAttach;
+  await mounted(h);
+
+  const attach = dom.window.document.querySelector('.ark-tasks-card-attach')!;
+  (attach as HTMLElement).click();
+
+  expect(onAttach).toHaveBeenCalledTimes(1);
+  expect(onAttach).toHaveBeenCalledWith({
+    kind: 'task',
+    id: 'one',
+    path: 'Ark 工作区/tasks/one.md',
+    title: 'Existing task',
+  });
+  expect(h.openNote).not.toHaveBeenCalled();
+});
