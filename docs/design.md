@@ -409,7 +409,7 @@ empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；
 - **一次运行一个快照**：agent 的一轮对话、一次插件请求、定时任务的一次运行，期间的所有 vault 写入合成一个快照（§4.4）。
 - **插件宿主**（M2b 已实现）：一个宿主实例住在 ark-agent，由 serve 组合并注册到与 Core 共享的工具注册表——外部 `/mcp` 与自带 agent 看到同一组插件工具、同一个插件实例，不为两种入口分别建宿主。启动时发现仓库 `plugins/` 与 `~/.ark/plugins/` 的声明（只读清单，不执行未启用插件代码），按 `ark.toml` 的 `[plugins] enabled` 显式名单加载，重启生效；重名、版本不符、声明错误与注册冲突报错，不静默覆盖。每次注册返回撤销函数，插件停用、加载失败或退出时逆序撤回；加载失败撤销该插件已完成注册并报告不可用，不影响其他插件与基础功能。约定见 §10.3。
 
-**接口**：和 Core 同一个端口（§3.3）。`POST /v1/chat/completions`（SSE 流式）、`GET /v1/models`、`POST /v1/actions/<id>`（批准或拒绝待确认动作）、`GET /v1/plugins`（插件清单与运行状态）、`/v1/plugins/<name>/...`（插件自己注册的 HTTP 接口与声明的界面资产）；插件工具和 Core 工具一起在 `/mcp`。插件接口与 `/mcp` 共用端口、Bearer token 和 Host/Origin 规则；只服务启用插件显式声明的资产，禁止任意路径读取。都使用 Bearer token。
+**接口**：和 Core 同一个端口（§3.3）。`POST /v1/chat/completions`（SSE 流式；请求体可带可选 `ark` 扩展：`ark.tier` 选模型档位、`ark.workbench` 工作台焦点，见 §14 Spec 2 修订）、`GET /v1/models`（响应含 `tiers` 档位清单）、`POST /v1/models/check`（保存前连通性探针）、`POST /v1/actions/<id>`（批准或拒绝待确认动作，可附言）、`POST /v1/sessions/{id}/steer`（向活跃轮次无损插话，无可插话轮次 409）、`POST /v1/turns/{turn_id}/feedback`（单轮点踩反馈）、`GET /v1/turns/feedback`（反馈记录清单）、`GET /v1/plugins`（插件清单与运行状态）、`/v1/plugins/<name>/...`（插件自己注册的 HTTP 接口与声明的界面资产）；插件工具和 Core 工具一起在 `/mcp`。SSE 事件除业务分片外有：`ark.session`（流首个事件，携带 `session_id` 与本轮 `turn_id`，后续 `ark.*` 事件与终端事件透传 `turn_id`）、`ark.pending_action`（待确认动作）、`ark.references`（本轮只读工具命中的笔记，先于正文）、`ark.plan`（工作计划更新）、`ark.steer`（插话并入对话）、`ark.failover`（流式前容灾切换）、`ark.snapshot` 与 `ark.error`。插件接口与 `/mcp` 共用端口、Bearer token 和 Host/Origin 规则；只服务启用插件显式声明的资产，禁止任意路径读取。都使用 Bearer token。
 
 **不包含**：多 agent、planner、模式切换、任务状态机。
 
@@ -841,7 +841,39 @@ M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次�
 - **工具组契约自描述**：`ark-plugin.toml` 的 `[disclosure]` 与扩展受信注册侧的组级声明经 `_meta.ark.disclosure` 透传，Agent 侧硬编码的组名表与 BV 号特判已删除；外部 `mcp.json` 自报的披露元数据仍完全忽略。
 - **记忆负样本反哺**：抽取提示词会带上 `ark/feedback.jsonl` 中被 `reject`/`downgrade` 的近期反例（独立 600 token 预算、最多 15 条、坏行跳过），该文件仍只承载长期记忆反馈。
 
-**未做的验收**：上述改动均未在 Obsidian、Claude Code、dsh、AstrBot 任一新版部署上实机验证；`content_hash`、`query_notes`、`[disclosure]` 与 `ark_ai` 阀门的真机行为按待验收记录，不作已通过宣称。`DRAFT_FACTOR=0.85` 是判断值，未像列权重那样扫描标定。
+**实机验收（2026-11-28，已通过）**：部署至活 Vault `accept-vault`（242 篇笔记），启动行代码哈希 `f839083` 校验通过；服务端核验：`read` 的 `_meta.content_hash` 在场（本条此前标注"尚未实机验收"，本次验掉）、`outline` 返回行数/哈希/frontmatter 键/标题区间且零正文读取、`query_notes` 与 `links` 在线且契约完整、33 个工具全部携带 `_meta.ark`、vault 外路径被 `path escapes the vault` 拒绝。用户在 Obsidian 实机确认：结构问答复走大纲/属性索引不盲读、真实编辑直接落盘（vault 内写不弹确认卡为正确行为，安全网是 git 提交与 `undo`）、撤销可恢复、外部写（`bili_transcribe_start`）弹确认卡、vault 外文件读取被拒。**仍开放**：`DRAFT_FACTOR=0.85` 未扫描标定；`ark_ai` 阀门未在真机单独实测（需带 `ark_ai: false` 的笔记对照）；Claude Code / dsh / AstrBot 宿主未逐一回归。
+
+### Spec 2 修订（2026-11-28）：Agent Harness 交互、工作台感知与模型中台
+
+本轮对应总施工任务书 Wave 2（`T05`–`T09`），规格与票在 `.scratch/agent-harness-v2/`。**证据等级：四级齐备——代码实现与自动测试全部通过；2026-11-29 在活 Vault `accept-vault` 经 Obsidian 面板实机部署验收通过；外部宿主（Claude Code、dsh、AstrBot）未逐一回归**（见下）。
+
+五组能力（按实际实现回写，路由与事件的完整清单见 §6 接口段）：
+
+- **审批附言、运行中插话与点踩轨迹闭环（T05）**：`POST /v1/actions/<id>` 的决定体支持可选 `reason`——拒绝时成为回灌给模型的收据，批准时追加到工具回执尾部（绝不改动已批准参数），空白视为未附言。活跃轮次可经 `POST /v1/sessions/{id}/steer` 无损插话：消息在当前工具批结算后、下一步模型请求前并入对话（`ark.steer` 事件确认），会话不存在或轮次已关闭一律 409 并说明原因；入队在 append 后复查关闭态以收窄竞态窗口——窗口收窄但未消除，残留窗口与轮次关闭竞态共担。SSE 事件全链透传 `turn_id`（`ark.session` 起即携带）。点踩反馈写入 vault 本地侧车 `.ark/turn-feedback.jsonl`，与 Core 独占的长期记忆反馈日志 `ark/feedback.jsonl` 严格分离：`POST /v1/turns/{turn_id}/feedback` 单轮评分（含可选分类与理由，空白视为未填）、`GET /v1/turns/feedback` 按时间倒序列表；`evals/loop.py promote-feedback` 除单条/最新默认外支持多 id 与 `--all`（升格全部点踩记录，逐条走既有管线并输出汇总），全程无需模型密钥。
+- **工作台焦点阅后即焚与前置参考芯片（T06）**：聊天请求可选携带 `ark.workbench`（`active_note`：`path`/`visible_range`/`selection`——Obsidian 面板在发送时经编辑器 API 采集；`attachments`：插件视图挂载的条目卡片。Ark 无批注系统，`open_annotations_count` 不采集）。焦点只贴附在当步送模投影视图的最新用户消息上方，绝不进入轮次原貌缓冲、会话文件与运行轨迹；不合法子字段静默丢弃而非 400，绝不持久化。只读检索/读取工具结算后即刻发出 `ark.references` 事件（逐事件只带新增路径），前端在正文吐字前渲染可点击的参考笔记胶囊。
+- **规划草稿槽（T07）**：系统区 `working_plan` 具名段 + 进程内元工具 `ark_plan` 维护步骤清单与已读锚点，免受历史投影折叠影响；每次更新推送 `ark.plan` 事件（先于同一调用的回执），轮次结束自动清空。步数上限与状态枚举以 `ark_agent.plan` 的 `MAX_STEPS`/`STATUS_VALUES` 为唯一真源（工具 schema 引用同一常量）；元工具不受渐进披露隐藏、不触发确认、不参与只读并发批、不被重复读取护栏短路。
+- **历史配对自愈、操作微摘要与增量压缩（T08）**：每次送模前执行确定性工具调用配对自愈（缺失回执补中断说明、孤儿工具消息剔除），根除断流残留导致的上游 400。重启水合时为有工具执行或提交的轮次生成不超过 60 估算 token 的确定性操作微摘要（关键工具、涉及路径与 `commit` 短码，绝不含工具正文）。送模投影的估算 token 越过 `[model] context_window` × `compact_threshold_ratio` 水位线时，把早期已完成轮次压缩为四节结构化摘要（`fast`→`extract`→`chat` 顺序取模型，计入 `[budget.agent]`）；摘要「短于原文」按 CJK 感知的估算 token 判定（英文字符按 1/4 计），结构合法、非空实质、无拒答词三级校验，任一失败、预算耗尽或模型错误都原样保留原文；压缩只重写内存缓冲，磁盘会话与轨迹是证据不是草稿。
+- **三档模型中台、思考块净化与流式前容灾（T09）**：`[model]` 可选 `fast`/`deep`/`fallbacks`/`context_window`/`reasoning_effort`（省略即兼容单 `chat`）；请求 `ark.tier` 取 `auto|fast|chat|deep`，`auto` 零前置分类直走 `chat`，未配置档透明回退并在轨迹记录。统一 `<think>` 思考块净化器（`ark_core.thinking`，整段与流式同一扫描器）接入记忆抽取、断点整理、插件 `ctx.llm`、历史压缩与主对话流：主对话流在容灾包装内对 `content` 逐 delta 过滤（标签跨分片切开也正确），容灾闸门以过滤后的业务文本为准——纯思考流视为空回、可容灾切换，气泡正文无残留；分离出的独白经既有 `reasoning_content` 通道转发面板并写入轨迹 `reasoning`。主模型首条业务分片前遇 429/5xx/断连/超时/空回时按 `fallbacks` 顺序自动切换（`ark.failover` 事件与轨迹记录，错误文本统一脱敏），首字已发出后严禁重放。`POST /v1/models/check` 与 `ark doctor --probe` 提供保存前连通性探针：一次 `max_tokens=1` 的最小真实调用，结构化分类与人话提示，不保存不修改。
+
+**有意取舍（双轴审阅裁定为不改）**：
+
+- 容灾闸门把 `reasoning_content` 原生通道也计入「已到用户眼前」——方向安全加严：宁可少一次切换，也不在面板上重放一段已展示的独白。
+- 水位压缩每轮至多尝试一次，不因模型拒绝校验而重试：一次失败的压缩不应在随后的每一步重复付费。
+- 前端 `sendSteer`（steer 端点的客户端封装）在实机验收初版无生产调用方；验收暴露输入框被流式态禁用、插话无入口后，运行中 Enter 已路由至 steer（见实机验收记录），该取舍不再存在。
+
+另有两处实现兼容层按原样保留：`session_store` 的 TARGET_KEYS/TOOL_VERBS 硬编码清单，与 `run_log` 对 `ark_core.security.redact` 的 re-export。
+
+**实机验收（2026-11-29，已通过）**：部署链 `f164c8d → 9590a1b → d231a93 → 09c1227`（验收中揪出 5 个真缺陷并当轮修复，见下），最终以面板自管生命周期运行（启动行哈希 `09c1227` 校验通过）。服务端核验：`/v1/models` tiers 在未配置 fast/deep 时正确降级、`ark doctor` 离线与 `--probe` 两形态全绿、`/v1/models/check` 对官方与 mxzzz.xyz 中转两轮真实探活命中、空闲会话 steer 409、点踩侧车落盘且 API 可查、Vault Git 与 `ark/feedback.jsonl` 零污染。用户实机确认：划选/打开笔记的工作台感知直达（"改我选中的这段"）、参考胶囊先于正文渲染且点击可达、运行中 Enter 插话生效、轨迹展开无报错、点踩（含分类与理由）落盘、「核查源笔记」追问、重启后续聊经操作微摘要直达、配置面板切换模型端点（官方 → mxzzz.xyz 中转，探针 3.1s ok）。
+
+**验收期修复的 5 个实机缺陷**（自动化门禁均未拦截，实机验收的价值实证）：
+
+1. `ark.tool_call` 的 `arguments` 前端类型谎报为 string（线上是解析对象），轨迹展开真机抛 `raw.trim is not a function`——类型 truthful 化 + 归一化渲染 + 夹具对齐线上形状（`9590a1b`）。
+2. 宽检索命中数十篇时参考胶囊刷屏——上限 8 个 + "+N 更多" 就地展开（`9590a1b`）。
+3. 输入框流式期被整体禁用，steer 端点存在但无入口——运行中 Enter 即插话，`ark.steer` 渲染为用户消息（`9590a1b`）。
+4. 配置面板保存档案向 `[model]` **追加**重复键（模板字符串里 `\s` 退化为字面 s，替换分支永不命中），TOML 解析崩溃、服务起不来——键查找改为解析行首标识符，补齐 setModelKey/apply-twice 幂等测试（`d231a93`；该模块早于 Spec 2 且零测试覆盖）。
+5. `ark.error` 后端双形状（预算=`code+message`，模型/服务=`error+category`），前端只认前者——模型失败在面板炸成 `undefined.trim` 而非显示真实错误。前端归一化两形状（`09c1227`）；后端形状统一记入待办。
+
+**挂起项（按用户裁量）**：审批附言（2-1/2-2/2-3）的实机载体待外部 MCP 工具自然使用（本 vault 对话流外部写稀少，机制自动化已覆盖）；collect/tasks 视图的挂载按钮未接入（能力已交付）；水位压缩、容灾切换、think 净化为自然观察项；`ark_plan` 为模型自主选用，短任务未触发（机制自动化已覆盖，用户裁量：分钟级任务价值有限，留待长程任务）。
 
 ### 仍待定，等数据再定
 

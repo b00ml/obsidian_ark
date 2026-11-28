@@ -42,7 +42,16 @@ export function setModelKey(toml: string, key: string, value: string): string {
   for (let i = start + 1; i < lines.length; i++) {
     if (/^\s*\[/.test(lines[i]!)) { end = i; break; }
   }
-  const idx = lines.findIndex((l, i) => i > start && i < end && new RegExp(`^\s*${key}\s*=`).test(l));
+  // Match the key by parsing each line's leading identifier, not by building a RegExp from a
+  // template literal: `\s` inside a template string is the string "s" (unknown escapes drop
+  // the backslash), so the old `new RegExp(`^\s*${key}\s*=`)` could never match a line with
+  // spaces around `=` - and saving a profile appended duplicate keys until ark.toml stopped
+  // parsing at all.
+  const idx = lines.findIndex((l, i) => {
+    if (i <= start || i >= end) return false;
+    const m = /^\s*([A-Za-z_][\w-]*)\s*=/.exec(l);
+    return m?.[1] === key;
+  });
   if (idx >= 0) {
     if (value) lines[idx] = line;
     else lines.splice(idx, 1);

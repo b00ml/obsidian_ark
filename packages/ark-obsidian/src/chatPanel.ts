@@ -14,7 +14,7 @@
  *  - Only a message that is genuinely new gets the entry animation.
  */
 
-import type { ChatMessage } from './chatClient';
+import type { ChatMessage, NoteReference } from './chatClient';
 import type { AssistantMessage, ToolCall, ToolResult } from './chatModel';
 import {
   formatDuration,
@@ -34,10 +34,17 @@ export interface ChatPanelDeps {
   linkify(container: HTMLElement): void;
   /** Flip the expanded flag of a tool call and return the updated call. */
   toggleToolCall(callId: string): ToolCall | undefined;
+  /** Open a vault note; a reference chip is a shortcut to the source. */
+  openNote(path: string): void;
+  /** Draw the turn-rating bar into `container` for the turn with this id. */
+  renderTurnFeedback(container: HTMLElement, turnId: string): void;
 }
 
 /** Class that opts a message into the entry animation. */
 export const NEW_MESSAGE_CLASS = 'ark-message-enter';
+
+/** Chips one strip shows before it collapses the rest behind a "+N 更多" expander. */
+export const MAX_VISIBLE_REFERENCE_CHIPS = 8;
 
 export function isAssistantMessage(message: PanelMessage): message is AssistantMessage {
   return message.role === 'assistant' && 'toolCalls' in message;
@@ -89,6 +96,12 @@ export class ChatPanel {
   private turnOutputTokens = 0;
   private readonly stepEls = new Map<string, HTMLElement>();
   private readonly calls = new Map<string, ToolCall>();
+  /** The current turn's reference strip, and the bubble it belongs to. */
+  private refStripEl: HTMLElement | null = null;
+  private refStripMsgEl: HTMLElement | null = null;
+  private readonly refPaths = new Set<string>();
+  /** Turn ids whose rating bar is already on screen, so a turn never gets two. */
+  private readonly feedbackTurns = new Set<string>();
   /**
    * How many messages have been shown to the user. Deliberately survives `reset`, so a rebuild
    * still knows which messages are old.
@@ -111,6 +124,10 @@ export class ChatPanel {
     this.turnOutputTokens = 0;
     this.stepEls.clear();
     this.calls.clear();
+    this.refStripEl = null;
+    this.refStripMsgEl = null;
+    this.refPaths.clear();
+    this.feedbackTurns.clear();
   }
 
   /** How many messages the user has already seen. */
@@ -163,12 +180,22 @@ export class ChatPanel {
       } else {
         this.deps.renderMarkdown(contentEl, message.content);
       }
+      // A rebuilt bubble (tab switch, an approval round trip) redraws the chips it had.
+      if (message.references !== undefined && message.references.length > 0) {
+        this.addReferencesTo(this.ensureReferenceStrip(msgEl), message.references);
+      }
       if (message.toolCalls.length > 0) {
         const trace = this.buildTrace(false);
         msgEl.appendChild(trace.root);
         for (const call of message.toolCalls) this.appendStep(trace, call);
         if (options.live === true) this.liveTrace = trace;
         this.refreshTraceHeader(trace);
+      }
+      // A finished turn the panel already knows the id of (a restored conversation, or a
+      // rebuilt view) gets its rating bar right away; the turn that just streamed gets it
+      // from `attachFeedback` once `finishTurn` has closed it.
+      if (options.live !== true && message.turnId) {
+        this.attachFeedbackTo(msgEl, message.turnId);
       }
     } else if (message.role === 'user') {
       contentEl.textContent = message.content;
@@ -216,6 +243,90 @@ export class ChatPanel {
    */
   appendDelta(delta: string): void {
     this.liveTextNode?.appendData(delta);
+  }
+
+  /**
+   * Add this turn's note references as clickable chips above the streaming bubble's body.
+   *
+   * Events may arrive before the first token (no bubble yet) or between tokens; both land on
+   * the same strip, and a path already shown is dropped, never drawn twice. The strip is one
+   * element per turn: adding a chip touches nothing else in the panel.
+   */
+  addReferences(references: NoteReference[]): void {
+    const msgEl = this.liveMsgEl ?? this.msgEls[this.msgEls.length - 1];
+    if (msgEl === undefined) return;
+    this.addReferencesTo(this.ensureReferenceStrip(msgEl), references);
+  }
+
+  /** The strip for one turn's chips, created above the bubble's body on first use. */
+  private ensureReferenceStrip(msgEl: HTMLElement): HTMLElement | null {
+    if (this.refStripEl !== null && this.refStripMsgEl === msgEl) return this.refStripEl;
+    const contentEl = msgEl.querySelector<HTMLElement>('.ark-message-content');
+    if (contentEl === null) return null;
+    const strip = msgEl.ownerDocument.createElement('div');
+    strip.className = 'ark-references';
+    msgEl.insertBefore(strip, contentEl);
+    this.refStripEl = strip;
+    this.refStripMsgEl = msgEl;
+    this.refPaths.clear();
+    return strip;
+  }
+
+  /**
+   * Append one chip per unseen path; the label prefers the title, the tooltip the breadcrumb.
+   * A broad search can name dozens of notes, and a wall of chips is its own noise, so past
+   * the cap the strip shows one "+N 更多" chip that expands the rest in place. Counts live
+   * on the strip element: a turn's references can arrive in several batches.
+   */
+  private addReferencesTo(strip: HTMLElement | null, references: NoteReference[]): void {
+    if (strip === null) return;
+    let shown = Number(strip.dataset.arkChipCount ?? '0');
+    let hidden = Number(strip.dataset.arkChipHidden ?? '0');
+    let moreChip = strip.querySelector<HTMLElement>('.ark-reference-chip--more');
+    const newlyHidden: NoteReference[] = [];
+    for (const ref of references) {
+      if (!ref || typeof ref.path !== 'string' || ref.path === '' || this.refPaths.has(ref.path)) continue;
+      this.refPaths.add(ref.path);
+      if (shown < MAX_VISIBLE_REFERENCE_CHIPS) {
+        this.appendReferenceChip(strip, ref);
+        shown += 1;
+        continue;
+      }
+      newlyHidden.push(ref);
+      if (moreChip === null) {
+        moreChip = strip.ownerDocument.createElement('button');
+        moreChip.className = 'ark-reference-chip ark-reference-chip--more';
+        moreChip.setAttribute('type', 'button');
+        strip.appendChild(moreChip);
+      }
+    }
+    if (moreChip !== null && newlyHidden.length > 0) {
+      hidden += newlyHidden.length;
+      moreChip.textContent = `+${hidden} 更多`;
+      const rest = newlyHidden;
+      moreChip.addEventListener('click', () => {
+        for (const ref of rest) this.appendReferenceChip(strip, ref);
+        moreChip?.remove();
+        strip.dataset.arkChipHidden = '0';
+      });
+      strip.dataset.arkChipHidden = String(hidden);
+    }
+    strip.dataset.arkChipCount = String(shown);
+  }
+
+  /** One clickable chip: the label prefers the title, the tooltip the breadcrumb. */
+  private appendReferenceChip(strip: HTMLElement, ref: NoteReference): void {
+    const chip = strip.ownerDocument.createElement('button');
+    chip.className = 'ark-reference-chip';
+    chip.setAttribute('type', 'button');
+    chip.setAttribute('aria-label', `打开参考笔记 ${ref.path}`);
+    chip.textContent = typeof ref.title === 'string' && ref.title !== '' ? ref.title : ref.path;
+    const section = typeof ref.section === 'string' && ref.section !== '' ? ref.section : null;
+    chip.setAttribute('title', section === null ? ref.path : `${ref.path} · ${section}`);
+    chip.addEventListener('click', () => this.deps.openNote(ref.path));
+    const more = strip.querySelector<HTMLElement>('.ark-reference-chip--more');
+    if (more === null) strip.appendChild(chip);
+    else strip.insertBefore(chip, more);
   }
 
   /** How many model steps the running turn has taken, and what it has spent so far. */
@@ -301,6 +412,33 @@ export class ChatPanel {
     // Same element, same position in the list: only its content changes, so nothing can flash.
     this.deps.renderMarkdown(contentEl, text);
     return true;
+  }
+
+  /**
+   * Draw the rating bar for a finished turn under the bubble that is on screen last.
+   *
+   * Called when the turn's stream has closed and the state knows the reply's `turnId`.
+   * A turn gets one bar no matter how often it is asked for.
+   */
+  attachFeedback(turnId: string): void {
+    const msgEl = this.msgEls[this.msgEls.length - 1];
+    if (msgEl === undefined) return;
+    this.attachFeedbackTo(msgEl, turnId);
+  }
+
+  private attachFeedbackTo(msgEl: HTMLElement, turnId: string): void {
+    if (!turnId || this.feedbackTurns.has(turnId)) return;
+    // The bar lives in its own slot below the content; the dep renders into it, and the
+    // class check keeps a rebuild from stacking a second bar on an already-rated bubble.
+    if (msgEl.querySelector('.ark-turn-feedback')) {
+      this.feedbackTurns.add(turnId);
+      return;
+    }
+    const slot = this.doc.createElement('div');
+    slot.className = 'ark-turn-feedback-slot';
+    msgEl.appendChild(slot);
+    this.deps.renderTurnFeedback(slot, turnId);
+    this.feedbackTurns.add(turnId);
   }
 
   /** Point the token appender at a bubble's content element. */
@@ -460,7 +598,11 @@ export class ChatPanel {
 
     const argsEl = doc.createElement('div');
     argsEl.className = 'ark-trace-step-args';
-    argsEl.textContent = call.arguments === '' ? '（无参数）' : call.arguments;
+    // The expanded view shows every argument, not the two-entry summary the collapsed
+    // header uses; the wire shape is a parsed object, so this goes through the same
+    // normalizer instead of assuming a string.
+    const argsDetail = summariseArguments(call.arguments, Number.MAX_SAFE_INTEGER, 2000);
+    argsEl.textContent = argsDetail === '' ? '（无参数）' : argsDetail;
     stepEl.appendChild(argsEl);
 
     if (result === undefined) return;

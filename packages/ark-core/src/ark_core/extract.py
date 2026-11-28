@@ -18,6 +18,7 @@ from ark_core.config import Config
 from ark_core.context import estimate_tokens
 from ark_core.history import WRITE_LOCK, commit_paths
 from ark_core.memory import FEEDBACK_REL, _entry_rel, _now, entry_texts, new_id, save_entry
+from ark_core.thinking import strip_think_blocks
 
 TIMEOUT_SECONDS = 30
 # Only tests shorten the timeout, to avoid waiting 30 seconds for a hung fake model.
@@ -257,7 +258,10 @@ def extract(config: Config, thread: str, host: str, excerpt: str | None) -> dict
     if not call.ok:
         return _failed(call.reason) if call.failed else _skipped(call.reason)
     try:
-        candidates = _parse(call.text or "")
+        # The shared `<think>` scrubber runs before the JSON is read, so a reasoning model's
+        # inner monologue can never reach the candidates (LiteLLM usually lifts it into
+        # `reasoning_content` first; this keeps the guarantee Ark's own).
+        candidates = _parse(strip_think_blocks(call.text or ""))
     except ValueError as e:
         return _failed(f"the model's reply could not be used: {e}")
     return _write(config, thread, host, candidates, excerpt)

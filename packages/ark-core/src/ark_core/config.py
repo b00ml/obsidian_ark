@@ -82,6 +82,20 @@ def parse_exclude(value: object, path: Path) -> ExcludeDirs:
 
 
 @dataclass(frozen=True)
+class ModelFallback:
+    """One entry of `[model] fallbacks`: a model the serving tier may hand the step to.
+
+    `api_base` is None when the fallback is a bare model name served from the
+    chat model's own endpoint. The failover itself is a later ticket; loading
+    and validating the list belongs to the config, so a bad entry is refused
+    here where the message can name it.
+    """
+
+    model: str
+    api_base: str | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     vault: Path
     readonly: tuple[str, ...]
@@ -96,6 +110,16 @@ class Config:
     extract_daily_tokens: int | None = None
     chat_model: str | None = None
     chat_api_base: str | None = None
+    fast_model: str | None = None
+    fast_api_base: str | None = None
+    deep_model: str | None = None
+    deep_api_base: str | None = None
+    #: `[model] fallbacks`, in the order the caller would try them.
+    model_fallbacks: tuple[ModelFallback, ...] = ()
+    #: `[model] context_window`: the model's window, for the water-level decisions built on it.
+    model_context_window: int | None = None
+    #: `[model] deep_reasoning_effort`, passed upstream only when the deep tier actually serves.
+    deep_reasoning_effort: str | None = None
     agent_session_tokens: int | None = None
     agent_daily_tokens: int | None = None
     auto_approve: tuple[str, ...] = ()
@@ -111,12 +135,42 @@ class Config:
     agent_tool_timeout_seconds: float | None = None
     agent_max_steps: int | None = None
     agent_empty_search_threshold: int | None = None
+    #: `[agent] compact_threshold_ratio`: how full the model's window may get before the early
+    #: turns are compressed; unset means the agent's own default.
+    agent_compact_threshold_ratio: float | None = None
     #: Vault-relative directory prefixes whose notes the AI must never discover (`[core] ai_exclude`).
     ai_exclude: ExcludeDirs = field(default_factory=ExcludeDirs)
 
 
 class ConfigError(Exception):
     """`ark.toml` is missing or unusable; the message says what to fix."""
+
+
+def _parse_fallbacks(value: object, path: Path) -> tuple[ModelFallback, ...]:
+    """`[model] fallbacks`: model names or `{model, api_base?}` tables, in order."""
+    if not isinstance(value, list):
+        raise ConfigError(f"{path}: [model] fallbacks must be a list of model names or {{model, api_base}} tables")
+    entries: list[ModelFallback] = []
+    for item in value:
+        if isinstance(item, str):
+            if not item.strip():
+                raise ConfigError(f"{path}: [model] fallbacks entries must not be empty")
+            entries.append(ModelFallback(model=item))
+            continue
+        if not isinstance(item, dict):
+            raise ConfigError(
+                f"{path}: [model] fallbacks entry must be a model name or a {{model, api_base}} table, got {item!r}"
+            )
+        name = item.get("model")
+        api_base = item.get("api_base")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(
+                f"{path}: [model] fallbacks entry must be a model name or a {{model, api_base}} table, got {item!r}"
+            )
+        if api_base is not None and not isinstance(api_base, str):
+            raise ConfigError(f"{path}: [model] fallbacks entry's api_base must be a string, got {api_base!r}")
+        entries.append(ModelFallback(model=name, api_base=api_base))
+    return tuple(entries)
 
 
 def _positive(table: dict, key: str, path: Path, table_name: str) -> int | None:
@@ -160,9 +214,11 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f"{path}: [budget.agent] session_tokens must be a positive whole number, got {agent_session!r}")
     if agent_daily is not None and (isinstance(agent_daily, bool) or not isinstance(agent_daily, int) or agent_daily < 1):
         raise ConfigError(f"{path}: [budget.agent] daily_tokens must be a positive whole number, got {agent_daily!r}")
-    for key in ("extract", "extract_api_base", "chat", "chat_api_base"):
+    for key in ("extract", "extract_api_base", "chat", "chat_api_base", "fast", "fast_api_base", "deep", "deep_api_base", "deep_reasoning_effort"):
         if key in model and not isinstance(model[key], str):
             raise ConfigError(f"{path}: [model] {key} must be a string")
+    fallbacks = _parse_fallbacks(model.get("fallbacks", []), path)
+    context_window = _positive(model, "context_window", path, "[model]")
     extensions = core.get("extensions", [])
     if not isinstance(extensions, list) or not all(isinstance(x, str) for x in extensions):
         raise ConfigError(f'{path}: [core] extensions must be a list of names, e.g. ["ark-bili", "ark-article"]')
@@ -212,6 +268,17 @@ def load_config(path: Path) -> Config:
         raise ConfigError(
             f"{path}: [agent] tool_timeout_seconds must be a positive number of seconds, got {tool_timeout!r}"
         )
+    # The compaction watermark's scale: a ratio below 0.3 would summarize on nearly every turn,
+    # one above 0.95 never leaves the window room to answer in.
+    compact_ratio = agent.get("compact_threshold_ratio")
+    if compact_ratio is not None and (
+        isinstance(compact_ratio, bool)
+        or not isinstance(compact_ratio, int | float)
+        or not 0.3 < compact_ratio <= 0.95
+    ):
+        raise ConfigError(
+            f"{path}: [agent] compact_threshold_ratio must be in (0.3, 0.95], got {compact_ratio!r}"
+        )
     try:
         if not isinstance(data_dir, str) or not data_dir.strip():
             raise PathGuardError("data_dir must be a nonempty vault directory")
@@ -232,6 +299,13 @@ def load_config(path: Path) -> Config:
         extract_daily_tokens=extract_daily,
         chat_model=model.get("chat") or None,
         chat_api_base=model.get("chat_api_base") or None,
+        fast_model=model.get("fast") or None,
+        fast_api_base=model.get("fast_api_base") or None,
+        deep_model=model.get("deep") or None,
+        deep_api_base=model.get("deep_api_base") or None,
+        model_fallbacks=fallbacks,
+        model_context_window=context_window,
+        deep_reasoning_effort=model.get("deep_reasoning_effort") or None,
         agent_session_tokens=agent_session,
         agent_daily_tokens=agent_daily,
         auto_approve=tuple(auto_approve),
@@ -247,5 +321,6 @@ def load_config(path: Path) -> Config:
         agent_tool_timeout_seconds=tool_timeout,
         agent_max_steps=max_steps,
         agent_empty_search_threshold=empty_search_threshold,
+        agent_compact_threshold_ratio=float(compact_ratio) if compact_ratio is not None else None,
         ai_exclude=ai_exclude,
     )

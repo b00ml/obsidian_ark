@@ -5,10 +5,11 @@ import { deltaTarget, planStreamAction, rebuildsFor } from '../streamUpdate';
 
 const delta = (text: string): SSEEvent => ({ delta: text });
 const session: SSEEvent = { type: 'ark.session', session_id: 's1', thread: null };
-const toolCall: SSEEvent = { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: '{}' };
+const toolCall: SSEEvent = { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: {} };
 const toolResult: SSEEvent = { type: 'ark.tool_result', call_id: 'c1', ok: true, result: 'ok' };
 const snapshot: SSEEvent = { type: 'ark.snapshot', commit: 'abc123', files: 2 };
-const pending: SSEEvent = { type: 'ark.pending_action', action_id: 'a1', tool: 'write', arguments: '{}' };
+const references: SSEEvent = { type: 'ark.references', references: [{ path: 'notes/a.md' }] };
+const pending: SSEEvent = { type: 'ark.pending_action', action_id: 'a1', tool: 'write', arguments: {} };
 const error: SSEEvent = { type: 'ark.error', code: 'model', message: 'boom' };
 
 describe('planStreamAction', () => {
@@ -29,6 +30,7 @@ describe('planStreamAction', () => {
     expect(planStreamAction(toolCall, true, true)).toEqual({ kind: 'tool-call', callId: 'c1' });
     expect(planStreamAction(toolResult, true, true)).toEqual({ kind: 'tool-result', callId: 'c1' });
     expect(planStreamAction(snapshot, true, true)).toEqual({ kind: 'snapshot' });
+    expect(planStreamAction(references, true, true)).toEqual({ kind: 'references' });
     expect(planStreamAction(pending, true, true)).toEqual({ kind: 'pending-action' });
     expect(planStreamAction(error, true, true)).toEqual({ kind: 'error' });
   });
@@ -54,6 +56,11 @@ describe('rebuildsFor', () => {
     expect(rebuildsFor(events, true)).toBe(0);
   });
 
+  it('is unaffected by reference chips, before or after the bubble exists', () => {
+    expect(rebuildsFor([references, delta('a')])).toBe(1);
+    expect(rebuildsFor([delta('a'), references, toolCall, delta('b')], true)).toBe(0);
+  });
+
   it('is zero for an empty stream', () => {
     expect(rebuildsFor([])).toBe(0);
   });
@@ -65,6 +72,7 @@ describe('deltaTarget', () => {
     streaming: true,
     pendingAction: null,
     lastSnapshot: null,
+    workingPlan: null,
     undoResult: null,
     error: null,
   });

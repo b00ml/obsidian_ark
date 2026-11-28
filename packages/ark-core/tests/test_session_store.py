@@ -112,16 +112,18 @@ def test_prune_keeps_the_newest(tmp_path: Path) -> None:
 
 
 def test_flatten_replays_only_the_two_speakers(tmp_path: Path) -> None:
+    """No `role: tool` message is replayed; a working turn rides with its operation side-note."""
     session_store.append_turn(
         tmp_path,
         "s1",
         _turn("问题一", "回答一", tools=[{"tool": "search", "ok": True}]),
     )
     record = session_store.append_turn(tmp_path, "s1", _turn("问题二", "回答二"))
+    noted = session_store.turn_note(record["turns"][0])
 
     assert session_store.flatten(record) == [
         {"role": "user", "content": "问题一"},
-        {"role": "assistant", "content": "回答一"},
+        {"role": "assistant", "content": f"{noted}\n\n回答一"},
         {"role": "user", "content": "问题二"},
         {"role": "assistant", "content": "回答二"},
     ]
@@ -139,3 +141,88 @@ def test_the_file_is_utf8_and_pretty(tmp_path: Path) -> None:
     assert "中文" in raw  # not \u escaped
     assert json.loads(raw)["turns"][0]["user"] == "中文"
     assert "\n  " in raw
+
+
+def test_tool_target_keeps_the_primary_path_and_truncates_it() -> None:
+    """The optional `target` a tools record carries: one short identifier, never a result body."""
+    assert session_store.tool_target({"path": "笔记/A.md", "content": "很长很长的正文"}) == "笔记/A.md"
+    assert session_store.tool_target({"thread": "research-plan"}) == "research-plan"
+    assert session_store.tool_target({"query": "方舟 计划"}) == "方舟 计划"
+    assert session_store.tool_target({"steps": [1, 2], "content": "x"}) is None
+    assert session_store.tool_target({}) is None
+    long = "很" * 200
+    assert session_store.tool_target({"path": long}) == "很" * (session_store.TARGET_CHARS - 1) + "…"
+
+
+def test_a_turn_with_successful_tools_or_a_commit_gets_an_operation_note() -> None:
+    turn = {
+        "user": "帮我改",
+        "assistant": "改好了",
+        "tools": [
+            {"tool": "mcp__ark-core__read", "ok": True, "target": "笔记/A.md"},
+            {"tool": "mcp__ark-core__patch", "ok": True, "target": "笔记/B.md"},
+            {"tool": "mcp__ark-core__search", "ok": False, "target": "笔记/C.md"},
+        ],
+        "commit": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+    }
+    note = session_store.turn_note(turn)
+
+    assert note is not None
+    assert note.startswith("[本轮操作摘要：")
+    assert "读取 笔记/A.md" in note
+    assert "修改 笔记/B.md" in note
+    assert "笔记/C.md" not in note  # a failed call is not an operation worth recalling
+    assert "快照 1a2b3c4" in note
+    assert "改好了" not in note  # never the conversation text, only where things happened
+
+
+def test_a_pure_question_turn_gets_no_note() -> None:
+    assert session_store.turn_note({"user": "问题", "assistant": "回答"}) is None
+    assert session_store.turn_note({"user": "问题", "assistant": "回答", "tools": [{"tool": "search", "ok": False}]}) is None
+    assert session_store.turn_note({"user": "问题", "assistant": "回答", "tools": [], "commit": None}) is None
+
+
+def test_the_note_stays_within_sixty_estimated_tokens() -> None:
+    from ark_core.context import estimate_tokens
+
+    turn = {
+        "user": "批量整理",
+        "assistant": "整理完成",
+        "tools": [
+            {"tool": "mcp__ark-core__read", "ok": True, "target": f"目录{index}/一篇很长很长很长很长的笔记路径.md" * 1}
+            for index in range(8)
+        ],
+        "commit": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+    }
+    note = session_store.turn_note(turn)
+    assert note is not None
+    assert estimate_tokens(note) <= 60
+    assert "快照 1a2b3c4" in note  # the commit short code survives the trimming
+
+
+def test_flatten_prefixes_the_note_to_the_assistant_reply_of_a_working_turn() -> None:
+    record = {
+        "turns": [
+            {"user": "问题一", "assistant": "回答一", "tools": [{"tool": "read", "ok": True, "target": "笔记/A.md"}]},
+            {"user": "问题二", "assistant": "回答二"},
+        ]
+    }
+
+    flattened = session_store.flatten(record)
+
+    assert flattened == [
+        {"role": "user", "content": "问题一"},
+        {"role": "assistant", "content": session_store.turn_note(record["turns"][0]) + "\n\n回答一"},
+        {"role": "user", "content": "问题二"},
+        {"role": "assistant", "content": "回答二"},
+    ]
+
+
+def test_flatten_of_an_old_record_without_targets_still_names_the_tools() -> None:
+    record = {"turns": [{"user": "查一下", "assistant": "", "tools": [{"tool": "mcp__ark-core__search", "ok": True}]}]}
+
+    flattened = session_store.flatten(record)
+
+    note = flattened[1]["content"]
+    assert "本轮操作摘要" in note
+    assert "search" in note

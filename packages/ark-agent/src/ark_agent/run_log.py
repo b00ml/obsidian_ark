@@ -1,54 +1,16 @@
 """Run log for agent turns."""
 
 import json
-import os
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-
-SENSITIVE_ENV_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL", "API")
-DROPPED_KEYS = ("authorization", "cookie", "set-cookie", "x-api-key")
-
-
-def collect_env_credentials() -> dict[str, str]:
-    """Collect credential values from environment variables.
-
-    Returns dict mapping value -> env var name, for redaction.
-    """
-    credentials: dict[str, str] = {}  # read per call: the vault .env is loaded after the log is built
-
-    for key, value in os.environ.items():
-        # Check if env var name suggests it contains a credential
-        if any(pattern in key.upper() for pattern in SENSITIVE_ENV_PARTS):
-            if value and len(value) > 4:  # Skip empty or trivial values
-                credentials[value] = key
-
-    return credentials
-
-
-def redact(value):
-    """Redact credentials from a value (recursively for dicts/lists)."""
-    if isinstance(value, dict):
-        result = {}
-        for k, v in value.items():
-            # Skip Authorization headers entirely
-            if str(k).lower() in DROPPED_KEYS:
-                continue
-            result[k] = redact(v)
-        return result
-    elif isinstance(value, list):
-        return [redact(item) for item in value]
-    elif isinstance(value, str):
-        # Replace credential values with env var placeholders
-        redacted = value
-        for cred_value, env_name in collect_env_credentials().items():
-            if cred_value in redacted:
-                redacted = redacted.replace(cred_value, f"${env_name}")
-        return redacted
-    else:
-        return value
+# Redaction is shared with Core (probe responses, `ark doctor`); this re-export keeps the
+# agent-side imports (`from .run_log import redact`) working while the definition lives in
+# `ark_core.security` — the one place both layers read it from.
+from ark_core.security import DROPPED_KEYS, SENSITIVE_ENV_PARTS  # noqa: F401
+from ark_core.security import collect_env_credentials, redact  # noqa: F401
 
 
 class RunLog:
@@ -81,17 +43,20 @@ class RunLog:
             with self.log_file.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-    def start_turn(self, session_id: str, messages: list[dict]) -> str:
+    def start_turn(self, session_id: str, messages: list[dict], turn_id: str | None = None) -> str:
         """Record turn start.
 
         Args:
             session_id: Session ID
             messages: Input messages (not logged, only used for context)
+            turn_id: Pre-generated id to log the turn under. The HTTP layer names the
+                turn before the stream starts so the first SSE event can carry the id;
+                when nobody hands one in, a fresh one is generated here.
 
         Returns:
             turn_id for subsequent log calls
         """
-        turn_id = str(uuid.uuid4())
+        turn_id = turn_id or str(uuid.uuid4())
         entry = {
             "type": "turn_start",
             "id": turn_id,
@@ -152,14 +117,19 @@ class RunLog:
             entry["error"] = error
         self._write_entry(entry)
 
-    def record_confirmation(self, turn_id: str, tool_name: str, result: str) -> None:
-        """Record the outcome of a write confirmation: "approve", "reject" or "expired"."""
-        self._write_entry(
-            {
-                "type": "confirmation",
-                "turn_id": turn_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "tool_name": tool_name,
-                "result": result,
-            }
-        )
+    def record_confirmation(self, turn_id: str, tool_name: str, result: str, reason: str | None = None) -> None:
+        """Record the outcome of a write confirmation: "approve", "reject" or "expired".
+
+        `reason` is the optional note the user attached to the decision, recorded verbatim so the
+        log shows what the model was told, not just which button was clicked.
+        """
+        entry = {
+            "type": "confirmation",
+            "turn_id": turn_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "tool_name": tool_name,
+            "result": result,
+        }
+        if reason is not None:
+            entry["reason"] = reason
+        self._write_entry(entry)

@@ -23,8 +23,11 @@ ROWS = [
 def test_the_tool_group_summary_is_a_named_section_between_the_index_and_the_bodies():
     # `external_mcp` is the third piece of server-assembled context: it belongs beside `standing`
     # for the same reason - built before the first request, and it has to survive folding.
+    # `working_plan` is the turn's task checklist; it comes after the Skill bodies so the sections
+    # the server assembles always read first.
     assert SECTION_ORDER == (
-        "behavior", "standing", "external_mcp", "skills", "tool_groups", "active_skills")
+        "behavior", "standing", "external_mcp", "skills", "tool_groups", "active_skills",
+        "working_plan")
 
 
 def test_a_group_summary_renders_between_the_skill_index_and_the_mounted_bodies():

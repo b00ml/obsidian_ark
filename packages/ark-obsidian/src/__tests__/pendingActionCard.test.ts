@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PendingAction } from '../chatModel';
-import { APPROVE_LABEL, REJECT_LABEL, renderPendingAction } from '../pendingActionCard';
+import { APPROVE_LABEL, REASON_PLACEHOLDER, REJECT_LABEL, renderPendingAction } from '../pendingActionCard';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 const doc = dom.window.document;
@@ -39,8 +39,9 @@ describe('the confirmation card', () => {
 
     buttons[0].click();
     buttons[1].click();
-    expect(approve).toHaveBeenCalledWith('a1');
-    expect(reject).toHaveBeenCalledWith('a1');
+    // No note was typed, so the decision travels without one.
+    expect(approve).toHaveBeenCalledWith('a1', undefined);
+    expect(reject).toHaveBeenCalledWith('a1', undefined);
   });
 
   // The regression this file exists for: the server sends `arguments` as a JSON object, the card
@@ -81,5 +82,46 @@ describe('the confirmation card', () => {
 
     expect(container.querySelectorAll('button')).toHaveLength(0);
     expect(container.querySelector('.ark-pending-action-status')?.textContent).toBe('approved');
+  });
+
+  describe('the optional note', () => {
+    function reasonBox(container: HTMLElement): HTMLTextAreaElement {
+      const box = container.querySelector<HTMLTextAreaElement>('.ark-pending-action-reason');
+      expect(box).not.toBeNull();
+      return box as HTMLTextAreaElement;
+    }
+
+    it('offers one input in the pending state, for either decision', () => {
+      const { container } = draw();
+
+      const box = reasonBox(container);
+      expect(box.tagName).toBe('TEXTAREA');
+      expect(box.placeholder).toBe(REASON_PLACEHOLDER);
+    });
+
+    it('travels with the decision that was clicked', () => {
+      const { container, approve, reject } = draw();
+      reasonBox(container).value = '收件人错了，改成张三再提';
+
+      [...container.querySelectorAll('button')].forEach((b) => b.click());
+
+      expect(approve).toHaveBeenCalledWith('a1', '收件人错了，改成张三再提');
+      expect(reject).toHaveBeenCalledWith('a1', '收件人错了，改成张三再提');
+    });
+
+    it('sends nothing when the box is blank, so the request stays the old shape', () => {
+      const { container, approve } = draw();
+      reasonBox(container).value = '   \n\t ';
+
+      [...container.querySelectorAll('button')].forEach((b) => b.click());
+
+      expect(approve).toHaveBeenCalledWith('a1', undefined);
+    });
+
+    it('is not there once the call is settled', () => {
+      const { container } = draw(action({ state: 'rejected' }));
+
+      expect(container.querySelector('.ark-pending-action-reason')).toBeNull();
+    });
   });
 });

@@ -63,7 +63,30 @@ def fake_model_credentials(monkeypatch):
 
 
 class FakeModel:
-    """OpenAI-compatible fake model endpoint for testing."""
+    """OpenAI-compatible fake model endpoint for testing.
+
+    Beyond the global `script` / `content`, `route(model_name, script)` gives one model name its
+    own scripted replies (a per-name cursor, independent of the global one) — this is how tier
+    tests tell which model served: `chat` / `fast` / `deep` are different model names hitting the
+    same endpoint. Routing matches the model string LiteLLM actually sends, which is the config
+    name without its `provider/` prefix (`openai/fake-fast` arrives as `fake-fast`).
+    A script entry may carry `"think"`: its text is wrapped in `<think>...</think>` ahead of the
+    entry's `content`, so a test can script a reasoning-model reply.
+    Failover scenarios script failures per entry:
+      {"status": 503}                     - this attempt answers with that HTTP error
+                                            (SSE error chunk when the caller streams);
+      {"status": 401, "echo_auth": true}  - the error message embeds the request's
+                                            Authorization header, so redaction tests can
+                                            prove the key never reaches a response;
+      {"empty": true, "usage": {...}}     - the stream ends politely with no content and
+                                            no tool calls (the empty reply);
+      {"content": "hi", "break_with": 503} - content streams first, then the stream breaks
+                                            with that error code (mid-stream failure);
+      {"content_chunks": ["a", "b"]}      - each element is one content delta, verbatim:
+                                            exact chunk boundaries for scenarios a word
+                                            splitter cannot produce (a `<think>` tag cut
+                                            in half across two chunks).
+    """
 
     def __init__(self):
         self.requests = []
@@ -74,6 +97,8 @@ class FakeModel:
         self.release = threading.Event()
         self.script = []
         self._script_index = 0
+        self.routes: dict[str, list] = {}
+        self._route_index: dict[str, int] = {}
 
         model = self
 
@@ -83,6 +108,16 @@ class FakeModel:
                     content_length = int(self.headers["Content-Length"])
                     body = json.loads(self.rfile.read(content_length).decode())
                     model.requests.append(body)
+
+                    def send_entry_error(status, message=None):
+                        """A scripted failure with the real HTTP status, the way a live provider
+                        reports an error that happens before any byte of the stream."""
+                        if message is None:
+                            message = f"HTTP {status}"
+                        self.send_response(status)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"error": {"message": message, "type": "server_error", "code": status}}).encode())
 
                     if model.hang:
                         model.release.wait()
@@ -115,14 +150,81 @@ class FakeModel:
                             self.wfile.write(json.dumps(error).encode())
                         return
 
-                    # Get response from script or fallback to content
-                    if model.script and model._script_index < len(model.script):
+                    # Get response from the model's own route, or the global script, or content
+                    found = model._route_for(body.get("model", ""))
+                    if found is not None:
+                        route_key, route = found
+                        index = model._route_index.get(route_key, 0)
+                        if index < len(route):
+                            model._route_index[route_key] = index + 1
+                            response = route[index]
+                        else:
+                            response = {"content": ""}
+                    elif model.script and model._script_index < len(model.script):
                         response = model.script[model._script_index]
                         model._script_index += 1
                     else:
                         response = {"content": model.content}
                     if callable(response):
                         response = response(body)
+                    if isinstance(response, dict) and response.get("think"):
+                        response = dict(response)
+                        response["content"] = (
+                            f"<think>{response['think']}</think>" + response.get("content", "")
+                        )
+                    if isinstance(response, dict) and response.get("status"):
+                        # A scripted failure with the real HTTP status (a live provider reports
+                        # a pre-stream error this way; keeping the code preserves classification).
+                        message = f"HTTP {response['status']}"
+                        if response.get("echo_auth"):
+                            message = f"{message} auth={self.headers.get('Authorization')}"
+                        send_entry_error(response["status"], message)
+                        return
+                    if isinstance(response, dict) and response.get("break_with"):
+                        # Content first, then the stream breaks: a mid-stream failure.
+                        code = response["break_with"]
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        chunk_id = "chatcmpl-fake"
+                        model_name = body.get("model", "fake")
+                        words = (response.get("content") or "").split()
+                        for i, word in enumerate(words):
+                            chunk = {
+                                "id": chunk_id,
+                                "object": "chat.completion.chunk",
+                                "created": 0,
+                                "model": model_name,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"content": word + (" " if i < len(words) - 1 else "")},
+                                        "finish_reason": None,
+                                    }
+                                ],
+                            }
+                            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                        error_chunk = {"error": {"message": f"HTTP {code}", "type": "server_error", "code": code}}
+                        self.wfile.write(f"data: {json.dumps(error_chunk)}\n\n".encode())
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        return
+                    if isinstance(response, dict) and response.get("empty"):
+                        # An empty reply: the stream closes politely, having said nothing.
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        chunk = {
+                            "id": "chatcmpl-fake",
+                            "object": "chat.completion.chunk",
+                            "created": 0,
+                            "model": body.get("model", "fake"),
+                            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        }
+                        if "usage" in response:
+                            chunk["usage"] = response["usage"]
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        return
 
                     if body.get("stream"):
                         self.send_response(200)
@@ -151,6 +253,24 @@ class FakeModel:
                                 ],
                             }
                             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+
+                        # Stream content as scripted chunks, verbatim (no word splitting)
+                        if "content_chunks" in response:
+                            for piece in response["content_chunks"]:
+                                chunk = {
+                                    "id": chunk_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": 0,
+                                    "model": model_name,
+                                    "choices": [
+                                        {
+                                            "index": 0,
+                                            "delta": {"content": piece},
+                                            "finish_reason": None,
+                                        }
+                                    ],
+                                }
+                                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
 
                         # Stream content word by word if present
                         if "content" in response:
@@ -221,6 +341,17 @@ class FakeModel:
 
     def reply_with(self, candidates: list[dict]) -> None:
         self.content = json.dumps(candidates, ensure_ascii=False)
+
+    def route(self, model_name: str, script: list) -> None:
+        """Script one model name's replies; the name matches without its `provider/` prefix."""
+        self.routes[model_name] = script
+
+    def _route_for(self, model_name: str) -> tuple[str, list] | None:
+        """This request's scripted replies as `(matched_key, script)`, or None."""
+        for candidate in (model_name, model_name.split("/")[-1]):
+            if candidate in self.routes:
+                return candidate, self.routes[candidate]
+        return None
 
     def close(self) -> None:
         self.release.set()

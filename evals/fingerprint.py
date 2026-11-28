@@ -11,6 +11,7 @@ a leaked key there is the one mistake this module must make impossible.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import subprocess
@@ -39,11 +40,18 @@ MODEL_ENV = (
 )
 
 
+@functools.lru_cache(maxsize=None)
 def code_version(root: Path = ROOT) -> str:
     """The short commit hash of the checkout ``root`` lives in, or ``unknown``.
 
     Identity is observability: a copied tree, a tarball or a missing git binary must not
     break the report, it must only stop the run from claiming to be a specific commit.
+
+    Cached per checkout because a commit cannot change underneath a running process. One
+    report used to answer "unknown" while the test asserting against it re-ran ``git``
+    successfully — under a loaded test suite the subprocess can lose its 10-second race,
+    and the report then failed to carry the fingerprint it was built for. One answer per
+    checkout makes every reader of the identity agree, and spares the suite the spawn.
     """
     try:
         result = subprocess.run(

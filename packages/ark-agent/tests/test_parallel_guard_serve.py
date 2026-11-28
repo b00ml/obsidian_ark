@@ -398,4 +398,7 @@ def test_a_spent_budget_at_the_step_limit_reports_the_stage_instead_of_calling_o
     assert len(fake_model.requests) == 2
     turn_record = session_turn(server, "budget-stop")
     assert turn_record["stop_reason"] == "budget_exhausted"
-    assert turn_record["tools"] == [{"tool": "mcp__ark-core__read", "ok": True}] * 2
+    assert turn_record["tools"] == [
+        {"tool": "mcp__ark-core__read", "ok": True, "target": "甲.md"},
+        {"tool": "mcp__ark-core__read", "ok": True, "target": "乙.md"},
+    ]

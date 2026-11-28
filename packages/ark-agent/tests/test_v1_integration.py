@@ -129,3 +129,54 @@ def test_chat_completions_streams_events(v1_client, fake_model):
         # Since events come as separate SSE events, we just check we got data
         assert len(events) > 0
 
+
+
+def test_models_lists_only_the_baseline_tiers_when_nothing_is_configured(test_config, v1_client):
+    """A vault with just `chat` serves `auto` and `chat`; the selector degrades to hidden."""
+    response = v1_client.get("/v1/models")
+
+    assert response.status_code == 200
+    assert response.json()["tiers"] == ["auto", "chat"]
+
+
+def test_steer_that_lands_after_the_turn_closed_is_removed_and_refused(test_config, test_vault):
+    """The steer window: a turn closing between the endpoint's open check and its append
+    must not leave the message queued unread — the post-append re-check removes it and
+    answers 409, so the client never believes an interjection was consumed."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ark_agent.agent import TurnState
+    from ark_agent.sessions import SessionManager
+    from ark_agent.usage import UsageTracker
+    from ark_agent.v1 import SteerRequest, create_router
+    from ark_core.server import create_server
+    from fastapi import HTTPException
+
+    session_manager = SessionManager(test_config, test_vault, timeout_minutes=30, core_server=create_server(test_config, recover=False))
+    router = create_router(test_config, session_manager, UsageTracker(test_vault))
+    steer_route = next(r for r in router.routes if getattr(r, "path", "") == "/v1/sessions/{session_id}/steer")
+
+    state = TurnState(turn_id="t1", op_id="op1", summary="", conversation=[], totals={})
+
+    class RaceQueue(list):
+        def append(self, message):
+            list.append(self, message)
+            # The turn closes in the window between the endpoint's open check and its
+            # post-append re-check — exactly the race the re-check exists for.
+            state.closed = True
+
+    state.steer_queue = RaceQueue()
+    assert state.closed is False
+
+    async def fake_get(session_id):
+        return SimpleNamespace(active_state=state)
+
+    session_manager.get = fake_get
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(steer_route.endpoint("sess-race", SteerRequest(message="插入一句")))
+    assert excinfo.value.status_code == 409
+    assert excinfo.value.detail
+    # The refused message left nothing behind: the next steer sees an idle session.
+    assert list(state.steer_queue) == []

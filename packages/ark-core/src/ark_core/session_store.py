@@ -15,8 +15,100 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from ark_core.context import estimate_tokens
+
 TITLE_CHARS = 24
 SESSION_DIR = "sessions"
+
+# ---------------------------------------------------------------- operation micro-summary
+#
+# A tools record gains one optional field: `target`, the single short identifier the call aimed
+# at (a vault path, a thread name, a query). Never a result body — the results live in the trace
+# under the same `turn_id`. With it, `flatten` can give a restarted session's working turns a
+# deterministic side-note (≤ 60 estimated tokens) instead of leaving the model to blind-search
+# for the note it was just editing. A pure question-and-answer turn stays exactly as it was.
+
+#: The argument keys a `target` may come from, in the order the tools declare them.
+TARGET_KEYS = (
+    "path", "file", "note", "src", "dst", "from", "to", "thread",
+    "name", "query", "url", "bvid", "id", "title", "skill",
+)
+TARGET_CHARS = 60
+#: How much of a target the rendered note shows (the record may hold more).
+NOTE_TARGET_CHARS = 40
+#: The note's ceiling in estimated tokens (a CJK character is 1, anything else 4 per token).
+NOTE_TOKENS = 60
+#: What the note calls each known tool; anything else is named by its own short name.
+TOOL_VERBS = {
+    "read": "读取",
+    "outline": "浏览",
+    "search": "检索",
+    "recall": "检索",
+    "query_notes": "查询",
+    "related_links": "查询",
+    "write": "写入",
+    "patch": "修改",
+    "edit": "修改",
+    "set_props": "设置属性",
+    "move": "移动",
+    "delete": "删除",
+    "checkpoint": "保存断点",
+    "undo": "撤销",
+    "rollback": "回滚",
+}
+NOTE_PREFIX = "[本轮操作摘要："
+NOTE_SUFFIX = "]"
+
+
+def _short_tool(tool: str) -> str:
+    return tool.rsplit("__", 1)[-1] or tool
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def tool_target(arguments: dict) -> str | None:
+    """The one short identifier this call aimed at, or None when it named nothing targetable.
+
+    The first declared identifier key that carries a string wins, so a tool's own primary
+    argument (usually `path`) is what the session record keeps. Only arguments are read:
+    a result body can never reach this field.
+    """
+    if not isinstance(arguments, dict):
+        return None
+    for key, value in arguments.items():
+        if key in TARGET_KEYS and isinstance(value, str) and value.strip():
+            return _clip(value.strip(), TARGET_CHARS)
+    return None
+
+
+def turn_note(turn: dict) -> str | None:
+    """The deterministic side-note for one finished turn, or None for a pure question turn.
+
+    Built only from the record's own fields — the successful calls' targets and the snapshot's
+    short code — in call order. Over the token budget it drops rendered entries from the end
+    (the commit short code is kept last and always fits); with the 40-character target cap a
+    single entry can never overflow alone.
+    """
+    parts: list[str] = []
+    for entry in turn.get("tools") or []:
+        if not entry.get("ok"):
+            continue  # a failed call is not an operation worth recalling
+        name = _short_tool(str(entry.get("tool") or ""))
+        target = entry.get("target")
+        rendered = f"{TOOL_VERBS.get(name, name)} {_clip(str(target), NOTE_TARGET_CHARS)}" if target else name
+        parts.append(rendered.strip())
+    commit = turn.get("commit")
+    if commit:
+        parts.append(f"快照 {str(commit)[:7]}")
+    if not parts:
+        return None
+    note = NOTE_PREFIX + "；".join(parts) + NOTE_SUFFIX
+    while len(parts) > 1 and estimate_tokens(note) > NOTE_TOKENS:
+        parts.pop(len(parts) - (2 if parts[-1].startswith("快照") else 1))
+        note = NOTE_PREFIX + "；".join(parts) + NOTE_SUFFIX
+    return note
 
 
 def session_root(vault: Path) -> Path:
@@ -174,14 +266,19 @@ def flatten(record: dict) -> list[dict]:
     """A record's turns as chat messages, for hydrating an agent.
 
     Only the two roles the model needs: its own tool calls of a past turn are not replayed, because
-    they belong to that turn's trace.
+    they belong to that turn's trace. A turn that ran tools or committed a snapshot carries its
+    deterministic operation side-note ahead of the reply, so a restarted session knows where the
+    work happened without any tool body coming back.
     """
     messages: list[dict] = []
     for turn in record.get("turns") or []:
         user = str(turn.get("user") or "")
         if user != "":
             messages.append({"role": "user", "content": user})
+        note = turn_note(turn)
         assistant = str(turn.get("assistant") or "")
-        if assistant != "":
-            messages.append({"role": "assistant", "content": assistant})
+        if note and assistant:
+            messages.append({"role": "assistant", "content": f"{note}\n\n{assistant}"})
+        elif note or assistant:
+            messages.append({"role": "assistant", "content": note or assistant})
     return messages

@@ -361,15 +361,19 @@ daily_tokens = 100000
     turn = record["turns"][0]
     assert turn["user"] == "note.md 里写了什么？"
     assert turn["assistant"] == "笔记里有一句问候。"
-    assert turn["tools"] == [{"tool": "mcp__ark-core__read", "ok": True}]
+    # The tools record names where the call aimed: the short `target` the session file keeps
+    # for the restart micro-summary, never a result body.
+    assert turn["tools"] == [{"tool": "mcp__ark-core__read", "ok": True, "target": "note.md"}]
     assert turn["usage"]["input"] > 0
 
     # Hydrating replays the two speakers, so a resumed agent continues the same conversation.
+    # A turn that ran tools rides with its deterministic operation side-note (≤ 60 tokens,
+    # a path, never a body) ahead of the reply it belongs to.
     resumed = Agent(config=config, session_id="sess-1", vault=vault, core_server=create_server(config, recover=False))
     resumed.resume_from(record)
     assert resumed.messages == [
         {"role": "user", "content": "note.md 里写了什么？"},
-        {"role": "assistant", "content": "笔记里有一句问候。"},
+        {"role": "assistant", "content": "[本轮操作摘要：读取 note.md]\n\n笔记里有一句问候。"},
     ]
 
 

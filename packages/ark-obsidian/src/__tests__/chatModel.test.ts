@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import type { PlanStep } from '../chatClient';
 import {
   type ChatState,
   addUserMessage,
   applyEvent,
+  composerAction,
   initialChatState,
   resetChatState,
   restoreChatState,
@@ -37,6 +39,35 @@ describe('addUserMessage', () => {
 });
 
 describe('applyEvent', () => {
+  it('stores the working plan from ark.plan and replaces it on every update', () => {
+    const steps: PlanStep[] = [
+      { title: '读主线笔记', status: 'in_progress', anchor: 'note.md 第 1-3 行' },
+      { title: '写综述', status: 'pending' },
+    ];
+    let state = applyEvent(initialChatState(), { type: 'ark.plan', steps });
+    expect(state.workingPlan).toEqual(steps);
+    state = applyEvent(state, { type: 'ark.plan', steps: [{ title: '写综述', status: 'done' }] });
+    expect(state.workingPlan).toEqual([{ title: '写综述', status: 'done' }]);
+  });
+
+  it('keeps an explicitly emptied plan, so a clear is visible', () => {
+    let state = applyEvent(initialChatState(), {
+      type: 'ark.plan',
+      steps: [{ title: '读笔记', status: 'pending' }],
+    });
+    state = applyEvent(state, { type: 'ark.plan', steps: [] });
+    expect(state.workingPlan).toEqual([]);
+  });
+
+  it('forgets the plan when the user starts the next message', () => {
+    let state = applyEvent(initialChatState(), {
+      type: 'ark.plan',
+      steps: [{ title: '读笔记', status: 'pending' }],
+    });
+    state = addUserMessage(state, '换个问题');
+    expect(state.workingPlan).toBeNull();
+  });
+
   it('starts a new assistant message on first delta', () => {
     const state = initialChatState();
     const next = applyEvent(state, { delta: 'Hi' });
@@ -55,19 +86,19 @@ describe('applyEvent', () => {
   it('adds tool calls to the current assistant message', () => {
     let state = initialChatState();
     state = applyEvent(state, { delta: 'Searching...' });
-    state = applyEvent(state, { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: '{}' });
+    state = applyEvent(state, { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: {} });
     const last = state.messages[state.messages.length - 1];
     expect(last).toMatchObject({
       role: 'assistant',
       content: 'Searching...',
-      toolCalls: [{ call_id: 'c1', tool: 'search', arguments: '{}', expanded: false }],
+      toolCalls: [{ call_id: 'c1', tool: 'search', arguments: {}, expanded: false }],
     });
   });
 
   it('attaches result to the matching tool call', () => {
     let state = initialChatState();
     state = applyEvent(state, { delta: '' });
-    state = applyEvent(state, { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: '{}' });
+    state = applyEvent(state, { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: {} });
     state = applyEvent(state, { type: 'ark.tool_result', call_id: 'c1', ok: true, result: 'Found 3' });
     const last: any = state.messages[state.messages.length - 1];
     expect(last.toolCalls[0].result).toEqual({ ok: true, result: 'Found 3' });
@@ -79,12 +110,12 @@ describe('applyEvent', () => {
       type: 'ark.pending_action',
       action_id: 'a1',
       tool: 'write',
-      arguments: '{"path":"a.md"}',
+      arguments: { path: 'a.md' },
     });
     expect(next.pendingAction).toEqual({
       action_id: 'a1',
       tool: 'write',
-      arguments: '{"path":"a.md"}',
+      arguments: { path: 'a.md' },
       state: 'pending',
     });
     expect(next.streaming).toBe(false);
@@ -103,13 +134,62 @@ describe('applyEvent', () => {
     expect(next.error).toEqual({ code: 'budget', message: 'Exceeded' });
     expect(next.streaming).toBe(false);
   });
+
+  it('normalizes the model/server shape, which carries error + category instead of code + message', () => {
+    const next = applyEvent(initialChatState(), {
+      type: 'ark.error',
+      turn_id: 't1',
+      error: 'model error: 401 from upstream',
+      category: 'model',
+    } as never);
+    expect(next.error).toEqual({ code: 'model', message: 'model error: 401 from upstream' });
+    expect(next.streaming).toBe(false);
+  });
+
+  it('opens the assistant bubble when references precede the first token', () => {
+    const state = initialChatState();
+    const next = applyEvent(state, {
+      type: 'ark.references',
+      references: [{ path: 'notes/a.md', title: 'A', section: 'notes/a.md > ## 背景' }],
+    });
+    expect(next.messages).toHaveLength(1);
+    expect(next.messages[0]).toEqual({
+      role: 'assistant',
+      content: '',
+      toolCalls: [],
+      references: [{ path: 'notes/a.md', title: 'A', section: 'notes/a.md > ## 背景' }],
+    });
+  });
+
+  it('merges references into the current assistant message and dedupes by path', () => {
+    let state = applyEvent(initialChatState(), { delta: 'Hi' });
+    state = applyEvent(state, {
+      type: 'ark.references',
+      references: [{ path: 'a.md' }, { path: 'b.md', section: 'b.md > ## 记录' }],
+    });
+    state = applyEvent(state, {
+      type: 'ark.references',
+      references: [{ path: 'a.md' }, { path: 'c.md' }],
+    });
+    const last: any = state.messages[state.messages.length - 1];
+    expect(last.content).toBe('Hi');
+    expect(last.references.map((r: any) => r.path)).toEqual(['a.md', 'b.md', 'c.md']);
+  });
+
+  it('keeps the state identical for an empty or junk references batch', () => {
+    const state = applyEvent(initialChatState(), { delta: 'Hi' });
+    const empty = applyEvent(state, { type: 'ark.references', references: [] });
+    expect(empty).toBe(state);
+    const junk = applyEvent(state, { type: 'ark.references', references: [{ path: '' }, { path: '   ' }] });
+    expect(junk).toBe(state);
+  });
 });
 
 describe('toggleToolCall', () => {
   it('toggles expanded state of the matching tool call', () => {
     let state = initialChatState();
     state = applyEvent(state, { delta: '' });
-    state = applyEvent(state, { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: '{}' });
+    state = applyEvent(state, { type: 'ark.tool_call', call_id: 'c1', tool: 'search', arguments: {} });
     expect((state.messages[0] as any).toolCalls[0].expanded).toBe(false);
 
     state = toggleToolCall(state, 'c1');
@@ -124,7 +204,7 @@ describe('updateActionState', () => {
   it('updates pending action state', () => {
     const state: ChatState = {
       ...initialChatState(),
-      pendingAction: { action_id: 'a1', tool: 'write', arguments: '{}', state: 'pending' },
+      pendingAction: { action_id: 'a1', tool: 'write', arguments: {}, state: 'pending' },
     };
     const next = updateActionState(state, 'approved');
     expect(next.pendingAction!.state).toBe('approved');
@@ -167,8 +247,9 @@ describe('resetChatState', () => {
     const busy: ChatState = {
       messages: [{ role: 'user', content: 'test' }],
       streaming: true,
-      pendingAction: { action_id: 'a1', tool: 'write', arguments: '{}', state: 'pending' },
+      pendingAction: { action_id: 'a1', tool: 'write', arguments: {}, state: 'pending' },
       lastSnapshot: { type: 'ark.snapshot', commit: 'abc', files: 1 },
+      workingPlan: null,
       undoResult: null,
       error: null,
     };
@@ -192,9 +273,9 @@ describe('restoreChatState', () => {
 
     expect(state.messages).toEqual([
       { role: 'user', content: '你好' },
-      { role: 'assistant', content: '你好，需要什么？', toolCalls: [] },
+      { role: 'assistant', content: '你好，需要什么？', toolCalls: [], turnId: 't1' },
       { role: 'user', content: '整理一下' },
-      { role: 'assistant', content: '整理好了', toolCalls: [] },
+      { role: 'assistant', content: '整理好了', toolCalls: [], turnId: 't2' },
     ]);
     expect(state.streaming).toBe(false);
     expect(state.pendingAction).toBeNull();
@@ -243,5 +324,84 @@ describe('restoreChatState', () => {
       turns: [{ turn_id: 't1', user: '   ', assistant: '' }],
     });
     expect(state.messages).toEqual([]);
+  });
+});
+
+describe('turn id binding', () => {
+  function assistantState(): ChatState {
+    let state = initialChatState();
+    state = addUserMessage(state, '帮我查一下');
+    state = applyEvent(state, { delta: '答案是' });
+    return state;
+  }
+
+  it('binds the turn id from the terminal snapshot to the reply bubble', () => {
+    const state = applyEvent(assistantState(), {
+      type: 'ark.snapshot',
+      commit: null,
+      files: 0,
+      turn_id: 'turn-1',
+    });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ turnId: 'turn-1' });
+  });
+
+  it('does not bind while the last message is the user prompt (ark.session arrives first)', () => {
+    let state = addUserMessage(initialChatState(), '你好');
+    state = applyEvent(state, { type: 'ark.session', session_id: 's1', thread: null, turn_id: 'turn-2' });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ role: 'user' });
+
+    // The reply the turn then writes picks the id up from the terminal snapshot.
+    state = applyEvent(state, { delta: '你好' });
+    state = applyEvent(state, { type: 'ark.snapshot', commit: null, files: 0, turn_id: 'turn-2' });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ turnId: 'turn-2' });
+  });
+
+  it('binds from ark.error too, so a failed turn still names its turn', () => {
+    const state = applyEvent(assistantState(), {
+      type: 'ark.error',
+      code: 'model',
+      message: 'boom',
+      turn_id: 'turn-3',
+    });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({ turnId: 'turn-3' });
+  });
+
+  it('binds only once: a later event with the same id leaves the message untouched', () => {
+    const bound = applyEvent(assistantState(), {
+      type: 'ark.snapshot',
+      commit: null,
+      files: 0,
+      turn_id: 'turn-1',
+    });
+    const again = applyEvent(bound, {
+      type: 'ark.snapshot',
+      commit: null,
+      files: 0,
+      turn_id: 'turn-1',
+    });
+    expect(again.messages[again.messages.length - 1]).toBe(bound.messages[bound.messages.length - 1]);
+  });
+});
+
+describe('ark.steer and the composer route', () => {
+  it('renders an interjection as a user message; the next chunks start a fresh bubble', () => {
+    let state = initialChatState();
+    state = applyEvent(state, { delta: '先看这一部分…' });
+    state = applyEvent(state, { type: 'ark.steer', message: '优先看 spec 目录', turn_id: 't1' });
+    expect(state.messages[state.messages.length - 1]).toEqual({ role: 'user', content: '优先看 spec 目录' });
+    state = applyEvent(state, { delta: '收到，改看 spec。' });
+    expect(state.messages[state.messages.length - 1]).toMatchObject({
+      role: 'assistant',
+      content: '收到，改看 spec。',
+    });
+    expect(state.messages[state.messages.length - 2]).toEqual({ role: 'user', content: '优先看 spec 目录' });
+  });
+
+  it('routes the composer: empty is none, idle text sends, running text steers', () => {
+    expect(composerAction(false, '')).toBe('none');
+    expect(composerAction(false, '   ')).toBe('none');
+    expect(composerAction(false, '查一下')).toBe('send');
+    expect(composerAction(true, '')).toBe('none');
+    expect(composerAction(true, '先别写文件')).toBe('steer');
   });
 });

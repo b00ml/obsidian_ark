@@ -100,7 +100,8 @@ class ArkServer:
         """Whether `pid` is still a running process (Windows: `tasklist`, elsewhere: `os.kill(0)`)."""
         if sys.platform == "win32":
             out = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, encoding="utf-8", check=False
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
             ).stdout
             return str(pid) in out
         try:
@@ -261,6 +262,9 @@ class FakeModel:
         self.status = 200
         self.hang = False
         self.tokens = 100
+        # Redaction tests only: when True, an error response embeds the request's
+        # Authorization header, so a test can prove the key never reaches the output.
+        self.echo_auth = False
         self.release = threading.Event()
         self.script: list[dict] = []
         self._script_index = 0
@@ -274,14 +278,17 @@ class FakeModel:
                     model.release.wait(120)
                     return
                 if model.status != 200:
+                    message = "fake failure"
+                    if model.echo_auth:
+                        message = f"{message} auth={self.headers.get('Authorization')}"
                     if body.get("stream"):
                         self.send_response(model.status)
                         self.send_header("Content-Type", "text/event-stream")
                         self.end_headers()
-                        error_payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                        error_payload = {"error": {"message": message, "type": "fake_error"}}
                         self.wfile.write(f"data: {json.dumps(error_payload)}\n\n".encode())
                     else:
-                        payload = {"error": {"message": "fake failure", "type": "fake_error"}}
+                        payload = {"error": {"message": message, "type": "fake_error"}}
                         data = json.dumps(payload).encode()
                         self.send_response(model.status)
                         self.send_header("Content-Type", "application/json")
@@ -417,3 +424,20 @@ def offline_model_costs(monkeypatch):
     timing-sensitive failure. The agent-side fixtures pin the same variable for the same reason.
     """
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+
+@pytest.fixture(autouse=True)
+def isolated_process_env():
+    """Keep each test's process environment to itself.
+
+    The CLI tests drive `ark doctor` in-process, and a probe loads the vault's `.env`
+    straight into `os.environ` (`setdefault`, no undo — right for a one-shot command,
+    wrong for a shared pytest worker). Without a snapshot, the doctor suite's marker API
+    key stayed in the worker and later tests asserting the exact Authorization header
+    saw it. Snapshot and restore around every test, so no in-process CLI run can write
+    into a neighbour's environment.
+    """
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)

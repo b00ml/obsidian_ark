@@ -22,7 +22,11 @@ Shape (trace_version 1)::
                          "success": true, "result": "...", "result_chars": 0,
                          "truncated": false, "duration_ms": 0}]}
       ],
-      "confirmations": [{"tool": "...", "decision": "approve"}],
+      "confirmations": [{"tool": "...", "decision": "approve", "reason": "why, when given"}],
+      "steers": [{"message": "a user interjection that joined mid-turn", "at": "..."}],
+      "failovers": [{"failed_model": "openai/a", "category": "rate_limit", "detail": "...",
+                     "next_model": "openai/b", "at": "..."}],
+      "compaction": {"status": "compacted", "replaced_messages": 0, "summary_chars": 0, "at": "..."},
       "outcome": {"commit": "...", "changed_paths": [...], "git_head": "...", "stop_reason": "completed"},
       "totals": {"input_tokens": 0, "output_tokens": 0, "model_calls": 0, "tool_calls": 0},
       "stop_reason": "completed",
@@ -96,7 +100,10 @@ class TraceRecorder:
             "prompt": {"messages": []},
             "steps": [],
             "confirmations": [],
+            "steers": [],
+            "failovers": [],
             "outcome": None,
+            "compaction": None,
             "totals": {
                 "input_tokens": 0,
                 "output_tokens": 0,
@@ -145,9 +152,27 @@ class TraceRecorder:
 
     # ----------------------------------------------------------------- events
 
-    def begin(self, *, messages: list[dict], model_name: str, max_steps: int) -> None:
-        """Record the turn's input."""
-        self._doc["model"] = {"name": model_name, "max_steps": max_steps}
+    def begin(
+        self,
+        *,
+        messages: list[dict],
+        model_name: str,
+        max_steps: int,
+        requested_tier: str | None = None,
+        fallback: bool | None = None,
+    ) -> None:
+        """Record the turn's input.
+
+        The model block names what actually served, not only what is configured:
+        `requested_tier` is what the client asked for and `fallback` whether the
+        requested tier had no model and chat stepped in (ticket 01's tier routing).
+        """
+        model = {"name": model_name, "max_steps": max_steps}
+        if requested_tier is not None:
+            model["requested_tier"] = requested_tier
+        if fallback is not None:
+            model["fallback"] = fallback
+        self._doc["model"] = model
         self._doc["prompt"] = {"messages": self._clean(messages)}
         self.flush()
 
@@ -163,12 +188,15 @@ class TraceRecorder:
         tool_calls: list[dict] | None = None,
         view: list[dict] | None = None,
         projection: dict | None = None,
+        model: str | None = None,
     ) -> dict:
         """Append one model call and return its step record for tool results.
 
         `view` is the projection this request actually carried (design §6.1 — the trace's job is
         to show what the model saw, not what the buffer held). `projection` is the account of what
-        changed on the way: folded stubs, navigation headers, per-message sizes.
+        changed on the way: folded stubs, navigation headers, per-message sizes. `model` names
+        the candidate that actually served the step, which pre-first-delta failover may have
+        moved off the route the turn began on (spec §6).
         """
         step = {
             "round": round,
@@ -192,12 +220,15 @@ class TraceRecorder:
                 for call in (tool_calls or [])
             ],
         }
+        if model:
+            step["model"] = model
         if view is not None:
             step["view"] = self._clean(view)
         if projection is not None:
             step["projection"] = self._clean(
                 {
                     "system_chars": projection.get("system_chars", 0),
+                    "workbench": projection.get("workbench", False),
                     "messages": projection.get("messages", []),
                     "folded": projection.get("folded", []),
                     "navigated": projection.get("navigated", []),
@@ -252,10 +283,49 @@ class TraceRecorder:
         self._doc["totals"]["tool_calls"] += 1
         self.flush()
 
-    def confirmation(self, *, tool: str, decision: str) -> None:
-        self._doc["confirmations"].append(
-            {"tool": tool, "decision": decision, "at": utc_now()}
-        )
+    def confirmation(self, *, tool: str, decision: str, reason: str | None = None) -> None:
+        entry = {"tool": tool, "decision": decision, "at": utc_now()}
+        if reason is not None:
+            entry["reason"] = reason
+        self._doc["confirmations"].append(entry)
+        self.flush()
+
+    def steer(self, message: str) -> None:
+        """Record one user interjection that joined the conversation mid-turn."""
+        self._doc["steers"].append({"message": self._clean(message), "at": utc_now()})
+        self.flush()
+
+    def failover(self, record: dict) -> None:
+        """Record one pre-first-delta failover switch: the failed candidate, its category, the successor.
+
+        The record comes from `ark_agent.failover` and is already redacted; it is cleaned
+        again here so the trace stays redacted even if a future caller passes raw text.
+        """
+        self._doc["failovers"].append(self._clean(record))
+        self.flush()
+
+    def compaction(
+        self,
+        status: str,
+        *,
+        reason: str | None = None,
+        model: str | None = None,
+        replaced_messages: int = 0,
+        summary_chars: int = 0,
+    ) -> None:
+        """One watermark-compaction outcome: `compacted`, `skipped`, `rejected_validation` or `failed`.
+
+        A `skipped` or failed attempt names why it did not run; a success names the model that
+        compressed and how much of the buffer it replaced. The original messages are evidence
+        either way — the record never carries the summary in place of them.
+        """
+        entry: dict = {"status": status, "replaced_messages": replaced_messages, "summary_chars": summary_chars}
+        if reason is not None:
+            entry["reason"] = self._clean(reason)
+        if model is not None:
+            entry["model"] = model
+        entry["at"] = utc_now()
+        self._doc["compaction"] = entry
         self.flush()
 
     def outcome(self, data: dict) -> None:

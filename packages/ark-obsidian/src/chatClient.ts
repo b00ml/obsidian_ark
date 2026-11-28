@@ -3,6 +3,8 @@
  * Parses standard `data: {...}` lines and `event: ark.*` lines.
  */
 
+import { parseTiers, type Tier } from './tiers';
+
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -15,20 +17,64 @@ export interface ChatRequest {
   ark?: {
     session_id?: string;
     thread?: string;
+    /** The workbench focus to burn after this one send: the active note and offered item cards. */
+    workbench?: WorkbenchFocus;
+    /** Which model tier serves this turn; the server falls back to chat when unconfigured. */
+    tier?: Tier;
   };
+}
+
+/** The note the user is looking at, as plain text fields; any field may be omitted. */
+export interface WorkbenchActiveNote {
+  path: string;
+  visible_range?: [number, number];
+  selection?: string;
+  open_annotations_count?: number;
+}
+
+/** One item card a plugin view offered to the chat composer (`ViewContext.attachToChat`). */
+export interface ChatAttachment {
+  kind: string;
+  id?: string;
+  path?: string;
+  title?: string;
+  snippet?: string;
+}
+
+export interface WorkbenchFocus {
+  active_note?: WorkbenchActiveNote;
+  attachments?: ChatAttachment[];
+}
+
+/** A note the turn's read-only tools touched; the server dedupes by path. */
+export interface NoteReference {
+  path: string;
+  title?: string;
+  section?: string;
 }
 
 export interface ArkSessionEvent {
   type: 'ark.session';
   session_id: string;
   thread: string | null;
+  /**
+   * This request's turn, announced before any text of the turn exists so the reply
+   * bubble can bind to it. Also on the terminal events.
+   */
+  turn_id?: string;
 }
 
 export interface ArkToolCallEvent {
   type: 'ark.tool_call';
   call_id: string;
   tool: string;
-  arguments: string;
+  /**
+   * The parsed arguments object the server sends — the same shape `ark.pending_action`
+   * carries, not a JSON string. Typed `unknown` so every reader renders it deliberately:
+   * declaring it `string` is what made the live trace throw `raw.trim is not a function`
+   * while the string-shaped fixtures stayed green.
+   */
+  arguments: unknown;
 }
 
 export interface ArkToolResultEvent {
@@ -49,10 +95,20 @@ export interface ArkPendingActionEvent {
   type: 'ark.pending_action';
   action_id: string;
   tool: string;
+  /** The turn this paused call belongs to, so the resumed stream can still be bound. */
+  turn_id?: string;
   /** A JSON object, the same shape `ark.tool_call` carries - not a pre-rendered string. */
   arguments?: unknown;
   /** One sentence describing what the call will do, when the server sends one. */
   summary?: string;
+}
+
+/** A user interjection the turn merged into its conversation between two tool batches. */
+export interface ArkSteerEvent {
+  type: 'ark.steer';
+  message: string;
+  /** The turn that consumed the interjection, when the server reports it. */
+  turn_id?: string;
 }
 
 export interface ArkSnapshotEvent {
@@ -60,20 +116,57 @@ export interface ArkSnapshotEvent {
   /** Which model step this snapshot closes; absent on the turn's final snapshot. */
   step?: number;
   session_id?: string;
+  /** The turn this snapshot belongs to; every snapshot of a turn carries it. */
+  turn_id?: string;
   /** How long that step's model call took. */
   duration_ms?: number;
   /** Tokens that step spent. */
   usage?: { prompt: number; completion: number };
   /** The whole turn's spend, on the final snapshot. */
   totals?: { input: number; output: number };
-  commit: string;
+  /** The snapshot to undo; null when the turn wrote nothing (the server sends null). */
+  commit: string | null;
   files: number;
 }
 
 export interface ArkErrorEvent {
   type: 'ark.error';
-  code: string;
-  message: string;
+  /**
+   * The wire carries TWO shapes for this event and the reader accepts both: budget and
+   * tool_indeterminate errors name themselves with `code` + `message`, while model and
+   * server failures travel as `error` + `category` (no `code`). Reading `message` alone
+   * made every model failure throw `undefined.trim` in the panel.
+   */
+  code?: string;
+  message?: string;
+  error?: string;
+  category?: string;
+  /** The turn that failed, when the error happened inside one. */
+  turn_id?: string;
+}
+
+/**
+ * Notes the turn's read-only tools have settled on, pushed as soon as they are known - before
+ * any body chunk. Each event carries only the paths not sent before; the panel dedupes again
+ * and renders one clickable chip per note above the streaming bubble's body.
+ */
+export interface ArkReferencesEvent {
+  type: 'ark.references';
+  references: NoteReference[];
+}
+
+/** One step of the working plan the model maintains with `ark_plan` during a turn. */
+export interface PlanStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'skipped';
+  /** Where the evidence lives, e.g. a note path with a line range. */
+  anchor?: string;
+}
+
+export interface ArkPlanEvent {
+  type: 'ark.plan';
+  /** The whole checklist after this update; an empty list means the plan was cleared. */
+  steps: PlanStep[];
 }
 
 export interface StreamChunk {
@@ -85,8 +178,11 @@ export type SSEEvent =
   | ArkToolCallEvent
   | ArkToolResultEvent
   | ArkPendingActionEvent
+  | ArkSteerEvent
   | ArkSnapshotEvent
   | ArkErrorEvent
+  | ArkReferencesEvent
+  | ArkPlanEvent
   | StreamChunk;
 
 interface ParsedLine {
@@ -215,13 +311,18 @@ export async function sendChatRequest(
 }
 
 /**
- * Send an action decision (approve/reject).
+ * Send an action decision (approve/reject), with the user's optional note.
+ *
+ * The note rides with the decision: on reject it is the reason the model reads, on approve it is
+ * appended to the tool's receipt. A blank note is omitted, so the request is exactly what it
+ * always was when the user typed nothing.
  */
 export async function sendActionDecision(
   baseUrl: string,
   token: string,
   actionId: string,
-  decision: 'approve' | 'reject'
+  decision: 'approve' | 'reject',
+  reason?: string
 ): Promise<ReadableStream<Uint8Array>> {
   const url = `${baseUrl}/v1/actions/${actionId}`;
   const res = await fetch(url, {
@@ -230,7 +331,7 @@ export async function sendActionDecision(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ decision }),
+    body: JSON.stringify({ decision, ...(reason ? { reason } : {}) }),
   });
 
   if (!res.ok) {
@@ -243,6 +344,33 @@ export async function sendActionDecision(
   }
 
   return res.body;
+}
+
+/**
+ * Send a mid-turn interjection (`steer`) to a session's active turn.
+ *
+ * The turn picks it up when the current tool batch settles; the stream is never cut. A 409 means
+ * there is nothing to steer - no such session, or its turn has already closed.
+ */
+export async function sendSteer(
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  message: string
+): Promise<{ status: string; position: number }> {
+  const url = `${baseUrl}/v1/sessions/${sessionId}/steer`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ message }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status}: ${text}`);
+  }
+
+  return res.json();
 }
 
 /**
@@ -402,6 +530,88 @@ export async function probeConnection(
     return 'unreachable';
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** One rating the user left on a finished chat turn. */
+export interface TurnFeedbackRecord {
+  turn_id: string;
+  rating: 'up' | 'down';
+  /** The complaint class the user picked, when they picked one. */
+  category?: string | null;
+  /** The user's own words, when they wrote any. */
+  reason?: string | null;
+  session_id?: string | null;
+  recorded_at: string;
+  /** The turn's trace file, vault-relative, or null when none exists. */
+  trace_path?: string | null;
+}
+
+export interface TurnFeedbackInput {
+  rating: 'up' | 'down';
+  category?: string;
+  reason?: string;
+  session_id?: string;
+}
+
+/**
+ * Rate a finished turn.
+ *
+ * The record lands in the vault's local `.ark/turn-feedback.jsonl` sidecar - never in the
+ * vault Git worktree and never in Core's long-term-memory log `ark/feedback.jsonl`.
+ */
+export async function sendTurnFeedback(
+  baseUrl: string,
+  token: string,
+  turnId: string,
+  input: TurnFeedbackInput
+): Promise<TurnFeedbackRecord> {
+  const res = await fetch(`${baseUrl}/v1/turns/${encodeURIComponent(turnId)}/feedback`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
+  return res.json();
+}
+
+/** Recent turn feedback, newest first; `rating` filters, `limit` caps. */
+export async function listTurnFeedback(
+  baseUrl: string,
+  token: string,
+  options: { limit?: number; rating?: 'up' | 'down' } = {}
+): Promise<TurnFeedbackRecord[]> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set('limit', String(options.limit));
+  if (options.rating !== undefined) params.set('rating', options.rating);
+  const query = params.toString();
+  const res = await fetch(`${baseUrl}/v1/turns/feedback${query ? `?${query}` : ''}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${await res.text()}`);
+  }
+  const body = (await res.json()) as { data?: TurnFeedbackRecord[] };
+  return body.data ?? [];
+}
+
+/**
+ * The tiers the server can serve, for the panel's selector.
+ *
+ * Any failure is the default pair, never an error: a selector that cannot load must not
+ * block the chat.
+ */
+export async function fetchModelTiers(baseUrl: string, token: string): Promise<Tier[]> {
+  try {
+    const res = await fetch(`${baseUrl.trim().replace(/\/+$/, '')}/v1/models`, {
+      headers: authHeaders(token),
+    });
+    if (!res.ok) return parseTiers({});
+    return parseTiers(await res.json());
+  } catch {
+    return parseTiers({});
   }
 }
 

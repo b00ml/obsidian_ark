@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage, ToolCall } from '../chatModel';
 import { ChatPanel, NEW_MESSAGE_CLASS, isAssistantMessage, shouldAnimate } from '../chatPanel';
+import type { NoteReference } from '../chatClient';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 const doc = dom.window.document;
@@ -14,13 +15,15 @@ function makePanel() {
   const renderMarkdown = vi.fn();
   const linkify = vi.fn();
   const toggleToolCall = vi.fn<(callId: string) => ToolCall | undefined>();
-  const panel = new ChatPanel({ renderMarkdown, linkify, toggleToolCall });
+  const openNote = vi.fn();
+  const renderTurnFeedback = vi.fn();
+  const panel = new ChatPanel({ renderMarkdown, linkify, toggleToolCall, openNote, renderTurnFeedback });
   panel.mount(root);
-  return { root, panel, renderMarkdown, linkify, toggleToolCall };
+  return { root, panel, renderMarkdown, linkify, toggleToolCall, openNote, renderTurnFeedback };
 }
 
-function assistant(content: string, toolCalls: ToolCall[] = []): AssistantMessage {
-  return { role: 'assistant', content, toolCalls };
+function assistant(content: string, toolCalls: ToolCall[] = [], references?: NoteReference[]): AssistantMessage {
+  return { role: 'assistant', content, toolCalls, ...(references ? { references } : {}) };
 }
 
 function countNodes(el: HTMLElement): number {
@@ -231,7 +234,10 @@ describe('the trace', () => {
 
     expect(toggleToolCall).toHaveBeenCalledWith('c1');
     const step = msgEl.querySelector('.ark-trace-step')!;
-    expect(step.querySelector('.ark-trace-step-args')?.textContent).toBe('{"query":"三体"}');
+    // The expanded view runs the arguments through the same normalizer as the collapsed
+    // header: the wire shape is a parsed object, and the old raw-JSON dump showed live
+    // users "[object Object]".
+    expect(step.querySelector('.ark-trace-step-args')?.textContent).toBe('query=三体');
     expect(step.querySelector('.ark-trace-step-result')?.textContent).toBe('3 notes');
   });
 
@@ -306,6 +312,67 @@ describe('the trace', () => {
   });
 });
 
+describe('reference chips', () => {
+  const refs: NoteReference[] = [
+    { path: 'notes/a.md', title: 'A', section: 'notes/a.md > ## 背景' },
+    { path: 'notes/b.md' },
+  ];
+
+  it('renders the chips above the body, dedupes by path and opens the note on click', () => {
+    const { root, panel, openNote } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addReferences([refs[0], refs[0]]);
+    panel.addReferences([refs[1]]);
+
+    const strip = msgEl.querySelector('.ark-references')!;
+    const chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(2);
+    // Above the body, inside the same bubble: nothing else on screen moved.
+    expect(strip.nextElementSibling?.classList.contains('ark-message-content')).toBe(true);
+    expect(root.children).toHaveLength(1);
+    expect(chips[0]!.textContent).toBe('A');
+    expect(chips[0]!.getAttribute('title')).toBe('notes/a.md · notes/a.md > ## 背景');
+    expect(chips[1]!.textContent).toBe('notes/b.md');
+    chips[1]!.click();
+    expect(openNote).toHaveBeenCalledWith('notes/b.md');
+  });
+
+  it('survives the turn ending: the markdown render touches only the body', () => {
+    const { panel, renderMarkdown } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addReferences(refs);
+    panel.appendDelta('结论。');
+    panel.finishTurn();
+
+    expect(renderMarkdown).toHaveBeenCalled();
+    expect(msgEl.querySelectorAll('.ark-reference-chip')).toHaveLength(2);
+  });
+
+  it('keeps appending tokens into the same text node while chips arrive between them', () => {
+    const { root, panel } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true });
+    panel.appendDelta('hi ');
+    const before = countNodes(root);
+
+    panel.addReferences(refs);
+    panel.appendDelta('world');
+
+    expect(panel.liveText).toBe('hi world');
+    expect(countNodes(root)).toBe(before + 3); // the strip and two chips, nothing else
+  });
+
+  it('redraws the chips of a rebuilt bubble and still dedupes', () => {
+    const { panel, openNote } = makePanel();
+    const msgEl = panel.appendMessage(assistant('答案', [], refs), { animate: false })!;
+
+    expect(msgEl.querySelectorAll('.ark-reference-chip')).toHaveLength(2);
+    panel.addReferences(refs);
+    expect(msgEl.querySelectorAll('.ark-reference-chip')).toHaveLength(2);
+    (msgEl.querySelector('.ark-reference-chip') as HTMLElement).click();
+    expect(openNote).toHaveBeenCalledWith('notes/a.md');
+  });
+});
+
 describe('mount / finishTurn', () => {
   it('keeps the seen count across a rebuild so old bubbles do not fade again', () => {
     const { root, panel } = makePanel();
@@ -373,5 +440,96 @@ describe('mount / finishTurn', () => {
     panel.appendMessage(assistant(''), { animate: true, live: true });
     panel.finishTurn();
     expect(() => panel.appendDelta('late')).not.toThrow();
+  });
+});
+
+describe('turn feedback bar', () => {
+  function assistantWithTurn(content: string, turnId?: string): AssistantMessage {
+    return turnId === undefined
+      ? assistant(content)
+      : { role: 'assistant', content, toolCalls: [], turnId };
+  }
+
+  it('renders the rating bar for a finished bubble that carries a turn id', () => {
+    const { root, panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('回答', 'turn-1'), { animate: false });
+
+    expect(renderTurnFeedback).toHaveBeenCalledTimes(1);
+    const [container, turnId] = renderTurnFeedback.mock.calls[0]!;
+    expect(turnId).toBe('turn-1');
+    expect((container as HTMLElement).className).toBe('ark-turn-feedback-slot');
+    expect(root.querySelector('.ark-turn-feedback-slot')).not.toBeNull();
+  });
+
+  it('renders no rating bar while the turn id is unknown', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistant('回答'), { animate: false });
+    expect(renderTurnFeedback).not.toHaveBeenCalled();
+  });
+
+  it('does not rate a bubble that is still streaming', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('', 'turn-1'), { animate: true, live: true });
+    panel.appendDelta('正在写');
+    expect(renderTurnFeedback).not.toHaveBeenCalled();
+  });
+
+  it('attaches the bar once the live turn finishes, and never twice', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('', 'turn-1'), { animate: true, live: true });
+    panel.appendDelta('回答完');
+    panel.finishTurn();
+
+    panel.attachFeedback('turn-1');
+    panel.attachFeedback('turn-1');
+
+    expect(renderTurnFeedback).toHaveBeenCalledTimes(1);
+    expect(renderTurnFeedback.mock.calls[0]![1]).toBe('turn-1');
+  });
+
+  it('keeps one bar per turn across different turns', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.appendMessage(assistantWithTurn('第一条', 'turn-1'), { animate: false });
+    panel.appendMessage({ role: 'user', content: '下一个问题' }, { animate: false });
+    panel.appendMessage(assistantWithTurn('第二条', 'turn-2'), { animate: false });
+
+    expect(renderTurnFeedback).toHaveBeenCalledTimes(2);
+    expect(renderTurnFeedback.mock.calls.map((call) => call[1])).toEqual(['turn-1', 'turn-2']);
+  });
+
+  it('attaches nothing when there is no message on screen', () => {
+    const { panel, renderTurnFeedback } = makePanel();
+    panel.attachFeedback('turn-1');
+    expect(renderTurnFeedback).not.toHaveBeenCalled();
+  });
+});
+
+describe('reference chip cap', () => {
+  it('shows the cap, collapses the rest behind +N, and expands on click', () => {
+    const { panel, openNote } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    const many: NoteReference[] = Array.from({ length: 12 }, (_, i) => ({ path: `notes/n${i}.md`, title: `N${i}` }));
+    panel.addReferences(many);
+    const strip = doc.querySelector('.ark-references')!;
+    let chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(9); // 8 notes + the expander
+    expect(chips[7]!.textContent).toBe('N7');
+    expect(chips[8]!.textContent).toBe('+4 更多');
+    (chips[8] as HTMLElement).click();
+    chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(12);
+    (chips[11] as HTMLElement).click();
+    expect(openNote).toHaveBeenCalledWith('notes/n11.md');
+  });
+
+  it('keeps counting across batches: a second batch past the cap joins the expander', () => {
+    const { panel } = makePanel();
+    panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addReferences(Array.from({ length: 8 }, (_, i) => ({ path: `notes/a${i}.md` })));
+    panel.addReferences(Array.from({ length: 3 }, (_, i) => ({ path: `notes/b${i}.md` })));
+    const strip = doc.querySelector('.ark-references')!;
+    const chips = strip.querySelectorAll('button');
+    expect(chips).toHaveLength(9); // 8 notes + one expander
+    expect(chips[8]!.textContent).toBe('+3 更多');
   });
 });
