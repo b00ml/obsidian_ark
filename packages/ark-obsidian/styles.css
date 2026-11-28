@@ -240,6 +240,20 @@ body {
   gap: var(--ark-space-2);
 }
 
+.ark-tier {
+  flex: none;
+}
+
+.ark-tier-select {
+  max-width: 64px;
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-muted);
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: 1px 4px;
+}
+
 .ark-conn {
   display: flex;
   align-items: center;

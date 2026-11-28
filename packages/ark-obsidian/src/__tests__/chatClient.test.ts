@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   chatFailureMessage,
+  fetchModelTiers,
   parseSSE,
   probeConnection,
   sendChatRequest,
@@ -168,6 +169,33 @@ describe('sendChatRequest', () => {
     await expect(
       sendChatRequest('http://localhost:8650', 'token', { model: 'deepseek-flash', messages: [], stream: true }),
     ).rejects.toThrow('未配置对话模型');
+  });
+});
+
+describe('fetchModelTiers', () => {
+  it('parses the tiers out of a /v1/models response', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        object: 'list',
+        data: [{ id: 'fake-chat' }],
+        tiers: ['auto', 'chat', 'fast', 'deep'],
+      }),
+    });
+
+    const tiers = await fetchModelTiers('http://localhost:8650', 'token');
+
+    expect(tiers).toEqual(['auto', 'chat', 'fast', 'deep']);
+  });
+
+  it('degrades to the default pair on any failure, never blocking the chat', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new Error('down'));
+
+    expect(await fetchModelTiers('http://localhost:8650', 'token')).toEqual(['auto', 'chat']);
+
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404 });
+
+    expect(await fetchModelTiers('http://localhost:8650', 'token')).toEqual(['auto', 'chat']);
   });
 });
 
