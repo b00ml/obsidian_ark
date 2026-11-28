@@ -32,3 +32,8 @@ jsdom/Node 与真实 Chromium 的行为差距，测试全绿也可能真机炸�
 - 前端：jsdom 测不出真机行为（见 jsdom 盲区清单）——部署后按 `docs/agents/deploy-checklist.md` 走真机验收，不把 DOM 测试全绿记为真机通过。
 - 后端：测试环境（干净 Vault、固定时钟）与生产（真实数据、墙钟、旧进程）的差距可能让测试绿而生产失效——部署后核对启动行代码哈希，确认新代码真的在跑。
 - **有实现无测试的纯函数模块 = 未验证**，与「没测试的界面层」同罪：模块自身可测不等于被测过。真实案例（2026-11-29）：模型配置写入器的替换路径从未被测，正则转义陷阱静默存活到用户第一次真实保存才炸。审查 diff 时对新模块问一句「它的替换/幂等路径有测试吗」，没有就要求补上再合入。
+
+## Spec 3a 新增门禁检查（2026-11-29 起）
+
+- **契约门禁（前后端单源 Schema）**：diff 里任何 `/v1/*` 请求/响应形状或 `ark.*` SSE 事件的字段、必填集、枚举值改动（包括只改一个字段名），必须同步重导出并提交 `packages/ark-agent/contract.schema.json`（`python -m uv run --all-packages --group dev python -m ark_agent.contract_snapshot`），并让前端 SSE 联合类型/解析器/归约器同步。核对方法：改完后跑 `pytest packages/ark-agent/tests/test_contract.py -q` 与 `npm test`（ark-obsidian）——两者都必须绿；任何一侧红都说明快照或前端类型漂移，按硬违规处理，不许靠改测试断言来"修绿"。
+- **真实浏览器视觉验收（jsdom 盲区补口）**：凡涉及 `ark-ui` 原语、`ark-obsidian` 样式或主题 token 的视觉/布局改动，jsdom 测试全绿**不算**视觉验收。核对方法：`cd packages/ark-ui && npm run harness`，在真实 Chromium 打开 `harness/static/index.html`（离线），逐项核对 `DESIGN.md`：4px 栅格对齐、无盒套盒嵌套边框、无文字异常换行/截断/重叠、`scrollWidth` 无越出容器的水平溢出、焦点环可见、次要操作 hover/focus-within 显隐——浅/深色、4 种主题预设（host/neutral/paper/contrast）、强调色开/关、宽 900px 与窄 320px 各过一遍。截图入档，缺陷修完重拍。

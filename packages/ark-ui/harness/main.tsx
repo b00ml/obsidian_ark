@@ -1,0 +1,339 @@
+/**
+ * Static visual harness for the ark-ui primitives (see the Spec 3a ticket 06 and DESIGN.md §6).
+ *
+ * One page mounts every shared primitive in its real production container context (`.ark-history`
+ * / `.ark-memory` / `.ark-chat-view`, which supply the button-reset cascade the plugin stylesheet
+ * assumes), with one-click toggles for the host-like root's light/dark mode, the four theme
+ * presets, the accent override and the wide/narrow preview width. The stylesheet is concatenated
+ * by `build.mjs` in the same cascade order the deployed plugin sees — nothing here restyles a
+ * primitive; every ark-class rule comes from the production stylesheets.
+ *
+ * Build + open: `npm run harness` in `packages/ark-ui`, then open `harness/static/index.html`
+ * (offline, file:// or any static server, zero network).
+ */
+
+import {
+  ACCENT_PALETTE,
+  ActionConfirmBox,
+  EmptyState,
+  FilterBar,
+  SplitDiffView,
+  StatusBadge,
+  THEME_PRESETS,
+  applyTheme,
+  render,
+  type ActionConfirmAction,
+  type ActionConfirmState,
+  type ArkThemePreset,
+} from '../src/index';
+import { useEffect, useRef, useState } from 'preact/hooks';
+
+/* ------------------------------------------------------------------ fixtures -- */
+
+/** CJK + Latin mixed single-file unified diff: a two-character CJK edit must highlight only the
+ * changed characters, never the whole paragraph. */
+const CJK_LATIN_DIFF = [
+  'diff --git a/阅读笔记/深度工作.md b/阅读笔记/深度工作.md',
+  '--- a/阅读笔记/深度工作.md',
+  '+++ b/阅读笔记/深度工作.md',
+  '@@ -1,6 +1,8 @@',
+  ' 深度工作的敌人不是外部的干扰，而是内部的随意。',
+  '-每天早上我会先查看邮件，然后再决定今天要做什么，这样的安排看似灵活，实则让注意力被切割得支离破碎。',
+  '+每天早上我会先写下今天最重要的三件事，再开始工作；邮件统一放到午后集中处理。',
+  ' 这种节奏坚持了两周之后，我明显感觉到下午的疲惫感减轻了。',
+  '-专注是一种可以训练的技能，而不是天赋。',
+  '+专注是一种可以刻意训练的技能，而不是天生固定的天赋。',
+  '-The point is not to heroically will yourself into focus, but to design an environment where focus is the default.',
+  '+The point is not to heroically will yourself into focus; design the environment so focus is the default.',
+  '+The environment carries most of the work; motivation only gets you through the first few minutes.',
+].join('\n');
+
+/** Multi-file structured input: one modified, one added, one deleted file. */
+const MULTI_FILES = [
+  {
+    path: '项目/周报.md',
+    before: '# 周报\n\n- 完成历史页对比视图\n- 修复流式渲染的竞态问题\n- 下周：开始批注数据模型设计\n',
+    after: '# 周报\n\n- 完成历史页对比视图\n- 修复流式渲染的竞态问题\n- 补充前后端契约快照测试\n- 下周：开始批注数据模型设计\n',
+  },
+  {
+    path: '项目/契约记录.md',
+    after: '# 契约记录\n\nark.failover 已纳入前端联合类型。\n',
+  },
+  {
+    path: '草稿/废弃方案.md',
+    before: '旧的对比方案，纯文本 pre 渲染。\n已废弃，留档。\n',
+  },
+];
+
+const PENDING_WRITE: ActionConfirmAction = {
+  action_id: 'act-write-001',
+  tool: 'write_note',
+  summary: '将「深度工作」的读书笔记写入 vault：笔记/深度工作.md（覆盖现有 12 段内容）',
+  arguments: {
+    path: '笔记/深度工作.md',
+    mode: 'overwrite',
+    content: '# 深度工作\n\n深度工作的敌人不是外部的干扰，而是内部的随意。每天早上我会先写下今天最重要的三件事……',
+  },
+};
+
+const PENDING_COMPLEX: ActionConfirmAction = {
+  action_id: 'act-complex-002',
+  tool: 'search_replace',
+  summary: '对 3 个文件执行批量替换（共 4 处，含跨行匹配）',
+  arguments: {
+    edits: [
+      { file: '笔记/深度工作.md', before: '看似灵活', after: '看似自由', multiline: false },
+      { file: '笔记/深度工作.md', before: '注意力被切割', after: '注意力被切碎', multiline: false },
+      {
+        file: '项目/周报.md',
+        before: '完成历史页\n对比视图',
+        after: '完成历史页的\n对比视图',
+        multiline: true,
+      },
+    ],
+    options: { caseSensitive: false, backup: true, encoding: 'utf-8' },
+  },
+};
+
+/** A broken frame: arguments arrive as plain junk text, no summary at all. */
+const PENDING_MALFORMED: ActionConfirmAction = {
+  action_id: 'act-malformed-003',
+  tool: 'web_fetch',
+  arguments: 'url=https://example.com/paper &timeout=30s <<<legacy frame>>>',
+};
+
+const DECIDED_APPROVED: ActionConfirmAction = {
+  action_id: 'act-approved-004',
+  tool: 'write_note',
+  state: 'approved',
+  summary: '将「深度工作」的读书笔记写入 vault：笔记/深度工作.md',
+  arguments: { path: '笔记/深度工作.md', mode: 'append' },
+};
+
+const DECIDED_REJECTED: ActionConfirmAction = {
+  action_id: 'act-rejected-005',
+  tool: 'delete_note',
+  state: 'rejected',
+  summary: '删除草稿：草稿/废弃方案.md',
+  arguments: { path: '草稿/废弃方案.md' },
+};
+
+const FILTER_SEGMENTS = [
+  { value: 'all', label: '全部', count: 12 },
+  { value: 'confirmed', label: '已确认', count: 8 },
+  { value: 'pending', label: '待复核', count: 3 },
+  { value: 'failed', label: '失败', count: 1 },
+];
+
+/* ------------------------------------------------------------------- demos -- */
+
+/** ActionConfirmBox with a working decision flow: clicking updates the card like the host does. */
+function ConfirmDemo({ initial }: { initial: ActionConfirmAction }) {
+  const [action, setAction] = useState<ActionConfirmAction>(initial);
+  return (
+    <ActionConfirmBox
+      action={action}
+      onApprove={(id) => setAction((current) => ({ ...current, action_id: id, state: 'approved' as ActionConfirmState }))}
+      onReject={(id) => setAction((current) => ({ ...current, action_id: id, state: 'rejected' as ActionConfirmState }))}
+    />
+  );
+}
+
+/** FilterBar with working segments + search state. */
+function FilterDemo() {
+  const [segment, setSegment] = useState('all');
+  const [text, setText] = useState('');
+  return (
+    <FilterBar
+      label="按状态筛选"
+      segments={FILTER_SEGMENTS}
+      activeSegment={segment}
+      onSegmentChange={setSegment}
+      searchText={text}
+      onSearchChange={setText}
+      searchPlaceholder="搜索快照路径…"
+      actions={
+        <button type="button" class="ark-btn" onClick={() => { setSegment('all'); setText(''); }}>
+          清除
+        </button>
+      }
+    />
+  );
+}
+
+const PENCIL_ICON = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+  </svg>
+);
+
+const TRASH_ICON = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z" />
+  </svg>
+);
+
+/** The host's hover-reveal row pattern (sessions drawer), exercising the production classes:
+ * secondary actions are opacity-0 + pointer-events-none until row hover / focus-within. */
+function SessionRowsDemo() {
+  return (
+    <div>
+      <div class="ark-session-row ark-session-row-active">
+        <button type="button" class="ark-session-main">
+          <span class="ark-session-title">深度工作读书笔记</span>
+          <span class="ark-session-meta">3 小时前 · 12 条消息</span>
+        </button>
+        <div class="ark-session-actions">
+          <button type="button" class="ark-icon-btn" aria-label="重命名会话">{PENCIL_ICON}</button>
+          <button type="button" class="ark-icon-btn ark-icon-btn-danger" aria-label="删除会话">{TRASH_ICON}</button>
+        </div>
+      </div>
+      <div class="ark-session-row">
+        <button type="button" class="ark-session-main">
+          <span class="ark-session-title">契约快照字段核对</span>
+          <span class="ark-session-meta">昨天 · 5 条消息</span>
+        </button>
+        <div class="ark-session-actions">
+          <button type="button" class="ark-icon-btn" aria-label="重命名会话">{PENCIL_ICON}</button>
+          <button type="button" class="ark-icon-btn ark-icon-btn-danger" aria-label="删除会话">{TRASH_ICON}</button>
+        </div>
+      </div>
+      <div class="ark-session-row">
+        <button type="button" class="ark-session-main">
+          <span class="ark-session-title">一条标题特别长的会话，用来核对悬停操作出现时标题不会被挤压换行或截断</span>
+          <span class="ark-session-meta">上周 · 41 条消息</span>
+        </button>
+        <div class="ark-session-actions">
+          <button type="button" class="ark-icon-btn" aria-label="重命名会话">{PENCIL_ICON}</button>
+          <button type="button" class="ark-icon-btn ark-icon-btn-danger" aria-label="删除会话">{TRASH_ICON}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ shell -- */
+
+type HostMode = 'light' | 'dark';
+
+function App() {
+  const [mode, setMode] = useState<HostMode>('light');
+  const [preset, setPreset] = useState<ArkThemePreset>('host');
+  const [accent, setAccent] = useState<string | null>(null);
+  const [wide, setWide] = useState(true);
+  const previewRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    document.body.classList.toggle('theme-light', mode === 'light');
+    document.body.classList.toggle('theme-dark', mode === 'dark');
+  }, [mode]);
+
+  useEffect(() => {
+    if (previewRef.current) applyTheme(previewRef.current, { preset, accent });
+  }, [preset, accent]);
+
+  return (
+    <>
+      <header class="harness-bar">
+        <span>ark-ui 视觉验收工装</span>
+        <label>
+          宿主模式{' '}
+          <button type="button" aria-pressed={mode === 'dark'} onClick={() => setMode(mode === 'light' ? 'dark' : 'light')}>
+            {mode === 'light' ? '浅色' : '深色'}
+          </button>
+        </label>
+        <label>
+          主题预设{' '}
+          <select value={preset} onChange={(e) => setPreset((e.target as HTMLSelectElement).value as ArkThemePreset)}>
+            {THEME_PRESETS.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          强调色{' '}
+          <select value={accent ?? ''} onChange={(e) => setAccent((e.target as HTMLSelectElement).value || null)}>
+            <option value="">默认（无覆盖）</option>
+            {ACCENT_PALETTE.map((swatch) => (
+              <option key={swatch.value} value={swatch.value}>{swatch.label} {swatch.value}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          预览宽度{' '}
+          <button type="button" aria-pressed={!wide} onClick={() => setWide(!wide)}>
+            {wide ? '宽栏 900px' : '窄栏 320px'}
+          </button>
+        </label>
+      </header>
+
+      <div class="harness-stage">
+        <div ref={previewRef} class={`ark-preview ${wide ? 'ark-preview-wide' : 'ark-preview-narrow'}`}>
+          <div class="harness-section-title">SplitDiffView · 中英混排词级 diff（unified diff 输入）</div>
+          <div class="ark-history">
+            <SplitDiffView diff={CJK_LATIN_DIFF} />
+          </div>
+
+          <div class="harness-section-title">SplitDiffView · 多文件快照（结构化输入：修改 / 新增 / 删除）</div>
+          <div class="ark-history">
+            <SplitDiffView files={MULTI_FILES} />
+          </div>
+
+          <div class="harness-section-title">SplitDiffView · 空态 / 加载态 / 报错态</div>
+          <div class="ark-history">
+            <SplitDiffView diff="" />
+            <SplitDiffView loading />
+            <SplitDiffView error="快照 diff 拉取失败：服务未响应（演示错误文案）" />
+          </div>
+
+          <div class="harness-section-title">ActionConfirmBox · 待确认（对象参数 + 附言输入）</div>
+          <div class="ark-chat-view harness-panel-pad">
+            <ConfirmDemo initial={PENDING_WRITE} />
+          </div>
+
+          <div class="harness-section-title">ActionConfirmBox · 复杂参数与异常残帧（嵌套对象 / 纯文本参数 / 无摘要）</div>
+          <div class="ark-chat-view harness-panel-pad">
+            <ConfirmDemo initial={PENDING_COMPLEX} />
+            <ConfirmDemo initial={PENDING_MALFORMED} />
+          </div>
+
+          <div class="harness-section-title">ActionConfirmBox · 已决态（approved / rejected）</div>
+          <div class="ark-chat-view harness-panel-pad">
+            <ConfirmDemo initial={DECIDED_APPROVED} />
+            <ConfirmDemo initial={DECIDED_REJECTED} />
+          </div>
+
+          <div class="harness-section-title">FilterBar · 分段筛选 + 搜索 + 右侧动作槽</div>
+          <div class="ark-history">
+            <FilterDemo />
+          </div>
+
+          <div class="harness-section-title">StatusBadge · 五种色调 + EmptyState 恢复出口</div>
+          <div class="ark-memory">
+            <p>
+              <StatusBadge tone="success" label="已确认" />{' '}
+              <StatusBadge tone="warning" label="推断中" />{' '}
+              <StatusBadge tone="danger" label="失败" />{' '}
+              <StatusBadge tone="neutral" label="快照" />{' '}
+              <StatusBadge tone="accent" label="最新" />{' '}
+              <StatusBadge tone={'未知色调' as never} label="回退中性" />
+            </p>
+            <EmptyState
+              title="没有匹配的快照"
+              description="换个关键词，或清除当前筛选后重试。"
+              actionLabel="清除筛选"
+              onAction={() => {}}
+            />
+          </div>
+
+          <div class="harness-section-title">次要操作 hover 显隐（宿主会话行模式：悬停 / focus-within 出现）</div>
+          <div class="ark-chat-view harness-panel-pad">
+            <SessionRowsDemo />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+render(<App />, document.getElementById('app')!);

@@ -25,6 +25,19 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 3. **核对身份**：启动日志的 `plugins: ... code <hash>` 行，哈希必须等于 `git rev-parse --short HEAD`——不一致说明跑的还是旧代码，回去查为什么没替换。
 4. Obsidian 重载插件（设置 → 第三方插件 → ark 关闭再开启）。
 
+## Spec 3a（`ui-foundation-and-contract`）部署要点（2026-11-29 起）
+
+- **ark-ui 以 esbuild 相对导入打包进插件产物**：`packages/ark-obsidian/src/*.ts` 通过 `../../ark-ui/src/index` 桶导入共享原语（SplitDiffView、ActionConfirmBox、FilterBar、StatusBadge、EmptyState、主题控制器与唯一的 Preact 副本）。没有独立的 ark-ui npm 产物要部署——`npm run build` 一次全部进 `dist/main.js`；不要让任何宿主包直接 `import 'preact'`（第二份 Preact 实例会静默断掉事件处理）。
+- **`dist/styles.css` 由三段拼接**：`packages/ark-obsidian/styles.css`（宿主样式，含全部原语的宿主侧 CSS）之后由 esbuild 配置自动追加 `packages/ark-ui/src/tokens.css`（`--ark-*` 语义 token 与 `data-ark-theme` 主题预设块）和 `packages/ark-ui/src/splitDiff/splitDiff.css`（`ark-diff-*` 选择器）。改这三个文件任意一个都要重新 build 才会进 dist。
+- **契约快照门禁**：`packages/ark-agent/contract.schema.json` 是 `/v1/*` REST 形状与全部 10 种 `ark.*` SSE 事件的已提交权威快照（`.gitattributes` 锁 `eol=lf`，字节级比较）。凡是改了任何 `/v1/*` 或 `ark.*` 的字段/枚举，必须重新导出并提交快照：
+  ```bash
+  python -m uv run --all-packages --group dev python -m ark_agent.contract_snapshot
+  ```
+  否则后端测试（`packages/ark-agent/tests/test_contract.py` 的 live-export ≠ 快照字节比较）与前端契约测试（`packages/ark-obsidian` 的 `contractGate.test.ts` / `contractFlow.test.ts` / `fetchContract.test.ts`）**双双标红**——这是设计行为，不是要绕过的故障。
+- **静态视觉验收工装**（可选，不进插件产物）：`cd packages/ark-ui && npm run harness` 生成 `harness/static/`（index.html + bundle.js + harness.css），离线双击/静态服务器打开即可在真实 Chromium 里核对全部共享原语在浅/深色、4 种主题预设、强调色、宽/窄栏下的渲染。已提交的 `harness/static/` 可直接打开；改过 ark-ui / ark-obsidian 样式后需重跑 `npm run harness` 刷新。
+
+> 注：总施工任务书（v1.3）存放在**未纳入 git 的** `docs/notes/` 目录（`2026-11-26-master-action-plan.md`），本次 Spec 3a 收口未改动也未提交它；git 内的可追溯记录以本清单、`docs/ui-redesign.md` 与 `docs/design.md` 为准。
+
 ## 已知陷阱
 
 - **真实 vault 是数据目录，不是代码仓库**：部署与验收会碰到 `<vault>` 里的文件，而那里常有用户未提交的笔记编辑，**没有任何备份**。清理只删自己明确创建的路径；`git checkout -- .`、`reset --hard`、`git clean` 一律不用。真实案例（2026-11-26）：一次 `git checkout -- .` 丢了三篇笔记的未提交修改，无法恢复——`git status` 里明明列着它们，是命令的通配把用户的改动一起带走的。

@@ -469,6 +469,13 @@ body {
   font-size: var(--ark-text-sm);
 }
 
+/* The two-line row button keeps `height: auto` (see above); restated at `button.<class>`
+   specificity because Obsidian's own button rule pins `--input-height` one step above a bare
+   class — without this, the title line collapses again. */
+button.ark-session-main {
+  height: auto;
+}
+
 /* ------------------------------------------------------------ context bar -- */
 
 /* Three commands that only mean something for the open note sit next to its name, and the whole
@@ -927,6 +934,9 @@ body {
   font-weight: 600;
   color: var(--ark-text);
   line-height: 1.5;
+  /* Titles carry wire text (paths, long CJK+Latin mixes): break unbreakable runs instead of
+     painting past the card edge in a narrow sidebar. */
+  overflow-wrap: anywhere;
 }
 
 /* The tool id is the footnote: it matters when reporting a bug, not when deciding. */
@@ -934,6 +944,7 @@ body {
   font-family: var(--ark-font-mono);
   font-size: var(--ark-text-xs);
   color: var(--ark-text-faint);
+  overflow-wrap: anywhere;
 }
 
 .ark-pending-action-details > summary {
@@ -1638,6 +1649,110 @@ body {
   background: var(--ark-bg-sunken);
 }
 
+/* -------------------------------------------------- FilterBar & StatusBadge -- */
+
+/* FilterBar — the one row that narrows a list: segments, a search input, and the host's action
+   slot at the right end. Shared primitive (`ark-ui`); the host supplies the styles. */
+.ark-filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+  min-width: 0;
+}
+
+.ark-filterbar-segments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  min-width: 0;
+}
+
+.ark-filterbar-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+  height: 24px;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+.ark-filterbar-count {
+  min-width: var(--ark-space-4);
+  padding: 0 var(--ark-space-1);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-faint);
+  text-align: center;
+}
+
+.ark-filterbar-search {
+  height: 28px;
+  min-width: 0;
+  flex: 1 1 96px;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  color: var(--ark-text);
+  font-family: inherit;
+  font-size: var(--ark-text-sm);
+}
+
+.ark-filterbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-left: auto;
+}
+
+/* StatusBadge — a status word wearing a status colour, at low saturation (DESIGN.md §2: status
+   colours report status, they never decorate). Tint + text, no borders, no fills of their own. */
+.ark-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--ark-space-2);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ark-badge-success {
+  background: color-mix(in srgb, var(--ark-ok) 14%, transparent);
+  color: var(--ark-ok);
+}
+
+.ark-badge-warning {
+  background: color-mix(in srgb, var(--ark-warn) 14%, transparent);
+  color: var(--ark-warn);
+}
+
+.ark-badge-danger {
+  background: color-mix(in srgb, var(--ark-danger) 14%, transparent);
+  color: var(--ark-danger);
+}
+
+.ark-badge-neutral {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-muted);
+}
+
+.ark-badge-accent {
+  background: color-mix(in srgb, var(--ark-accent) 12%, transparent);
+  color: var(--ark-accent);
+}
+
 .ark-settings-panel .setting-item {
   border: none;
   padding: 0;
@@ -1743,6 +1858,7 @@ button.ark-btn-secondary:hover {
 }
 
 button.ark-empty-action {
+  height: 28px; /* restated: Obsidian's own button rule would pin --input-height (30px, off-grid) */
   background: var(--ark-bg);
   color: var(--ark-text);
 }
@@ -1770,6 +1886,50 @@ button.ark-filter-chip[aria-pressed='true'] {
 
 button.ark-filter-danger {
   color: var(--ark-danger);
+}
+
+/* FilterBar segments restate the reset at `button.<class>` specificity: they are not guaranteed
+   to be mounted under one of the four reset containers, and Obsidian's own `button:not(
+   .clickable-icon)` rule would otherwise paint them grey and stretch them to --input-height. */
+button.ark-filterbar-segment,
+button.ark-filterbar-segment:hover {
+  height: 24px;
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+}
+
+button.ark-filterbar-segment:hover {
+  border-color: var(--ark-text-faint);
+  color: var(--ark-text);
+}
+
+button.ark-filterbar-segment[aria-pressed='true'],
+button.ark-filterbar-segment[aria-pressed='true']:hover {
+  border-color: color-mix(in srgb, var(--ark-accent) 35%, var(--ark-border));
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg-raised));
+  color: var(--ark-text);
+}
+
+/* The search input rides Obsidian's native form styling in the host; the standalone shell and
+   the visual harness get the same shape restated at `input.<class>` specificity. */
+input.ark-filterbar-search {
+  height: 28px;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  color: var(--ark-text);
+}
+
+/* Icon buttons are 24px squares; Obsidian's own button rule would stretch them to
+   --input-height (30px, off-grid). The container resets handle background and colour; height
+   needs the same-specificity restatement. */
+button.ark-icon-btn {
+  height: 24px;
+  background: none;
+  box-shadow: none;
+  color: var(--ark-text-faint);
 }
 
 /* The confirmation card's approve is its one primary action: accent fill, restated at

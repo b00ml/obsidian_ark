@@ -149,4 +149,18 @@ describe('diffStructuredFiles', () => {
       { left: cell('context', '丁'), right: cell('context', '丁') },
     ]);
   });
+
+  it('does not turn one trailing newline into a phantom empty line row', () => {
+    const files = diffStructuredFiles([
+      { path: '旧稿.md', before: '旧的对比方案。\n已废弃。\n' },
+    ]);
+    expect(files[0].hunks[0].rows).toEqual([{ left: cell('del', '旧的对比方案。'), right: null }, { left: cell('del', '已废弃。'), right: null }]);
+
+    const rewritten = diffStructuredFiles([
+      { path: '笔记.md', before: '旧的一行\n', after: '新的一行\n' },
+    ]);
+    expect(rewritten[0].hunks[0].rows).toEqual([
+      { left: cell('del', '旧的一行'), right: cell('add', '新的一行') },
+    ]);
+  });
 });

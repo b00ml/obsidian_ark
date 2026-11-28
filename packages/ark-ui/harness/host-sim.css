@@ -1,0 +1,100 @@
+/*
+ * Harness-only simulation of the Obsidian host environment. Never shipped anywhere — the
+ * production plugin stylesheet is written to survive exactly the two things this file fakes:
+ *
+ *   1. Obsidian core variables (`--background-primary`, `--text-normal`, …) that the `--ark-*`
+ *      tokens point at, switching with `body.theme-light` / `body.theme-dark`;
+ *   2. Obsidian's own `button:not(.clickable-icon)` core rule that every plugin button must
+ *      fight (DESIGN.md §4): grey fill, `--input-height` height, a shadow, and an element-level
+ *      `--text-color` declaration — plus the plain form-field styling Obsidian gives inputs and
+ *      textareas.
+ *
+ * Cascade position: `build.mjs` concatenates this file BEFORE the plugin stylesheet, exactly
+ * like Obsidian loads app.css before a plugin's styles.css. Values follow the plugin's own
+ * documented fallbacks for the light host (its warm-paper palette) and Obsidian's default dark
+ * values for the dark host.
+ */
+
+.theme-light,
+.theme-dark {
+  --font-interface: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', sans-serif;
+  --font-monospace: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --input-height: 30px;
+  --input-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  --input-radius: 4px;
+}
+
+/* A realistic Obsidian light host: the warm paper palette the plugin's fallbacks document. */
+.theme-light {
+  --background-primary: #fffef9;
+  --background-primary-alt: #ffffff;
+  --background-secondary: #f7f5f0;
+  --background-modifier-border: #e2ded5;
+  --background-modifier-form-field: #ffffff;
+  --divider-color: #eae7df;
+  --text-normal: #2c2c2c;
+  --text-muted: #6b6760;
+  --text-faint: #a19d94;
+  --interactive-accent: #4f8a8b;
+  --text-on-accent: #ffffff;
+  --interactive-normal: #eae7df;
+  --color-green: #3f8f5f;
+  --color-yellow: #9a7b28;
+  --color-red: #b3462f;
+}
+
+/* A realistic Obsidian dark host: darker secondary, lighter text, the default violet accent. */
+.theme-dark {
+  --background-primary: #1e1e1e;
+  --background-primary-alt: #2a2a2a;
+  --background-secondary: #161616;
+  --background-modifier-border: #3f3f3f;
+  --background-modifier-form-field: #262626;
+  --divider-color: #2f2f2f;
+  --text-normal: #dadada;
+  --text-muted: #a6a6a6;
+  --text-faint: #757575;
+  --interactive-accent: #7e6ce6;
+  --text-on-accent: #ffffff;
+  --interactive-normal: #3a3a3a;
+  --color-green: #5db86a;
+  --color-yellow: #d9a83c;
+  --color-red: #e0564a;
+}
+
+body {
+  font-family: var(--font-interface);
+  font-size: 13.5px;
+}
+
+/* The core button rule every plugin button survives (see DESIGN.md §4 and the closing section
+   of the plugin stylesheet). Only the properties the plugin documents are simulated. */
+button {
+  --text-color: var(--text-normal);
+  color: var(--text-color);
+}
+
+button:not(.clickable-icon) {
+  background-color: var(--interactive-normal);
+  box-shadow: var(--input-shadow);
+  height: var(--input-height);
+}
+
+/* Core form-field rules: inputs and textareas get a border, a field background and a height. */
+input[type='text'],
+input[type='search'] {
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-modifier-form-field);
+  color: var(--text-normal);
+  height: var(--input-height);
+  border-radius: var(--input-radius);
+  padding: 0 8px;
+}
+
+textarea {
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-modifier-form-field);
+  color: var(--text-normal);
+  border-radius: var(--input-radius);
+  padding: 8px;
+}

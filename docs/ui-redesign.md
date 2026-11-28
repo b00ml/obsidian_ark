@@ -532,3 +532,32 @@ def describe_action(tool: str, arguments: dict) -> str
 2. 恢复会话时要不要重放「最后一轮的工具轨迹」？（默认只显示摘要行，不重放）
 3. 历史页的来源分段控件是否要从 `select` 改成四段？来源数量固定（obsidian / ark-agent / 宿主名），可以。
 4. 是否需要「会话模板」（例如固定用 `/organize` 开场）？等真实使用后再定。
+
+---
+
+## 12. Spec 3a 落地的共享原语层与主题预设（2026-11-29，`ui-foundation-and-contract`）
+
+本文档前 11 章写于 Ark v2 改版设计期；Spec 3a 把其中的「组件底座」部分落成了跨壳共享代码。此处记录**已交付的真实架构**（不是规划）。
+
+### 12.1 ark-ui 共享原语层（`packages/ark-ui/`）
+
+- **定位**：宿主无关的 Preact（~4KB）组件包，**零 `obsidian` 导入、零 Node 专属运行时 API**——Obsidian 插件壳与未来 `/app` 独立壳共用同一份组件与同一份 Preact（桶导出 `h`/`render`，宿主禁止直接 `import 'preact'`，第二份实例会静默断掉事件处理）。
+- **原语清单**（以 `src/index.ts` 桶导出为准）：`SplitDiffView`（单文件/多文件红绿词级双栏对比 + 中英感知分词 + 请求代际防竞态 + 窄栏容器查询自动堆叠）、`ActionConfirmBox`（确认卡 + 可选附言 + 异常 `arguments` 容错）、`FilterBar`、`StatusBadge`（五色调）、`EmptyState`（必有恢复出口）、主题控制器（`applyTheme` / `normalizeTheme` / `ACCENT_PALETTE`）。
+- **消费方式**：Obsidian 壳经相对导入进 esbuild 产物（无独立 npm 发布面）；历史页经 `mountSplitDiffView` 薄适配挂载，确认卡片内部委托 `ActionConfirmBox`。
+- **样式归属**：`tokens.css`（`--ark-*` 语义 token + `[data-ark-theme]` 预设块）与 `splitDiff.css`（`ark-diff-*`）在 ark-ui 仓库内、由 esbuild 追加进 `dist/styles.css`；其余原语（`ark-pending-action-*`、`ark-filterbar`、`ark-badge`、`ark-empty-*` 等）由宿主样式表按 DESIGN.md §4 的 `button.<ark-class>` 规则提供样式。
+- **视觉验收工装**：`packages/ark-ui/harness/`（`npm run harness` 构建，`harness/static/` 离线可开）在真实 Chromium 中集中实拍全部原语——浅/深色、4 种预设、强调色、宽 900px / 窄 320px（Obsidian 侧栏宽）、中英混排与多文件 diff、空/加载/报错态、hover 显隐与焦点环。
+
+### 12.2 主题预设与主强调色
+
+- **预设枚举**：`host`（默认，零覆写——Obsidian 原生主题原样生效）/ `neutral`（默认中性）/ `paper`（暖纸张）/ `contrast`（高对比）。预设是**绝对色板**而非宿主相对调整：在深色宿主上选 `neutral` 会把容器切成浅色中性面板，这是 `tokens.css` 的既定契约（预设块只被 `data-ark-theme` 属性激活，`host` 不存在对应规则）。
+- **强调色**：可选克制色板（青碧/缥紫/赭石/竹绿/秋香）或自定义合法十六进制；以容器根上唯一一个内联 `--ark-accent` 生效，重置即移除、无残留。状态色（绿/黄/红/蓝）只表状态，不随强调色改变。
+
+### 12.3 设计规范权威链
+
+`AGENTS.md` → **`DESIGN.md`**（仓库根，前端设计铁律：4px 栅格、90:10 配色、禁盒套盒/废话副标题、次要操作 hover 显隐、Obsidian `button.` 选择器卫生、真实浏览器渲染是唯一视觉验收标准）→ **`packages/ark-ui/`**（缺原语先补原语，禁止就地手搓）。涉及前端样式的改动先读 `DESIGN.md`；外部通用 UI Skill 被明令禁止。
+
+### 12.4 前后端契约门禁（Spec 3a 配套）
+
+`packages/ark-agent/contract.schema.json` 是 `/v1/*` 与全部 10 种 `ark.*` SSE 事件的唯一权威快照；后端 `test_contract.py` 做 live-export 字节级比对，前端 `contractGate`/`contractFlow`/`fetchContract` 测试读同一份快照核对事件集合、必填字段与枚举词汇——字段名或枚举值漂移（未重导出快照）会**双端同时标红**（2026-11-29 实测验证：改 `failed_model` 字段名与 `FailoverCategory` 枚举值均被两门拦截，恢复后全绿）。部署与审查要点见 `docs/agents/deploy-checklist.md` 与 `docs/agents/review-checklist.md` 的 Spec 3a 小节。
+
+> 注：总施工任务书（v1.3）在未纳入 git 的 `docs/notes/` 中，本次未更新、不提交；git 内记录以本文档与上述两份清单为准。

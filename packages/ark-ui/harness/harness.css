@@ -1,0 +1,136 @@
+/*
+ * Harness chrome only — the control bar, the stage backdrop and the preview panel frame. This
+ * file never styles an ark-ui primitive; everything primitive-shaped comes from the plugin
+ * stylesheet + tokens.css + splitDiff.css that `build.mjs` concatenates ahead of it.
+ *
+ * Layout model: each mounted case is a `harness-section-title` label (on the 16px grid) plus a
+ * production host container (`.ark-history` / `.ark-memory` / `.ark-chat-view`) that carries the
+ * real cascade context the primitives live in inside Obsidian. Containers that production
+ * nests inside an already-padded shell get their panel chrome from `.harness-panel-pad` here.
+ */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+/* ----------------------------------------------------------- control bar -- */
+
+.harness-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 8px 16px;
+  background: #2c2c2c;
+  color: #f5f5f5;
+  font-size: 12px;
+}
+
+.harness-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.harness-bar select {
+  height: 24px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.harness-bar button {
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid #555555;
+  border-radius: 4px;
+  background: #3a3a3a;
+  color: #f5f5f5;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.harness-bar button:hover {
+  background: #464646;
+}
+
+.harness-bar button[aria-pressed='true'] {
+  border-color: #8fb8b8;
+  background: #2c4a4a;
+}
+
+/* ---------------------------------------------------------------- stage -- */
+
+.harness-stage {
+  min-height: 100vh;
+  padding: 16px;
+  box-sizing: border-box;
+  background: #d9d6cf;
+}
+
+.theme-dark .harness-stage {
+  background: #101010;
+}
+
+/* The preview panel stands in for the Obsidian view container the theme controller marks.
+   Widths: 900px desktop-wide main panel vs 320px narrow sidebar. */
+.ark-preview {
+  margin: 0 auto;
+  padding: 16px 0 24px;
+  box-sizing: border-box;
+  min-height: 480px;
+  overflow: hidden;
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-lg);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+  transition: width 160ms ease;
+}
+
+.ark-preview-wide {
+  width: 900px;
+  max-width: 100%;
+}
+
+.ark-preview-narrow {
+  width: 320px;
+  max-width: 100%;
+}
+
+/* Panel chrome for containers that production nests inside an already-padded shell (the chat
+   view and its drawers sit inside the view's own padding there). The gap stands in for the
+   message-list spacing the host provides around stacked cards. Harness-only. */
+.harness-panel-pad {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-4);
+  padding: var(--ark-space-4);
+  background: var(--ark-bg);
+}
+
+/* Section labels sit on the same 16px line as the containers' internal padding. */
+.harness-section-title {
+  margin: 24px 16px 8px;
+  font-size: var(--ark-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--ark-text-faint);
+}
+
+.ark-preview > .harness-section-title:first-child {
+  margin-top: 0;
+}
+
+/* Demo-only rows for the hover-reveal case get no extra chrome; the production classes carry
+   the whole behaviour (opacity/pointer-events toggle on hover and focus-within). */
+
+@media (prefers-reduced-motion: reduce) {
+  .ark-preview,
+  .harness-bar button {
+    transition: none;
+  }
+}

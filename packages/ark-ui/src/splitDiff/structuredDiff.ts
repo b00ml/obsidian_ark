@@ -25,6 +25,13 @@ function inferStatus(before: string, after: string): DiffFileStatus {
   return 'modified';
 }
 
+/** Split into lines, dropping the phantom empty segment one trailing `\n` produces. */
+function splitLines(text: string): string[] {
+  const lines = text === '' ? [] : text.split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
 function pairLines(oldLines: string[], newLines: string[]): DiffRow[] {
   const { keepA, keepB } = lcsFlags(oldLines, newLines, (x, y) => x === y);
   const rows: DiffRow[] = [];
@@ -61,7 +68,7 @@ export function diffStructuredFiles(inputs: SplitDiffFileInput[]): DiffFile[] {
         {
           header: '',
           // An empty side carries no lines at all — not one phantom empty line.
-          rows: pairLines(before === '' ? [] : before.split('\n'), after === '' ? [] : after.split('\n')),
+          rows: pairLines(splitLines(before), splitLines(after)),
         },
       ],
     };

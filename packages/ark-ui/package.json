@@ -7,13 +7,15 @@
   "main": "src/index.ts",
   "scripts": {
     "test": "vitest run",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "harness": "node harness/build.mjs"
   },
   "dependencies": {
     "preact": "^10"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
+    "esbuild": "^0.25",
     "jsdom": "^30",
     "typescript": "~5.9",
     "vitest": "^3"
