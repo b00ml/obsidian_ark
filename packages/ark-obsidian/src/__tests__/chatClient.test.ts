@@ -97,6 +97,31 @@ describe('parseSSE', () => {
     });
   });
 
+  it('parses ark.plan event with the working plan steps', async () => {
+    const text = [
+      'event: ark.plan',
+      'data: {"steps":[{"title":"读主线笔记","status":"in_progress","anchor":"note.md 第 1-3 行"},'
+        + '{"title":"写综述","status":"pending"}]}',
+      '',
+    ].join('\n');
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      type: 'ark.plan',
+      steps: [
+        { title: '读主线笔记', status: 'in_progress', anchor: 'note.md 第 1-3 行' },
+        { title: '写综述', status: 'pending' },
+      ],
+    });
+  });
+
+  it('parses an ark.plan clear, where empty steps mean the plan was removed', async () => {
+    const text = `event: ark.plan\ndata: {"steps":[]}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ type: 'ark.plan', steps: [] });
+  });
+
   it('handles cross-chunk line splits', async () => {
     const stream = new ReadableStream({
       start(controller) {

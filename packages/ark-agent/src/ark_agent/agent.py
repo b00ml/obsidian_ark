@@ -28,6 +28,8 @@ from ark_agent.checkpoint import (
 )
 from ark_agent.confirmation import LOCAL_TOOLS, needs_confirmation, PendingAction, side_effect_of
 from ark_agent.guard import DEFAULT_EMPTY_SEARCH_THRESHOLD, LoopGuard, reuse_message
+from ark_agent.plan import PlanError, normalize_steps
+from ark_agent.plan import render as render_working_plan
 from ark_agent.projection import (
     DEFAULT_FOLD_CHAR_THRESHOLD,
     DEFAULT_KEEP_RECENT_STEPS,
@@ -87,12 +89,15 @@ class ToolOutcome:
     """One tool call's result text and whether it is known to have happened.
 
     `meta` is the `_meta` the tool published alongside its text (Core's `read` puts its line
-    navigation there), which the projection renders for the model.
+    navigation there), which the projection renders for the model. `event` is an `ark.*` event
+    the call also produced and the panel should see before the receipt (`ark_plan` rewrites the
+    working plan); a call that touches no panel state leaves it None.
     """
 
     text: str
     state: str = OK
     meta: dict | None = None
+    event: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -282,6 +287,10 @@ class Agent:
         self.system = SystemPrompt()
         self.system.set("behavior", DEFAULT_PLANNING_CONVENTION)
         self.system.set("skills", skill_index(self.skills))
+        # The current turn's working plan, as the model last wrote it with `ark_plan`. It lives in
+        # the `working_plan` system section (never folded), and `_close` clears both on every way
+        # out of a turn, so a finished task's checklist never leaks into the next turn.
+        self._plan: list[dict] = []
         # Skill bodies the server read itself (`/<skill>`): they stay in the system area for the session.
         self.mounted_skill_bodies: dict[str, str] = {}
         # Which tool groups this session has activated, and what the registry published. Built per
@@ -433,6 +442,27 @@ class Agent:
         if unknown:
             receipt += f" 未发布的组（跳过）：{', '.join(unknown)}。"
         return receipt
+
+    def _run_plan(self, arguments: dict) -> ToolOutcome:
+        """Update the turn's working plan from the model's `ark_plan` call.
+
+        The checklist is written to the system area's `working_plan` section, where history
+        folding cannot reach it and `_close` will clear it; an empty list clears it now. The
+        update is announced to the panel as an `ark.plan` event, and the tool message stays a
+        short receipt so the conversation buffer never holds a second copy of the plan.
+        """
+        try:
+            steps = normalize_steps(arguments.get("steps"))
+        except PlanError as e:
+            return ToolOutcome(f"Error: {e}", FAILED)
+        self._plan = steps
+        self.system.set("working_plan", render_working_plan(steps))
+        event = {"type": "ark.plan", "data": {"steps": [dict(step) for step in steps]}}
+        if steps:
+            receipt = f"已更新当前任务计划：共 {len(steps)} 步，已写入系统区（本轮内不会被折叠）。"
+        else:
+            receipt = "已清空当前任务计划。"
+        return ToolOutcome(receipt, OK, event=event)
 
     def _refresh_tool_groups(self) -> None:
         """Re-render the `tool_groups` section from what is currently mounted."""
@@ -702,13 +732,25 @@ class Agent:
                 model_name=self.config.chat_model or "",
                 max_steps=self.max_steps,
             )
-        async for event in self._drive(state):
-            yield event
+        drive = self._drive(state)
+        try:
+            async for event in drive:
+                yield event
+        finally:
+            # The consumer went away (panel closed, SSE stream dropped): closing the drive runs
+            # its finally, which settles the turn - snapshot, run log, session file, and the
+            # working plan's clear. A drive that finished normally closes as a no-op; leaving it
+            # to the garbage collector would make every one of those settlements a maybe.
+            await drive.aclose()
 
     async def resume(self, pending: PendingAction) -> AsyncIterator[dict]:
         """Continue the turn paused at `pending` (already claimed with a decision)."""
-        async for event in self._drive(pending.state):
-            yield event
+        drive = self._drive(pending.state)
+        try:
+            async for event in drive:
+                yield event
+        finally:
+            await drive.aclose()
 
     def claim_action(self, action_id: str, decision: str) -> tuple[PendingAction | None, str | None]:
         """Take a user decision for a pending action: (pending, None) or (None, reason for the 409)."""
@@ -749,6 +791,11 @@ class Agent:
         if state.closed:
             return None
         state.closed = True
+        # The working plan was this turn's scratchpad: answered, cancelled, errored, out of steps
+        # or halted on an unknown write - whatever ended it, the next turn's system area starts
+        # without the previous task's checklist.
+        self._plan = []
+        self.system.clear("working_plan")
         commit = None
         try:
             result = history.finish_operation(self.vault, state.op_id, state.summary)
@@ -1345,7 +1392,7 @@ class Agent:
             tool_name = tool_call["function"]["name"]
             if not self.disclosure.available(tool_name):
                 return None
-            if tool_name in LOCAL_TOOLS:  # a Skill load or a group activation changes the surface
+            if tool_name in LOCAL_TOOLS:  # a Skill load, a group activation or a plan update answers *this* step
                 return None
             if needs_confirmation(tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)):
                 return None
@@ -1455,6 +1502,10 @@ class Agent:
                 if reuse is not None
                 else await self._execute_tool(state, session, tool_name, arguments)
             )
+        # A call that also produced a panel event (`ark_plan` rewrites the working plan) announces
+        # it before its receipt, so the panel shows the new state together with the result.
+        if outcome.event is not None:
+            yield outcome.event
         yield self._settle(state, tool_call, arguments, outcome, int((perf_counter() - started) * 1000))
         if outcome.state == INDETERMINATE:
             # Nobody knows whether this call took effect, so the call itself is never resent.
@@ -1553,12 +1604,14 @@ class Agent:
         decides what may follow, so the outcome travels with the text instead of becoming a
         generic error string.
         """
-        # Handle local tools: the two meta tools this process publishes itself. They settle
+        # Handle local tools: the meta tools this process publishes itself. They settle
         # synchronously and touch no data, so they need neither a timeout nor an unknown outcome.
         if tool_name == "ark_load_skill":
             return self._run_load_skill(arguments)
         if tool_name == "ark_enable_toolset":
             return self._run_enable_toolset(arguments)
+        if tool_name == "ark_plan":
+            return self._run_plan(arguments)
 
         side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
         try:
@@ -1612,8 +1665,9 @@ class Agent:
         """Convert the tools this step may offer to OpenAI function-calling format.
 
         When the published surface is over the disclosure threshold, only the mounted groups are
-        sent: `core` plus whatever has been activated. The two local meta tools always travel, since
-        they are the model's only way to load a Skill body or ask for another group.
+        sent: `core` plus whatever has been activated. The local meta tools always travel, since
+        they are the model's only way to load a Skill body, ask for another group, or maintain the
+        working plan.
         """
         tools = []
         visible = self.disclosure.visible()
@@ -1664,6 +1718,59 @@ class Agent:
                             },
                         },
                         "required": ["groups"],
+                    },
+                },
+            }
+        )
+
+        # The turn's working-plan draft: always offered, never folded away, cleared when the
+        # turn ends. The whole checklist travels on every call - the schema says so, so the
+        # model sends the full updated list rather than a delta.
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "ark_plan",
+                    "description": (
+                        "Maintain this turn's task checklist in the system area (never folded "
+                        "away). Use it when a task spans more than a handful of steps: send the "
+                        "whole updated list in order, mark each step's status, and attach an "
+                        "anchor (note path, line range) where evidence was already read. Send an "
+                        "empty steps list to clear the plan."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "steps": {
+                                "type": "array",
+                                "maxItems": 20,
+                                "description": (
+                                    "The whole checklist, in order. An empty list clears the plan."
+                                ),
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "title": {
+                                            "type": "string",
+                                            "description": "One step in one short sentence",
+                                        },
+                                        "status": {
+                                            "type": "string",
+                                            "enum": ["pending", "in_progress", "done", "skipped"],
+                                            "description": "Where this step stands right now",
+                                        },
+                                        "anchor": {
+                                            "type": "string",
+                                            "description": (
+                                                "Where the evidence lives, e.g. 笔记/A.md 第 12-30 行"
+                                            ),
+                                        },
+                                    },
+                                    "required": ["title", "status"],
+                                },
+                            },
+                        },
+                        "required": ["steps"],
                     },
                 },
             }

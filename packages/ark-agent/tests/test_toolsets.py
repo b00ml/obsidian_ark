@@ -166,7 +166,7 @@ def test_a_group_with_no_keywords_is_never_pre_mounted_by_a_word():
 
 
 def test_availability_refuses_a_hidden_tool_and_leaves_unknown_names_alone():
-    # Two published tools plus the two local meta tools is four; a threshold of three discloses.
+    # Two published tools plus the three local meta tools is five; a threshold of three discloses.
     subject = disclosure([CORE_READ, TASK_LIST], threshold=3)
 
     assert subject.available("mcp__ark-core__read") is True
@@ -184,8 +184,9 @@ def test_availability_never_hides_anything_below_the_threshold():
     assert subject.available("mcp__ark-core__tasks_list_tasks") is True
 
 
-def test_the_meta_tools_are_the_two_local_ones_the_agent_always_offers():
-    assert META_TOOL_NAMES == ("ark_load_skill", "ark_enable_toolset")
+def test_the_meta_tools_are_the_local_ones_the_agent_always_offers():
+    """Load a Skill body, ask for a group, maintain the working plan: none may ever be hidden."""
+    assert META_TOOL_NAMES == ("ark_load_skill", "ark_enable_toolset", "ark_plan")
     assert DEFAULT_TOOL_DISCLOSURE_THRESHOLD > 0
 
 
@@ -301,8 +302,8 @@ def test_no_summary_section_is_written_when_nothing_is_hidden():
     assert tool_group_summary(subject.summary_rows()) == ""
 
 
-def test_the_two_local_meta_tools_share_one_contract_declaration():
-    """Both are published by this process, so their contract is declared here, not inferred."""
+def test_the_local_meta_tools_share_one_contract_declaration():
+    """All are published by this process, so their contract is declared here, not inferred."""
     from ark_agent.confirmation import LOCAL_TOOLS
     from ark_core import contract as c
 
@@ -356,6 +357,7 @@ def test_every_local_meta_tool_is_offered_a_schema_a_model_can_fill_in(tmp_path)
         assert isinstance(schema["properties"], dict) and schema["properties"]
         assert set(schema.get("required", [])) <= set(schema["properties"])
     assert payload["ark_enable_toolset"]["parameters"]["required"] == ["groups"]
+    assert payload["ark_plan"]["parameters"]["required"] == ["steps"]
 
 
 def test_the_bundled_plugins_declare_their_disclosure_in_their_own_manifests():

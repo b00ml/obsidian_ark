@@ -5,7 +5,7 @@ plugins it publishes twice that. Sending every schema on every step spends promp
 the turn will never touch and, past a point, makes the model pick the wrong one.
 
 So when the published set is larger than `agent.tool_disclosure_threshold`, the agent mounts the
-`core` group plus its own two local meta tools, and shows one line per remaining group: the group,
+`core` group plus its own local meta tools, and shows one line per remaining group: the group,
 what it can do, and how many tools it holds. The model asks for a group by name; from the next step
 its schemas are mounted and its calls are allowed through.
 
@@ -28,13 +28,13 @@ from typing import Any
 from ark_core import contract
 
 #: The agent's own tools, published by this process rather than by MCP. They stay mounted at every
-#: size: one loads a Skill body, the other asks for a group. Hiding either would leave the model no
-#: way to get more tools.
-META_TOOL_NAMES = ("ark_load_skill", "ark_enable_toolset")
+#: size: one loads a Skill body, one asks for a group, one maintains the turn's working plan.
+#: Hiding any of them would leave the model no way to reach what it names.
+META_TOOL_NAMES = ("ark_load_skill", "ark_enable_toolset", "ark_plan")
 
 #: Tools published by a vault with no extension and no plugin still mount in full below this.
-#: A bare vault publishes 18 Core tools plus the two local meta tools (20); adding the video and
-#: article extensions and the two bundled plugins reaches 30. The default therefore keeps a
+#: A bare vault publishes 18 Core tools plus the three local meta tools (21); adding the video and
+#: article extensions and the two bundled plugins reaches 31. The default therefore keeps a
 #: typical install fully mounted and only discloses on a genuinely large surface. It is a starting
 #: point to be calibrated against real prompt cost and tool-choice quality (spec §7), and it is
 #: `[agent] tool_disclosure_threshold` in `ark.toml`.

@@ -76,6 +76,20 @@ export interface ArkErrorEvent {
   message: string;
 }
 
+/** One step of the working plan the model maintains with `ark_plan` during a turn. */
+export interface PlanStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'skipped';
+  /** Where the evidence lives, e.g. a note path with a line range. */
+  anchor?: string;
+}
+
+export interface ArkPlanEvent {
+  type: 'ark.plan';
+  /** The whole checklist after this update; an empty list means the plan was cleared. */
+  steps: PlanStep[];
+}
+
 export interface StreamChunk {
   delta: string;
 }
@@ -87,6 +101,7 @@ export type SSEEvent =
   | ArkPendingActionEvent
   | ArkSnapshotEvent
   | ArkErrorEvent
+  | ArkPlanEvent
   | StreamChunk;
 
 interface ParsedLine {
