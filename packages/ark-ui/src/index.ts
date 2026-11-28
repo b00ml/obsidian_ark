@@ -21,3 +21,35 @@ export {
   type ArkTheme,
   type ArkThemePreset,
 } from './theme/theme';
+export {
+  ACTION_CONFIRM_APPROVE_LABEL,
+  ACTION_CONFIRM_REJECT_LABEL,
+  ACTION_CONFIRM_REASON_PLACEHOLDER,
+  ActionConfirmBox,
+  actionArgumentsText,
+  type ActionConfirmAction,
+  type ActionConfirmBoxProps,
+  type ActionConfirmState,
+} from './components/ActionConfirmBox';
+export {
+  FilterBar,
+  type FilterBarProps,
+  type FilterBarSegment,
+} from './components/FilterBar';
+export {
+  STATUS_BADGE_TONES,
+  StatusBadge,
+  type StatusBadgeProps,
+  type StatusBadgeTone,
+} from './components/StatusBadge';
+export {
+  EmptyState,
+  type EmptyStateProps,
+} from './components/EmptyState';
+/**
+ * The one Preact copy, re-exported for host shells. Every host that needs to mount a primitive
+ * imports these through this barrel — never from `preact` directly — so a host package cannot
+ * end up with a second Preact instance (a second instance breaks hooks with
+ * `Cannot read properties of undefined (reading '__H')` and silently detaches event handlers).
+ */
+export { h, render } from 'preact';
