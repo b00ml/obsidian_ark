@@ -22,7 +22,17 @@ function draw(pending = action()) {
   doc.body.appendChild(container);
   const approve = vi.fn();
   const reject = vi.fn();
-  renderPendingAction(container, pending, { approve, reject });
+  // Preact 10 resolves host nodes against the ambient `document`, and a node-env test has
+  // none until it pins one — so the test pins its own jsdom around the mount. Inside Obsidian
+  // the ambient document is always the view's document, so production needs no such pin.
+  const globals = globalThis as { document?: Document };
+  const previous = globals.document;
+  globals.document = doc;
+  try {
+    renderPendingAction(container, pending, { approve, reject });
+  } finally {
+    globals.document = previous;
+  }
   return { container, approve, reject };
 }
 

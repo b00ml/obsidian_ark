@@ -1,5 +1,5 @@
 import { Notice, Setting, requestUrl } from 'obsidian';
-import { normalizeAccent, normalizePreset } from '../../../ark-ui/src/index';
+import { ACCENT_PALETTE, normalizeAccent, normalizePreset } from '../../../ark-ui/src/index';
 import type ArkPlugin from '../main';
 import { applyModelConfig, testConnection, type ModelProfile } from '../modelConfig';
 import { isServeRunning, serveHealthy, startServe, stopServe, stopNotRunningCopy } from '../serverControl';
@@ -42,7 +42,18 @@ export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void
       });
     });
 
-  new Setting(appearanceSection)
+  // The restrained palette from `ark-ui` as one-click swatches ahead of the custom picker:
+  // the same save + instant-apply path, and `aria-pressed` marks whichever colour is current.
+  let swatchRow: HTMLElement | null = null;
+  const markActiveSwatch = (): void => {
+    if (swatchRow === null) return;
+    const current = normalizeAccent(plugin.settings.accentColor);
+    for (const button of swatchRow.querySelectorAll<HTMLButtonElement>('button.ark-accent-swatch')) {
+      button.setAttribute('aria-pressed', String(normalizeAccent(button.style.getPropertyValue('--ark-swatch-color')) === current));
+    }
+  };
+
+  const accentSetting = new Setting(appearanceSection)
     .setName('强调色')
     .setDesc('可选。留空则使用当前预设的默认强调色。')
     .addColorPicker((cp) => {
@@ -51,6 +62,7 @@ export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void
         await applyThemeSetting(plugin, () => {
           plugin.settings.accentColor = normalizeAccent(value) ?? '';
         });
+        markActiveSwatch();
       });
     })
     .addButton((btn) => {
@@ -58,8 +70,27 @@ export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void
         await applyThemeSetting(plugin, () => {
           plugin.settings.accentColor = '';
         });
+        markActiveSwatch();
       });
     });
+
+  swatchRow = accentSetting.controlEl.createDiv({ cls: 'ark-accent-swatches' });
+  swatchRow.setAttribute('role', 'group');
+  swatchRow.setAttribute('aria-label', '预设强调色');
+  for (const swatch of ACCENT_PALETTE) {
+    const button = swatchRow.createEl('button', {
+      cls: 'ark-accent-swatch',
+      attr: { type: 'button', title: swatch.label, 'aria-label': `强调色 ${swatch.label}` },
+    });
+    button.style.setProperty('--ark-swatch-color', swatch.value);
+    button.onclick = async () => {
+      await applyThemeSetting(plugin, () => {
+        plugin.settings.accentColor = normalizeAccent(swatch.value) ?? '';
+      });
+      markActiveSwatch();
+    };
+  }
+  markActiveSwatch();
 
   const pluginsSection = panel.createDiv({ cls: 'ark-settings-section' });
   pluginsSection.createEl('h3', { text: '插件' });

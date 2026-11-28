@@ -36,12 +36,12 @@ function charKind(ch: string): WordTokenKind {
 /** Script-aware token stream of one line of text. */
 export function tokenizeWords(text: string): WordToken[] {
   const tokens: WordToken[] = [];
-  let text0 = '';
-  let kind0: WordTokenKind | null = null;
+  let currentText = '';
+  let currentKind: WordTokenKind | null = null;
   const flush = () => {
-    if (kind0 !== null) tokens.push({ text: text0, kind: kind0 });
-    text0 = '';
-    kind0 = null;
+    if (currentKind !== null) tokens.push({ text: currentText, kind: currentKind });
+    currentText = '';
+    currentKind = null;
   };
   for (const ch of text) {
     const kind = charKind(ch);
@@ -51,11 +51,11 @@ export function tokenizeWords(text: string): WordToken[] {
       tokens.push({ text: ch, kind });
       continue;
     }
-    if (kind === kind0) text0 += ch;
+    if (kind === currentKind) currentText += ch;
     else {
       flush();
-      text0 = ch;
-      kind0 = kind;
+      currentText = ch;
+      currentKind = kind;
     }
   }
   flush();

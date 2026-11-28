@@ -53,6 +53,7 @@ import { parseUndoResult } from './undoResultParser';
 import { ChatPanel, isAssistantMessage, shouldAnimate } from './chatPanel';
 import { linkifyNotePaths } from './markdownRender';
 import { planStreamAction } from './streamUpdate';
+import { renderEmptyState, renderStatusBadge } from './primitiveMount';
 import { ACTION_LABELS, describeError, type ErrorAction } from './errorText';
 import { sessionAge, sessionMeta, sessionTitle } from './sessionText';
 import { renderPendingAction as renderPendingActionCard } from './pendingActionCard';
@@ -1016,19 +1017,16 @@ export class ChatView extends ItemView {
     }
     drawer.empty();
     if (rows.length === 0) {
-      const empty = drawer.createDiv({ cls: 'ark-empty-state' });
-      empty.createDiv({ cls: 'ark-empty-title', text: '还没有会话' });
-      empty.createDiv({ cls: 'ark-empty-hint', text: '发一条消息就会存成会话，下次可以接着聊。' });
-      const action = empty.createEl('button', {
-        cls: 'ark-empty-action',
-        text: '新建对话',
-        attr: { type: 'button' },
+      renderEmptyState(drawer, {
+        title: '还没有会话',
+        description: '发一条消息就会存成会话，下次可以接着聊。',
+        actionLabel: '新建对话',
+        onAction: () => {
+          this.sessionsOpen = false;
+          this.drawerEl?.classList.remove('ark-sessions-open');
+          void this.newConversation();
+        },
       });
-      action.onclick = () => {
-        this.sessionsOpen = false;
-        this.drawerEl?.classList.remove('ark-sessions-open');
-        void this.newConversation();
-      };
       return;
     }
     rows.forEach((row) => drawer.appendChild(this.buildSessionRow(row)));
@@ -1050,7 +1048,8 @@ export class ChatView extends ItemView {
     // is the user's call, and silently restoring it would look like a conversation that kept going.
     if (row.session_id !== this.sessionId && row.session_id === this.lastSessionId) {
       item.classList.add('ark-session-row-last');
-      item.createSpan({ cls: 'ark-session-last-tag', text: '上次' });
+      const tag = item.createSpan();
+      renderStatusBadge(tag, { tone: 'neutral', label: '上次' });
     }
 
     const actions = item.createDiv({ cls: 'ark-session-actions' });

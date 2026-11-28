@@ -17,9 +17,11 @@ export interface StatusBadgeProps {
   tone?: StatusBadgeTone;
   /** The status word itself, e.g. 「已确认」/「推断」/「失败」. */
   label: string;
+  /** Optional hover text (e.g. an entry id a host keeps out of the copy); omitted stays omitted. */
+  title?: string;
 }
 
-export function StatusBadge({ tone = 'neutral', label }: StatusBadgeProps): JSX.Element {
+export function StatusBadge({ tone = 'neutral', label, title }: StatusBadgeProps): JSX.Element {
   const safeTone = TONE_SET.has(tone) ? tone : 'neutral';
-  return <span class={`ark-badge ark-badge-${safeTone}`}>{label}</span>;
+  return <span class={`ark-badge ark-badge-${safeTone}`} title={title}>{label}</span>;
 }

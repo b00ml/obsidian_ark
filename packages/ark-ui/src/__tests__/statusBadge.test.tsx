@@ -7,10 +7,10 @@ import { STATUS_BADGE_TONES, StatusBadge, type StatusBadgeTone } from '../compon
  * person reads and the semantic tone a host styles, not internal DOM structure.
  */
 
-function mount(label: string, tone?: StatusBadgeTone): HTMLElement {
+function mount(label: string, tone?: StatusBadgeTone, title?: string): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
-  render(<StatusBadge tone={tone} label={label} />, container);
+  render(<StatusBadge tone={tone} label={label} title={title} />, container);
   return container;
 }
 
@@ -45,5 +45,14 @@ describe('StatusBadge', () => {
     expect(badge.className).toContain('ark-badge-neutral');
     expect(badge.className).not.toContain('banana');
     expect(badge.textContent).toBe('检查中');
+  });
+
+  it('carries the optional hover text on the badge itself, and omits the attribute entirely when absent', () => {
+    const withTitle = mount('已确认', 'success', 'mem-01');
+    const badge = withTitle.firstElementChild as HTMLElement;
+    expect(badge.getAttribute('title')).toBe('mem-01');
+
+    const withoutTitle = mount('已确认');
+    expect((withoutTitle.firstElementChild as HTMLElement).hasAttribute('title')).toBe(false);
   });
 });

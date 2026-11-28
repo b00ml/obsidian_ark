@@ -409,7 +409,7 @@ empty_search_threshold = 3    # 连续多少次空检索后追加纠偏提示；
 - **一次运行一个快照**：agent 的一轮对话、一次插件请求、定时任务的一次运行，期间的所有 vault 写入合成一个快照（§4.4）。
 - **插件宿主**（M2b 已实现）：一个宿主实例住在 ark-agent，由 serve 组合并注册到与 Core 共享的工具注册表——外部 `/mcp` 与自带 agent 看到同一组插件工具、同一个插件实例，不为两种入口分别建宿主。启动时发现仓库 `plugins/` 与 `~/.ark/plugins/` 的声明（只读清单，不执行未启用插件代码），按 `ark.toml` 的 `[plugins] enabled` 显式名单加载，重启生效；重名、版本不符、声明错误与注册冲突报错，不静默覆盖。每次注册返回撤销函数，插件停用、加载失败或退出时逆序撤回；加载失败撤销该插件已完成注册并报告不可用，不影响其他插件与基础功能。约定见 §10.3。
 
-**接口**：和 Core 同一个端口（§3.3）。`POST /v1/chat/completions`（SSE 流式；请求体可带可选 `ark` 扩展：`ark.tier` 选模型档位、`ark.workbench` 工作台焦点，见 §14 Spec 2 修订）、`GET /v1/models`（响应含 `tiers` 档位清单）、`POST /v1/models/check`（保存前连通性探针）、`POST /v1/actions/<id>`（批准或拒绝待确认动作，可附言）、`POST /v1/sessions/{id}/steer`（向活跃轮次无损插话，无可插话轮次 409）、`POST /v1/turns/{turn_id}/feedback`（单轮点踩反馈）、`GET /v1/turns/feedback`（反馈记录清单）、`GET /v1/plugins`（插件清单与运行状态）、`/v1/plugins/<name>/...`（插件自己注册的 HTTP 接口与声明的界面资产）；插件工具和 Core 工具一起在 `/mcp`。SSE 事件除业务分片外有：`ark.session`（流首个事件，携带 `session_id` 与本轮 `turn_id`，后续 `ark.*` 事件与终端事件透传 `turn_id`）、`ark.pending_action`（待确认动作）、`ark.references`（本轮只读工具命中的笔记，先于正文）、`ark.plan`（工作计划更新）、`ark.steer`（插话并入对话）、`ark.failover`（流式前容灾切换）、`ark.snapshot` 与 `ark.error`。插件接口与 `/mcp` 共用端口、Bearer token 和 Host/Origin 规则；只服务启用插件显式声明的资产，禁止任意路径读取。都使用 Bearer token。
+**接口**：和 Core 同一个端口（§3.3）。`POST /v1/chat/completions`（SSE 流式；请求体可带可选 `ark` 扩展：`ark.tier` 选模型档位、`ark.workbench` 工作台焦点，见 §14 Spec 2 修订）、`GET /v1/models`（响应含 `tiers` 档位清单）、`POST /v1/models/check`（保存前连通性探针）、`POST /v1/actions/<id>`（批准或拒绝待确认动作，可附言）、`POST /v1/sessions/{id}/steer`（向活跃轮次无损插话，无可插话轮次 409）、`POST /v1/turns/{turn_id}/feedback`（单轮点踩反馈）、`GET /v1/turns/feedback`（反馈记录清单）、`GET /v1/plugins`（插件清单与运行状态）、`/v1/plugins/<name>/...`（插件自己注册的 HTTP 接口与声明的界面资产）；插件工具和 Core 工具一起在 `/mcp`。SSE 事件除业务分片外有：`ark.session`（流首个事件，携带 `session_id` 与本轮 `turn_id`，后续 `ark.*` 事件与终端事件透传 `turn_id`）、`ark.pending_action`（待确认动作）、`ark.references`（本轮只读工具命中的笔记，先于正文）、`ark.plan`（工作计划更新）、`ark.steer`（插话并入对话）、`ark.failover`（流式前容灾切换）、`ark.snapshot` 与 `ark.error`（所有流上失败的统一规范形状 `{code, message, category?, turn_id?}`：`category` 标注来源层——`server`=流顶层兜底、`model`=模型步失败、`tool`=结果无法担保的工具回执）。全部 `ark.*` 事件的载荷形状以 `packages/ark-agent/contract.schema.json` 快照为唯一线上权威（后端改契约须重导出：`python -m uv run --all-packages --group dev python -m ark_agent.contract_snapshot`）。插件接口与 `/mcp` 共用端口、Bearer token 和 Host/Origin 规则；只服务启用插件显式声明的资产，禁止任意路径读取。都使用 Bearer token。
 
 **不包含**：多 agent、planner、模式切换、任务状态机。
 
@@ -871,7 +871,7 @@ M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次�
 2. 宽检索命中数十篇时参考胶囊刷屏——上限 8 个 + "+N 更多" 就地展开（`9590a1b`）。
 3. 输入框流式期被整体禁用，steer 端点存在但无入口——运行中 Enter 即插话，`ark.steer` 渲染为用户消息（`9590a1b`）。
 4. 配置面板保存档案向 `[model]` **追加**重复键（模板字符串里 `\s` 退化为字面 s，替换分支永不命中），TOML 解析崩溃、服务起不来——键查找改为解析行首标识符，补齐 setModelKey/apply-twice 幂等测试（`d231a93`；该模块早于 Spec 2 且零测试覆盖）。
-5. `ark.error` 后端双形状（预算=`code+message`，模型/服务=`error+category`），前端只认前者——模型失败在面板炸成 `undefined.trim` 而非显示真实错误。前端归一化两形状（`09c1227`）；后端形状统一记入待办。
+5. `ark.error` 后端双形状（预算=`code+message`，模型/服务=`error+category`），前端只认前者——模型失败在面板炸成 `undefined.trim` 而非显示真实错误。前端先归一化两形状过渡（`09c1227`）；Spec 3a 契约门禁落地时后端已统一为规范形状 `{code, message, category?, turn_id?}`（`343c42f`），全部 `ark.*` 载荷以 `packages/ark-agent/contract.schema.json` 快照为线上权威，legacy `{error, category}` 形状不再是契约的一部分。
 
 **挂起项（按用户裁量）**：审批附言（2-1/2-2/2-3）的实机载体待外部 MCP 工具自然使用（本 vault 对话流外部写稀少，机制自动化已覆盖）；collect/tasks 视图的挂载按钮未接入（能力已交付）；水位压缩、容灾切换、think 净化为自然观察项；`ark_plan` 为模型自主选用，短任务未触发（机制自动化已覆盖，用户裁量：分钟级任务价值有限，留待长程任务）。
 

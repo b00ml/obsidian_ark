@@ -56,22 +56,12 @@ export function renderPendingAction(
   root.setAttribute(ROOT_ATTRIBUTE, '');
   container.appendChild(root);
 
-  // Preact 10 resolves host nodes against the ambient `document`. Pin it to the container's own
-  // document for the duration of the mount: a no-op inside Obsidian (same document) and the one
-  // thing that lets a test render the card into its own jsdom without globals.
-  const globals = globalThis as { document?: Document };
-  const previous = globals.document;
-  globals.document = doc;
-  try {
-    render(
-      h(ActionConfirmBox, {
-        action: action as ActionConfirmAction,
-        onApprove: handlers.approve,
-        onReject: handlers.reject,
-      }),
-      root,
-    );
-  } finally {
-    globals.document = previous;
-  }
+  render(
+    h(ActionConfirmBox, {
+      action: action as ActionConfirmAction,
+      onApprove: handlers.approve,
+      onReject: handlers.reject,
+    }),
+    root,
+  );
 }

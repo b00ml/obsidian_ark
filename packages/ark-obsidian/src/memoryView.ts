@@ -10,6 +10,7 @@ import {
   pairReplacements,
   parseMemoryHits,
 } from './memoryModel';
+import { renderEmptyState, renderStatusBadge } from './primitiveMount';
 import { connectionProblem } from './settings';
 import type { ArkSettings } from './settings';
 
@@ -252,29 +253,21 @@ export class MemoryView extends ItemView {
 
   /** An empty list without a way out is a dead end, so every empty state offers one action. */
   private renderEmpty(root: HTMLElement, filtered: boolean): void {
-    const empty = root.createDiv({ cls: 'ark-empty-state' });
-    empty.createDiv({ cls: 'ark-empty-title', text: filtered ? '没有匹配的记忆' : '还没有记忆' });
-    empty.createDiv({
-      cls: 'ark-empty-hint',
-      text: filtered
+    renderEmptyState(root, {
+      title: filtered ? '没有匹配的记忆' : '还没有记忆',
+      description: filtered
         ? '换个关键词或筛选看看。'
         : '对话里出现值得记住的偏好或事实时，Ark 会写进这里等你确认。',
-    });
-    const action = empty.createEl('button', {
-      cls: 'ark-empty-action',
-      text: filtered ? '清除筛选' : '刷新',
-      attr: { type: 'button' },
-    });
-    action.onclick = () => {
-      if (filtered) {
-        this.keyword = '';
-        this.channel = '';
-        this.status = '';
+      actionLabel: filtered ? '清除筛选' : '刷新',
+      onAction: () => {
+        if (filtered) {
+          this.keyword = '';
+          this.channel = '';
+          this.status = '';
+        }
         void this.refresh();
-      } else {
-        void this.refresh();
-      }
-    };
+      },
+    });
   }
 
   private renderCard(parent: HTMLElement, entry: MemoryEntry, pairs: Map<string, MemoryEntry>): void {
@@ -284,12 +277,14 @@ export class MemoryView extends ItemView {
 
     const chips = card.createDiv({ cls: 'ark-memory-chips' });
     if (entry.kind !== '') chips.createSpan({ cls: 'ark-memory-chip', text: entry.kind });
-    const statusChip = chips.createSpan({
-      cls: `ark-memory-chip ark-memory-chip-status ark-memory-chip-${entry.status}`,
-      text: statusLabel(entry.status),
+    // The status chip is the shared badge (status colour only, per DESIGN.md); the tone mirrors
+    // what the row accent bar says. The id is what `ark trace` and the tools take, so keep it
+    // on hover rather than in the text.
+    renderStatusBadge(chips, {
+      tone: entry.status === 'confirmed' ? 'success' : entry.status === 'inferred' ? 'warning' : 'neutral',
+      label: statusLabel(entry.status),
+      title: entry.id,
     });
-    // The id is what `ark trace` and the tools take, so keep it on hover rather than in the text.
-    statusChip.title = entry.id;
     if (entry.status === 'confirmed') {
       chips.createSpan({ cls: 'ark-memory-chip', text: entry.confirmedVia ?? UNKNOWN_VIA });
     }

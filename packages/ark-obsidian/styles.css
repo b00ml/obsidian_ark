@@ -2035,3 +2035,39 @@ button.ark-attachment-remove:hover {
   color: var(--ark-danger);
   background: transparent;
 }
+
+/* Accent palette swatches (settings > 强调色): one-click restrained colours from
+   `ACCENT_PALETTE`, ahead of the custom picker. `button.<class>` restatement per the
+   Obsidian button-rule hygiene — the panel reset above would otherwise paint them grey. */
+.ark-accent-swatches {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-right: var(--ark-space-1);
+}
+
+button.ark-accent-swatch {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-swatch-color);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+button.ark-accent-swatch:hover {
+  border-color: var(--ark-text-muted);
+}
+
+/* The active colour is marked by the ring, mirroring `aria-pressed` — no status colour,
+   the swatch itself is the colour. */
+button.ark-accent-swatch[aria-pressed='true'] {
+  border-color: var(--ark-text);
+  outline: 1px solid var(--ark-text);
+  outline-offset: 2px;
+}

@@ -79,9 +79,9 @@ export function ActionConfirmBox({ action, onApprove, onReject }: ActionConfirmB
 
   const args = actionArgumentsText(action.arguments);
 
-  const decide = (decide: 'approve' | 'reject') => (): void => {
+  const decide = (decision: 'approve' | 'reject') => (): void => {
     const reason = reasonOf(reasonRef.current);
-    if (decide === 'approve') onApprove(action.action_id, reason);
+    if (decision === 'approve') onApprove(action.action_id, reason);
     else onReject(action.action_id, reason);
   };
 

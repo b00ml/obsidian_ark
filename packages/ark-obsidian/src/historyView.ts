@@ -3,6 +3,7 @@ import { ItemView, Modal, Notice, type WorkspaceLeaf } from 'obsidian';
 import { type HistoryFilter, emptyFilter, historyArgs, sourceOptions, undoArgs } from './historyFilter';
 import { type HistoryEntry, parseHistory } from './historyLineParser';
 import { type ArkMcpClient, type ToolText } from './mcpClient';
+import { renderEmptyState } from './primitiveMount';
 import { connectionProblem } from './settings';
 import type { ArkSettings } from './settings';
 import { parseUndoResult } from './undoResultParser';
@@ -207,28 +208,22 @@ export class HistoryView extends ItemView {
       for (const file of this.conflicts) list.createEl('li', { text: file });
     }
     if (!this.problem && this.entries.length === 0) {
-      const empty = root.createDiv({ cls: 'ark-empty-state' });
       const filtered = this.filter.source !== '' || this.filter.path.trim() !== '';
-      empty.createDiv({ cls: 'ark-empty-title', text: filtered ? '没有匹配的 Ark 快照' : '还没有快照' });
-      empty.createDiv({
-        cls: 'ark-empty-hint',
-        text: filtered
+      // An empty list with no way out is a dead end; the way out depends on why it is empty.
+      renderEmptyState(root, {
+        title: filtered ? '没有匹配的 Ark 快照' : '还没有快照',
+        description: filtered
           ? '每轮写入都会留一个快照。换个筛选条件，或先在对话里让 Ark 改一篇笔记。'
           : '先在对话里让 Ark 改一篇笔记，那一轮会自动留下一个可以撤销的快照。',
+        actionLabel: filtered ? '清除筛选' : '刷新',
+        onAction: () => {
+          if (filtered) {
+            this.filter.source = '';
+            this.filter.path = '';
+          }
+          void this.refresh();
+        },
       });
-      // An empty list with no way out is a dead end; the way out depends on why it is empty.
-      const action = empty.createEl('button', {
-        cls: 'ark-empty-action',
-        text: filtered ? '清除筛选' : '刷新',
-        attr: { type: 'button' },
-      });
-      action.onclick = () => {
-        if (filtered) {
-          this.filter.source = '';
-          this.filter.path = '';
-        }
-        void this.refresh();
-      };
       return;
     }
 

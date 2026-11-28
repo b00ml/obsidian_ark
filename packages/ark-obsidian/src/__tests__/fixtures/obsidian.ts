@@ -25,7 +25,15 @@ export class Notice {
   }
 }
 export class TFile {}
-export class Setting {}
+/** Native form row, shaped like the real one: name/desc/control all hang off the container. */
+export class Setting {
+  nameEl = document.createElement('div');
+  descEl = document.createElement('div');
+  controlEl = document.createElement('div');
+  constructor(containerEl: HTMLElement) {
+    containerEl.append(this.nameEl, this.controlEl);
+  }
+}
 export const MarkdownRenderer = {};
 export const setIcon = () => {};
 export const requestUrl = () => { throw Error('Unexpected Obsidian HTTP request'); };

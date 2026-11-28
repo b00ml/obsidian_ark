@@ -172,6 +172,55 @@ it('applies theme preset and accent changes immediately to the main view root an
   await mainView.onClose();
 });
 
+it('offers the five palette swatches, marks the active one, and applies them like the picker', async () => {
+  const leaves: Array<{ view: unknown }> = [];
+  const workspace = { on: vi.fn(), offref: vi.fn(), getActiveFile: () => null, getLeavesOfType: vi.fn(() => leaves) };
+  const app = { workspace, vault: { on: vi.fn(), getName: () => 'test', adapter: { basePath: 'test-vault' } } };
+  const plugin = new ArkPlugin(app as never, {} as never);
+  plugin.settings = { ...DEFAULT_SETTINGS, themePreset: 'paper', accentColor: '#4f8a8b' }; // 青碧 is current
+  plugin.pluginViews = new PluginViews(() => plugin.settings, vi.fn(), async () => new Response('', { status: 503 }));
+  const saves = vi.fn(async () => {});
+  (plugin as { saveSettings: unknown }).saveSettings = saves;
+
+  const mainView = new ArkMainView({ app } as never, plugin);
+  leaves.push({ view: mainView });
+  document.body.append(mainView.containerEl);
+  await mainView.onOpen();
+  const root = mainView.containerEl.children[1] as HTMLElement;
+
+  const container = document.createElement('div');
+  document.body.append(container);
+  renderSettingsPanel(container, plugin);
+
+  // Five restrained swatches, labelled, sitting before the custom picker.
+  const swatches = [...container.querySelectorAll('button.ark-accent-swatch')] as HTMLButtonElement[];
+  expect(swatches.map((s) => s.getAttribute('title'))).toEqual(['青碧', '缥紫', '赭石', '竹绿', '秋香']);
+  expect(swatches.map((s) => s.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false', 'false']);
+
+  // Clicking 缥紫 takes the same save + instant-apply path as the picker, and moves the mark.
+  swatches[1].click();
+  await vi.waitFor(() => expect(swatches[1].getAttribute('aria-pressed')).toBe('true'));
+  expect(plugin.settings.accentColor).toBe('#6c5ce7');
+  expect(root.style.getPropertyValue('--ark-accent')).toBe('#6c5ce7');
+  expect(saves).toHaveBeenCalled();
+  expect(swatches.map((s) => s.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false', 'false', 'false']);
+
+  // The custom picker still works and clears every swatch mark (a custom hex is in no swatch).
+  const picker = setting('强调色').components[0];
+  await picker.change('#ABC');
+  expect(plugin.settings.accentColor).toBe('#aabbcc');
+  expect(swatches.every((s) => s.getAttribute('aria-pressed') === 'false')).toBe(true);
+
+  // 清除 keeps its old behavior and leaves no active swatch behind.
+  const clear = setting('强调色').components.find((c) => c.buttonText === '清除强调色')!;
+  await clear.click();
+  expect(plugin.settings.accentColor).toBe('');
+  expect(root.style.getPropertyValue('--ark-accent')).toBe('');
+  expect(root.getAttribute('data-ark-theme')).toBe('paper'); // preset survives the accent reset
+
+  await mainView.onClose();
+});
+
 it('opening a view with default settings writes nothing onto the root container', async () => {
   const workspace = { on: vi.fn(), offref: vi.fn(), getActiveFile: () => null, getLeavesOfType: () => [] };
   const app = { workspace, vault: { on: vi.fn(), getName: () => 'test' } };
