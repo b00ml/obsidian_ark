@@ -13,6 +13,7 @@
     "preact": "^10"
   },
   "devDependencies": {
+    "@types/jsdom": "^30.0.0",
     "jsdom": "^30",
     "typescript": "~5.9",
     "vitest": "^3"

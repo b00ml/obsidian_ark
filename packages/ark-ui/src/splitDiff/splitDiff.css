@@ -1,0 +1,178 @@
+/*
+ * ark-ui — SplitDiffView styles.
+ *
+ * Host-agnostic: every colour/radius/font comes from the shared `--ark-*` tokens (tokens.css),
+ * every spacing step sits on the 4px grid, no nested card borders, no gradients, no shadows.
+ * Diff semantics are never colour-only: each cell carries a visible `+`/`-`/space marker and
+ * word-level edits use native `<ins>`/`<del>` elements.
+ */
+
+.ark-diff {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2, 8px);
+  min-width: 0;
+  font-family: var(--ark-font-mono, ui-monospace, Menlo, monospace);
+  font-size: var(--ark-text-xs, 11px);
+  line-height: 1.6;
+  color: var(--ark-text-muted, #666666);
+}
+
+/* ------------------------------------------------------------ file section -- */
+
+.ark-diff-file {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-1, 4px);
+  min-width: 0;
+}
+
+.ark-diff-file-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ark-space-2, 8px);
+  min-width: 0;
+}
+
+.ark-diff-file-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ark-text, #222222);
+}
+
+.ark-diff-file-status {
+  flex: none;
+  padding: 0 var(--ark-space-1, 4px);
+  border: 1px solid var(--ark-border-soft, #ededed);
+  border-radius: var(--ark-radius-pill, 999px);
+  color: var(--ark-text-muted, #666666);
+}
+
+.ark-diff-file-status[data-status='added'] {
+  color: var(--ark-ok, #3f8f5f);
+  border-color: color-mix(in srgb, var(--ark-ok, #3f8f5f) 40%, var(--ark-border-soft, #ededed));
+}
+
+.ark-diff-file-status[data-status='deleted'] {
+  color: var(--ark-danger, #b3462f);
+  border-color: color-mix(in srgb, var(--ark-danger, #b3462f) 40%, var(--ark-border-soft, #ededed));
+}
+
+/* ------------------------------------------------------------------- hunks -- */
+
+.ark-diff-hunk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-1, 4px);
+  min-width: 0;
+}
+
+.ark-diff-hunk-header {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--ark-text-faint, #9a9a9a);
+}
+
+.ark-diff-rows {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* One grid per row keeps the two columns at an exact 50/50 split on every row. */
+.ark-diff-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.ark-diff-cell {
+  display: flex;
+  gap: var(--ark-space-1, 4px);
+  min-width: 0;
+  padding: 0 var(--ark-space-1, 4px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ark-diff-marker {
+  flex: none;
+  user-select: none;
+  color: var(--ark-text-faint, #9a9a9a);
+}
+
+.ark-diff-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Low-saturation semantic tints: green = added, red = removed; context stays untinted. */
+.ark-diff-kind-add {
+  background: color-mix(in srgb, var(--ark-ok, #3f8f5f) 12%, transparent);
+}
+
+.ark-diff-kind-del {
+  background: color-mix(in srgb, var(--ark-danger, #b3462f) 12%, transparent);
+}
+
+/* Word-level edits: native <ins>/<del> semantics plus a stronger tint inside the cell tint. */
+.ark-diff-word-ins {
+  background: color-mix(in srgb, var(--ark-ok, #3f8f5f) 26%, transparent);
+  text-decoration: underline;
+}
+
+.ark-diff-word-del {
+  background: color-mix(in srgb, var(--ark-danger, #b3462f) 26%, transparent);
+  text-decoration: line-through;
+}
+
+/* ------------------------------------------------------------ narrow stacks -- */
+
+/* Hosts may force the stacked layout with `layout="stacked"`; `auto` is decided by width. */
+.ark-diff--stacked .ark-diff-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Stacked rows keep context once (the duplicate right cell goes) and drop empty placeholders. */
+.ark-diff--stacked .ark-diff-cell-empty,
+.ark-diff--stacked .ark-diff-cell-dup {
+  display: none;
+}
+
+@container (max-width: 480px) {
+  .ark-diff--auto .ark-diff-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ark-diff--auto .ark-diff-cell-empty,
+  .ark-diff--auto .ark-diff-cell-dup {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------------- states -- */
+
+.ark-diff-state {
+  padding: var(--ark-space-2, 8px) var(--ark-space-1, 4px);
+  color: var(--ark-text-faint, #9a9a9a);
+  white-space: pre-wrap;
+}
+
+.ark-diff-state-error {
+  color: var(--ark-danger, #b3462f);
+}
+
+.ark-diff-state-inline {
+  padding: 0 var(--ark-space-1, 4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ark-diff,
+  .ark-diff * {
+    animation: none;
+    transition: none;
+  }
+}

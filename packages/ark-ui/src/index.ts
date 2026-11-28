@@ -21,3 +21,31 @@ export {
   type ArkTheme,
   type ArkThemePreset,
 } from './theme/theme';
+
+// SplitDiffView (ticket 03): side-by-side diff with CJK+Latin word-level highlights and the
+// shared request-generation race guard. New primitives keep appending dedicated blocks here.
+export {
+  mountSplitDiffView,
+  SplitDiffView,
+  type SplitDiffLayout,
+  type SplitDiffLoadData,
+  type SplitDiffViewProps,
+} from './splitDiff/SplitDiffView';
+export {
+  type DiffCell,
+  type DiffFile,
+  type DiffFileStatus,
+  type DiffHunk,
+  type DiffRow,
+  parseUnifiedDiff,
+} from './splitDiff/diffModel';
+export { diffStructuredFiles, type SplitDiffFileInput } from './splitDiff/structuredDiff';
+export {
+  createGenerationGuard,
+  type GenerationGuard,
+} from './splitDiff/generationGuard';
+export {
+  diffWords,
+  tokenizeWords,
+  type WordSegment,
+} from './splitDiff/wordDiff';
