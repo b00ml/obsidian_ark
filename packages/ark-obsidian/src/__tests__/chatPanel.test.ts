@@ -533,3 +533,55 @@ describe('reference chip cap', () => {
     expect(chips[8]!.textContent).toBe('+3 更多');
   });
 });
+
+describe('the failover trace notice', () => {
+  const notice = {
+    failedModel: 'primary-model',
+    nextModel: 'backup-model',
+    category: 'upstream',
+    detail: '上游 503',
+  };
+
+  it('appends one quiet line to the running turn’s trace, styled as trace text, not an alert', () => {
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addFailover(notice);
+
+    const line = msgEl.querySelector('.ark-trace-failover')!;
+    expect(msgEl.querySelectorAll('.ark-trace')).toHaveLength(1);
+    expect(line.textContent).toBe(
+      '容灾切换 · 原模型 primary-model → 备选 backup-model · 原因 上游 503 · 类别 upstream',
+    );
+    // A trace line among the steps, not a new card or alert box anywhere in the bubble.
+    expect(msgEl.querySelector('.ark-error')).toBeNull();
+    expect(line.className).toBe('ark-trace-failover');
+  });
+
+  it('creates the trace when the turn has none yet — a switch can be the first thing that happens', () => {
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addFailover(notice);
+
+    expect(msgEl.querySelector('.ark-trace')!.classList.contains('ark-trace-open')).toBe(true);
+    expect(msgEl.querySelectorAll('.ark-trace-failover')).toHaveLength(1);
+  });
+
+  it('stacks one line per switch and does not touch the trace header’s counts', () => {
+    const { panel } = makePanel();
+    const msgEl = panel.appendMessage(assistant(''), { animate: true, live: true })!;
+    panel.addFailover(notice);
+    panel.addFailover({ ...notice, failedModel: 'backup-model', nextModel: null, category: 'auth' });
+
+    const lines = msgEl.querySelectorAll('.ark-trace-failover');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]!.textContent).toBe('容灾切换 · 原模型 backup-model · 原因 上游 503 · 类别 auth');
+    // The summary counts work done, not switches; a failover is neither a tool nor a failure.
+    expect(msgEl.querySelector('.ark-trace-summary')?.textContent).toBe('运行轨迹');
+  });
+
+  it('does nothing when there is no bubble to hang the trace on', () => {
+    const { panel } = makePanel();
+    expect(() => panel.addFailover(notice)).not.toThrow();
+    expect(doc.querySelector('.ark-trace-failover')).toBeNull();
+  });
+});

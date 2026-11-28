@@ -815,6 +815,21 @@ body {
   }
 }
 
+/*
+ * One pre-first-delta model switch (`ark.failover`) inside the turn's trace: a quiet line
+ * among the steps, muted on purpose — the switch succeeded and the turn goes on, so there
+ * is no alert box and no status colour, only the fact in the fold where it belongs.
+ */
+.ark-trace-failover {
+  padding: var(--ark-space-1) 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  font-family: var(--ark-font-mono);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ark-trace-step[data-status='running'] .ark-trace-step-head::before {
     animation: none;

@@ -587,13 +587,15 @@ export class ChatView extends ItemView {
    * The code is kept as `data-code` and a tooltip rather than printed: it helps when someone
    * reports a bug, but it is not what the person is trying to read.
    */
-  private renderError(container: HTMLElement, error: { code: string; message: string }): void {
+  private renderError(container: HTMLElement, error: { code: string; message: string; category?: string }): void {
     const presentation = describeError(error.code, error.message);
     const errorEl = container.createDiv({ cls: 'ark-error' });
     const configCodes = ['budget', 'model', 'configuration'];
     errorEl.addClass(configCodes.includes(error.code) ? 'ark-error-config' : 'ark-error-runtime');
     errorEl.setAttribute('data-code', error.code);
-    errorEl.setAttribute('title', `ark.error: ${error.code}`);
+    // The layer (`ark.error.category`) rides in the tooltip for bug reports; the reader
+    // sees the title and the sentence, not the taxonomy.
+    errorEl.setAttribute('title', `ark.error: ${error.code}${error.category ? ` · ${error.category}` : ''}`);
 
     errorEl.createDiv({ cls: 'ark-error-title', text: presentation.title });
     const detail = error.message.trim();
@@ -826,6 +828,21 @@ export class ChatView extends ItemView {
         }
         this.syncInputState();
         return;
+
+      case 'ark.failover': {
+        // The switch is already recorded on the turn's state; the trace gets one quiet
+        // line. The bubble is ensured first because the switch can precede any text.
+        const index = this.state.messages.length - 1;
+        const last = this.state.messages[index];
+        if (last !== undefined && isAssistantMessage(last)) {
+          const notice = last.failovers?.[last.failovers.length - 1];
+          if (notice !== undefined) {
+            this.panel.ensureLiveBubble(index, last);
+            this.panel.addFailover(notice);
+          }
+        }
+        return;
+      }
 
       default:
         return;

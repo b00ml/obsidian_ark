@@ -2,7 +2,16 @@
  * Chat state: messages, streaming, tool calls, confirmations, snapshots, errors.
  */
 
-import type { ArkSnapshotEvent, ChatMessage, NoteReference, PlanStep, SSEEvent, SessionRecord } from './chatClient';
+import {
+  ERROR_CATEGORIES,
+  type ArkErrorCategory,
+  type ArkSnapshotEvent,
+  type ChatMessage,
+  type NoteReference,
+  type PlanStep,
+  type SSEEvent,
+  type SessionRecord,
+} from './chatClient';
 
 export interface ToolResult {
   ok: boolean;
@@ -42,12 +51,36 @@ export interface PendingAction {
   state: 'pending' | 'approved' | 'rejected' | 'expired';
 }
 
+/**
+ * One pre-first-delta model switch (`ark.failover`), as the turn's trace notice reads it.
+ *
+ * The switch happens before any body text, so it is never an alert — the panel renders it
+ * as one quiet line inside the turn's trace fold.
+ */
+export interface FailoverNotice {
+  /** The model whose call failed before the first token reached the stream. */
+  failedModel: string;
+  /** The candidate that took over; null when no candidate remained. */
+  nextModel?: string | null;
+  /** Why the failed candidate was skipped (`ark.failover.category`). */
+  category: string;
+  /** The redacted failure detail. */
+  detail: string;
+  /** The UTC instant of the switch, when the payload carried one. */
+  at?: string;
+}
+
 export interface AssistantMessage {
   role: 'assistant';
   content: string;
   toolCalls: ToolCall[];
   /** Notes this turn's read-only tools touched; the panel renders one chip per path. */
   references?: NoteReference[];
+  /**
+   * The pre-first-delta model switches this turn recorded (`ark.failover`), in arrival
+   * order; the panel renders one quiet trace line each.
+   */
+  failovers?: FailoverNotice[];
   /**
    * The server turn this reply belongs to, announced on the SSE stream (`ark.session`,
    * and again on the terminal events). A rating on the bubble posts against it.
@@ -63,6 +96,8 @@ export interface UndoResult {
 export interface ErrorInfo {
   code: string;
   message: string;
+  /** Which layer the error came from (`ark.error.category`), when the payload carried a known one. */
+  category?: ArkErrorCategory;
 }
 
 export interface ChatState {
@@ -114,7 +149,7 @@ function dedupeReferences(references: NoteReference[]): NoteReference[] {
  * that is the one the id lands on. A message that already carries the id is left alone,
  * and a user message (or no message) means there is nothing to bind yet.
  */
-function bindTurnId(state: ChatState, turnId: string | undefined): ChatState {
+function bindTurnId(state: ChatState, turnId: string | null | undefined): ChatState {
   if (!turnId) return state;
   const last = state.messages[state.messages.length - 1];
   if (!last || last.role !== 'assistant' || !('toolCalls' in last) || last.turnId) return state;
@@ -266,8 +301,16 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
         event.turn_id
       );
 
-    case 'ark.error':
-      // Two wire shapes arrive under this event name; normalize before anything reads it.
+    case 'ark.error': {
+      // The contract is the unified `{code, message, category?, turn_id?}`; the legacy
+      // heterogeneous `{error, category}` payload survives only in legacy/external senders.
+      // Both are read defensively — a payload missing every field degrades to an unknown
+      // error instead of throwing, and only a category the contract knows is carried on,
+      // so the panel never shows a made-up layer.
+      const category: ArkErrorCategory | undefined = (ERROR_CATEGORIES as readonly string[])
+        .includes(event.category ?? '')
+        ? (event.category as ArkErrorCategory)
+        : undefined;
       return bindTurnId(
         {
           ...state,
@@ -275,16 +318,48 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
           error: {
             code: event.code ?? event.category ?? 'unknown',
             message: event.message ?? event.error ?? '',
+            ...(category !== undefined ? { category } : {}),
           },
         },
         event.turn_id
       );
+    }
 
     case 'ark.plan':
       return {
         ...state,
         workingPlan: event.steps,
       };
+
+    case 'ark.failover': {
+      // A pre-first-delta switch: the notice rides the turn's reply bubble — created empty
+      // when no text has streamed yet (mirroring references), so the trace can render it.
+      // Every field is read defensively: a malformed frame degrades to blanks, never throws.
+      const notice: FailoverNotice = {
+        failedModel: typeof event.failed_model === 'string' ? event.failed_model : '',
+        nextModel: typeof event.next_model === 'string' && event.next_model !== '' ? event.next_model : null,
+        category: typeof event.category === 'string' ? event.category : '',
+        detail: typeof event.detail === 'string' ? event.detail : '',
+        at: typeof event.at === 'string' ? event.at : undefined,
+      };
+      const last = state.messages[state.messages.length - 1];
+      if (last && last.role === 'assistant' && 'toolCalls' in last) {
+        return {
+          ...state,
+          messages: [
+            ...state.messages.slice(0, -1),
+            { ...last, failovers: [...(last.failovers ?? []), notice] },
+          ],
+        };
+      }
+      return {
+        ...state,
+        messages: [
+          ...state.messages,
+          { role: 'assistant', content: '', toolCalls: [], failovers: [notice] },
+        ],
+      };
+    }
 
     default:
       return state;

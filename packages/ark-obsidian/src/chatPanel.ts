@@ -15,8 +15,9 @@
  */
 
 import type { ChatMessage, NoteReference } from './chatClient';
-import type { AssistantMessage, ToolCall, ToolResult } from './chatModel';
+import type { AssistantMessage, FailoverNotice, ToolCall, ToolResult } from './chatModel';
 import {
+  failoverNoticeText,
   formatDuration,
   splitTool,
   summariseArguments,
@@ -363,6 +364,24 @@ export class ChatPanel {
     const trace = this.liveTrace ?? this.ensureLiveTrace();
     if (trace === null) return;
     this.appendStep(trace, call);
+    this.refreshTraceHeader(trace);
+  }
+
+  /**
+   * Record one pre-first-delta model switch (`ark.failover`) in the turn's trace.
+   *
+   * One quiet line among the steps — never an alert and never a header count: the switch
+   * succeeded and the turn goes on. The trace is created on first use, because a switch can
+   * be the very first thing a turn produces.
+   */
+  addFailover(notice: FailoverNotice): void {
+    const trace = this.liveTrace ?? this.ensureLiveTrace();
+    if (trace === null) return;
+    const line = this.doc.createElement('div');
+    line.className = 'ark-trace-failover';
+    line.textContent = failoverNoticeText(notice);
+    trace.body.appendChild(line);
+    // Keep the header honest even when the switch is the trace's first content.
     this.refreshTraceHeader(trace);
   }
 

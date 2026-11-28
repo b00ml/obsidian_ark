@@ -132,6 +132,29 @@ export interface TraceTotals {
   outputTokens?: number;
 }
 
+/** One pre-first-delta model switch (`ark.failover`), as the trace line reads it. */
+export interface FailoverNoticeText {
+  failedModel: string;
+  /** The candidate that took over; absent or null when no candidate remained. */
+  nextModel?: string | null;
+  category: string;
+  detail: string;
+}
+
+/**
+ * One quiet trace line for a failover: 原模型 → 备选（若在）→ 原因 → 类别.
+ *
+ * The switch succeeded — the turn goes on — so the line names what happened without any
+ * failure colouring or alert styling; it renders as one muted line among the trace steps.
+ */
+export function failoverNoticeText(notice: FailoverNoticeText): string {
+  const tail = [`原因 ${notice.detail}`, `类别 ${notice.category}`];
+  if (notice.nextModel) {
+    return `容灾切换 · 原模型 ${notice.failedModel} → 备选 ${notice.nextModel} · ${tail.join(' · ')}`;
+  }
+  return `容灾切换 · 原模型 ${notice.failedModel} · ${tail.join(' · ')}`;
+}
+
 /** The header line of a trace: how much work the turn did. */
 export function traceSummary(
   step: number,

@@ -183,6 +183,36 @@ describe('parseSSE', () => {
     });
   });
 
+  it('parses ark.failover in the shape the failover chain actually records', async () => {
+    // failed_model/category/detail/at on the wire, next_model optional — the backend test
+    // `test_failover_serve.py` pins this same shape.
+    const text = [
+      'event: ark.failover',
+      'data: {"failed_model":"openai/fake-chat","category":"upstream","detail":"503 upstream","next_model":"openai/fake-backup","at":"2026-11-29T00:00:00Z"}',
+      '',
+      'event: ark.failover',
+      'data: {"failed_model":"openai/fake-chat","category":"empty","detail":"流结束但没有输出","at":"2026-11-29T00:00:01Z"}',
+      '',
+    ].join('\n');
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual({
+      type: 'ark.failover',
+      failed_model: 'openai/fake-chat',
+      category: 'upstream',
+      detail: '503 upstream',
+      next_model: 'openai/fake-backup',
+      at: '2026-11-29T00:00:00Z',
+    });
+    expect(events[1]).toEqual({
+      type: 'ark.failover',
+      failed_model: 'openai/fake-chat',
+      category: 'empty',
+      detail: '流结束但没有输出',
+      at: '2026-11-29T00:00:01Z',
+    });
+  });
+
   it('handles cross-chunk line splits', async () => {
     const stream = new ReadableStream({
       start(controller) {

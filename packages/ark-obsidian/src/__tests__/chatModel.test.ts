@@ -135,15 +135,61 @@ describe('applyEvent', () => {
     expect(next.streaming).toBe(false);
   });
 
-  it('normalizes the model/server shape, which carries error + category instead of code + message', () => {
+  it('carries the unified contract shape whole: code, message, category and turn id', () => {
+    // A bubble first, so the turn id has something to bind to (a turn id binds to the reply
+    // bubble, not to the state).
+    const state = applyEvent(initialChatState(), { delta: '回答' });
+    const next = applyEvent(state, {
+      type: 'ark.error',
+      code: 'model',
+      message: '模型调用失败：401',
+      category: 'model',
+      turn_id: 'turn-abc',
+    });
+    expect(next.error).toEqual({
+      code: 'model',
+      message: '模型调用失败：401',
+      category: 'model',
+    });
+    expect(next.streaming).toBe(false);
+    const last: any = next.messages[next.messages.length - 1];
+    expect(last.turnId).toBe('turn-abc');
+  });
+
+  it('still reads the legacy {error, category} payload defensively, without throwing', () => {
+    // The unified contract replaced this shape on the wire, but a legacy or external sender
+    // may still produce it; the reader degrades instead of crashing the panel.
     const next = applyEvent(initialChatState(), {
       type: 'ark.error',
       turn_id: 't1',
       error: 'model error: 401 from upstream',
       category: 'model',
-    } as never);
-    expect(next.error).toEqual({ code: 'model', message: 'model error: 401 from upstream' });
+    } as unknown as Parameters<typeof applyEvent>[1]);
+    expect(next.error).toEqual({
+      code: 'model',
+      message: 'model error: 401 from upstream',
+      category: 'model',
+    });
     expect(next.streaming).toBe(false);
+  });
+
+  it('never throws on a payload missing every field, and degrades to an unknown error', () => {
+    const next = applyEvent(initialChatState(), {
+      type: 'ark.error',
+    } as unknown as Parameters<typeof applyEvent>[1]);
+    expect(next.error).toEqual({ code: 'unknown', message: '' });
+    expect(next.streaming).toBe(false);
+  });
+
+  it('drops a category the contract does not know, rather than showing a made-up layer', () => {
+    const next = applyEvent(initialChatState(), {
+      type: 'ark.error',
+      code: 'weird',
+      message: '外部发送方',
+      category: 'martian',
+      turn_id: 't1',
+    } as unknown as Parameters<typeof applyEvent>[1]);
+    expect(next.error).toEqual({ code: 'weird', message: '外部发送方' });
   });
 
   it('opens the assistant bubble when references precede the first token', () => {
@@ -182,6 +228,50 @@ describe('applyEvent', () => {
     expect(empty).toBe(state);
     const junk = applyEvent(state, { type: 'ark.references', references: [{ path: '' }, { path: '   ' }] });
     expect(junk).toBe(state);
+  });
+
+  it('records ark.failover on the reply bubble, creating it when no text has streamed yet', () => {
+    // The switch happens before any body text, so the notice lands on a fresh empty
+    // assistant message (mirroring references) and the trace has a home to render into.
+    const next = applyEvent(initialChatState(), {
+      type: 'ark.failover',
+      failed_model: 'primary-model',
+      category: 'upstream',
+      detail: '上游 503',
+      next_model: 'backup-model',
+      at: '2026-11-29T00:00:00Z',
+    });
+    expect(next.messages).toHaveLength(1);
+    const bubble: any = next.messages[0];
+    expect(bubble.role).toBe('assistant');
+    expect(bubble.content).toBe('');
+    expect(bubble.failovers).toEqual([{
+      failedModel: 'primary-model',
+      nextModel: 'backup-model',
+      category: 'upstream',
+      detail: '上游 503',
+      at: '2026-11-29T00:00:00Z',
+    }]);
+  });
+
+  it('appends a failover to the streaming assistant message, and no candidate means null', () => {
+    let state = applyEvent(initialChatState(), { delta: '回答' });
+    state = applyEvent(state, {
+      type: 'ark.failover',
+      failed_model: 'primary-model',
+      category: 'auth',
+      detail: 'token 被拒绝',
+      at: '2026-11-29T00:00:00Z',
+    });
+    const last: any = state.messages[state.messages.length - 1];
+    expect(last.content).toBe('回答');
+    expect(last.failovers).toEqual([{
+      failedModel: 'primary-model',
+      nextModel: null,
+      category: 'auth',
+      detail: 'token 被拒绝',
+      at: '2026-11-29T00:00:00Z',
+    }]);
   });
 });
 

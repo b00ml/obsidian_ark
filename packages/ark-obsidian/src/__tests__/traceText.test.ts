@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionArgumentsText, formatDuration, formatTokens, splitTool, summariseArguments, toolLabel, traceSummary } from '../traceText';
+import { actionArgumentsText, failoverNoticeText, formatDuration, formatTokens, splitTool, summariseArguments, toolLabel, traceSummary } from '../traceText';
 
 describe('splitTool', () => {
   it('splits an MCP tool id into server and tool', () => {
@@ -148,5 +148,25 @@ describe('summariseArguments over the wire shapes', () => {
     expect(summariseArguments({})).toBe('');
     expect(summariseArguments('{}')).toBe('');
     expect(summariseArguments(undefined)).toBe('');
+  });
+});
+
+describe('failoverNoticeText', () => {
+  it('reads 原模型 → 备选, then the reason and the category, in one quiet line', () => {
+    expect(failoverNoticeText({
+      failedModel: 'primary-model',
+      nextModel: 'backup-model',
+      category: 'upstream',
+      detail: '上游 503',
+    })).toBe('容灾切换 · 原模型 primary-model → 备选 backup-model · 原因 上游 503 · 类别 upstream');
+  });
+
+  it('leaves the 备选 out when no candidate remained', () => {
+    expect(failoverNoticeText({
+      failedModel: 'primary-model',
+      nextModel: null,
+      category: 'empty',
+      detail: '流结束但没有输出',
+    })).toBe('容灾切换 · 原模型 primary-model · 原因 流结束但没有输出 · 类别 empty');
   });
 });

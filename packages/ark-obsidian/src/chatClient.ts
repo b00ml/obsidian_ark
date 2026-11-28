@@ -53,6 +53,39 @@ export interface NoteReference {
   section?: string;
 }
 
+/**
+ * The enum vocabularies the committed contract snapshot fixes
+ * (`packages/ark-agent/contract.schema.json`, the single source ticket 01 established).
+ * Each array is the single source of both its runtime values and the TypeScript union
+ * derived from it, and the contract gate test (`contractGate.test.ts`) compares every one
+ * against the snapshot — so a backend rename or enum addition fails the gate before it
+ * reaches the panel.
+ */
+
+/** How a tool call ended (`ark.tool_result.state`). */
+export const TOOL_RESULT_STATES = ['ok', 'failed', 'not_run', 'indeterminate'] as const;
+export type ToolResultState = (typeof TOOL_RESULT_STATES)[number];
+
+/** Which layer an `ark.error` came from (`ark.error.category`). */
+export const ERROR_CATEGORIES = ['server', 'model', 'tool'] as const;
+export type ArkErrorCategory = (typeof ERROR_CATEGORIES)[number];
+
+/** Why one failover candidate was skipped (`ark.failover.category`): probe verdicts plus `empty`. */
+export const FAILOVER_CATEGORIES = [
+  'ok', 'auth', 'not_found', 'network', 'rate_limit', 'timeout', 'upstream', 'config', 'empty',
+] as const;
+export type FailoverCategory = (typeof FAILOVER_CATEGORIES)[number];
+
+/** One working-plan step's state (`ark.plan.steps[].status`). */
+export const PLAN_STEP_STATUSES = ['pending', 'in_progress', 'done', 'skipped'] as const;
+export type PlanStepStatus = (typeof PLAN_STEP_STATUSES)[number];
+
+/** What a `/v1/models/check` probe names as its verdict (`ModelCheckResponse.category`). */
+export const PROBE_CATEGORIES = [
+  'ok', 'auth', 'not_found', 'network', 'rate_limit', 'timeout', 'upstream', 'config',
+] as const;
+export type ProbeCategory = (typeof PROBE_CATEGORIES)[number];
+
 export interface ArkSessionEvent {
   type: 'ark.session';
   session_id: string;
@@ -85,7 +118,7 @@ export interface ArkToolResultEvent {
    * How the call ended: `ok` and `failed` are proved, `not_run` means it never ran, and
    * `indeterminate` means it ran but nobody knows whether it took effect.
    */
-  state?: 'ok' | 'failed' | 'not_run' | 'indeterminate';
+  state?: ToolResultState;
   result: string;
   /** How long the tool ran; the server reports it once it knows. */
   duration_ms?: number;
@@ -132,17 +165,41 @@ export interface ArkSnapshotEvent {
 export interface ArkErrorEvent {
   type: 'ark.error';
   /**
-   * The wire carries TWO shapes for this event and the reader accepts both: budget and
-   * tool_indeterminate errors name themselves with `code` + `message`, while model and
-   * server failures travel as `error` + `category` (no `code`). Reading `message` alone
-   * made every model failure throw `undefined.trim` in the panel.
+   * The unified contract shape (`contracts.py`, snapshot `ark.error`): `code` + `message`
+   * required, `category` / `turn_id` riding along when they mean anything. Every failure
+   * on the stream — turn business errors (budget / model / unknown write) and the
+   * top-level catch-all alike — speaks this one shape. The legacy heterogeneous
+   * `{error, category}` payload is no longer on the wire, but a legacy or external sender
+   * may still produce it, so the reading layer (`applyEvent`) keeps a defensive fallback
+   * to `error`: it never throws, whatever fields are missing.
    */
-  code?: string;
-  message?: string;
+  code: string;
+  message: string;
+  category?: ArkErrorCategory | null;
+  turn_id?: string | null;
+  /** Legacy/external payloads only; not part of the contract. Read defensively. */
   error?: string;
-  category?: string;
-  /** The turn that failed, when the error happened inside one. */
-  turn_id?: string;
+}
+
+/**
+ * One pre-first-delta switch to the next candidate in `[primary, *fallbacks]`
+ * (`ark.failover`). The fields are exactly what the failover chain records — the model
+ * whose call failed, why (`category`), the redacted `detail`, the candidate taking over
+ * (`next_model`) and the UTC instant (`at`) — not the idealized
+ * `{from_model, to_model, reason, attempt}` shape that never was on the wire.
+ */
+export interface ArkFailoverEvent {
+  type: 'ark.failover';
+  /** The model whose call failed before the first token reached the stream. */
+  failed_model: string;
+  /** Why the candidate was skipped: a probe verdict, plus `empty` for a stream that ended saying nothing. */
+  category: FailoverCategory;
+  /** The redacted failure detail, safe to show. */
+  detail: string;
+  /** The candidate taking over; absent or null when no candidate remained. */
+  next_model?: string | null;
+  /** The UTC instant of the switch. */
+  at: string;
 }
 
 /**
@@ -158,7 +215,7 @@ export interface ArkReferencesEvent {
 /** One step of the working plan the model maintains with `ark_plan` during a turn. */
 export interface PlanStep {
   title: string;
-  status: 'pending' | 'in_progress' | 'done' | 'skipped';
+  status: PlanStepStatus;
   /** Where the evidence lives, e.g. a note path with a line range. */
   anchor?: string;
 }
@@ -183,7 +240,28 @@ export type SSEEvent =
   | ArkErrorEvent
   | ArkReferencesEvent
   | ArkPlanEvent
+  | ArkFailoverEvent
   | StreamChunk;
+
+/**
+ * Every `ark.*` event type this client registers and parses, in `SSEEvent` order.
+ *
+ * The contract gate test (`contractGate.test.ts`) compares this list against the committed
+ * snapshot's `sse_events` — exactly these ten, no more, no less — so a backend event rename
+ * or addition fails the gate before anything on the wire goes unparsed by the panel.
+ */
+export const ARK_EVENT_TYPES = [
+  'ark.session',
+  'ark.tool_call',
+  'ark.tool_result',
+  'ark.pending_action',
+  'ark.steer',
+  'ark.snapshot',
+  'ark.error',
+  'ark.references',
+  'ark.plan',
+  'ark.failover',
+] as const;
 
 interface ParsedLine {
   eventType: string | null;

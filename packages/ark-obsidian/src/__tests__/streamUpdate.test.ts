@@ -11,6 +11,14 @@ const snapshot: SSEEvent = { type: 'ark.snapshot', commit: 'abc123', files: 2 };
 const references: SSEEvent = { type: 'ark.references', references: [{ path: 'notes/a.md' }] };
 const pending: SSEEvent = { type: 'ark.pending_action', action_id: 'a1', tool: 'write', arguments: {} };
 const error: SSEEvent = { type: 'ark.error', code: 'model', message: 'boom' };
+const failover: SSEEvent = {
+  type: 'ark.failover',
+  failed_model: 'primary-model',
+  category: 'upstream',
+  detail: '上游 503',
+  next_model: 'backup-model',
+  at: '2026-11-29T00:00:00Z',
+};
 
 describe('planStreamAction', () => {
   it('skips events that changed nothing on screen', () => {
@@ -33,6 +41,10 @@ describe('planStreamAction', () => {
     expect(planStreamAction(references, true, true)).toEqual({ kind: 'references' });
     expect(planStreamAction(pending, true, true)).toEqual({ kind: 'pending-action' });
     expect(planStreamAction(error, true, true)).toEqual({ kind: 'error' });
+  });
+
+  it('gives ark.failover its own action, so the switch is never silently dropped', () => {
+    expect(planStreamAction(failover, true, true)).toEqual({ kind: 'failover' });
   });
 
   it('skips a session event even when it advances the view', () => {

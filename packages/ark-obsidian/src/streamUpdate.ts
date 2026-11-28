@@ -29,6 +29,8 @@ export type StreamAction =
   | { kind: 'references' }
   /** The turn is waiting for the user to approve a write. */
   | { kind: 'pending-action' }
+  /** A pre-first-delta model switch was recorded: the turn's trace gets one quiet notice. */
+  | { kind: 'failover' }
   /** The turn failed. */
   | { kind: 'error' };
 
@@ -63,6 +65,10 @@ export function planStreamAction(
       return { kind: 'references' };
     case 'ark.pending_action':
       return { kind: 'pending-action' };
+    case 'ark.failover':
+      // Not `skip`: the switch happened before any body text, and the only place the user
+      // ever sees it is the turn's trace — one muted line among the steps.
+      return { kind: 'failover' };
     case 'ark.error':
       return { kind: 'error' };
     default:
