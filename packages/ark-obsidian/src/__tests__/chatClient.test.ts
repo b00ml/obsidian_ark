@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   chatFailureMessage,
+  fetchModelTiers,
   parseSSE,
   probeConnection,
   sendChatRequest,
   sendActionDecision,
+  sendSteer,
   endSession,
   type SSEEvent,
 } from '../chatClient';
@@ -115,6 +117,42 @@ describe('parseSSE', () => {
     ]);
   });
 
+  it('parses ark.plan event with the working plan steps', async () => {
+    const text = [
+      'event: ark.plan',
+      'data: {"steps":[{"title":"读主线笔记","status":"in_progress","anchor":"note.md 第 1-3 行"},'
+        + '{"title":"写综述","status":"pending"}]}',
+      '',
+    ].join('\n');
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      type: 'ark.plan',
+      steps: [
+        { title: '读主线笔记', status: 'in_progress', anchor: 'note.md 第 1-3 行' },
+        { title: '写综述', status: 'pending' },
+      ],
+    });
+  });
+
+  it('parses an ark.plan clear, where empty steps mean the plan was removed', async () => {
+    const text = `event: ark.plan\ndata: {"steps":[]}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ type: 'ark.plan', steps: [] });
+  });
+
+  it('parses ark.steer event with the interjection and its turn', async () => {
+    const text = `event: ark.steer\ndata: {"message":"先别发，改走归档流程","turn_id":"t-1"}\n\n`;
+    const events = await collect(makeStream(text));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      type: 'ark.steer',
+      message: '先别发，改走归档流程',
+      turn_id: 't-1',
+    });
+  });
+
   it('handles cross-chunk line splits', async () => {
     const stream = new ReadableStream({
       start(controller) {
@@ -215,6 +253,33 @@ describe('sendChatRequest', () => {
   });
 });
 
+describe('fetchModelTiers', () => {
+  it('parses the tiers out of a /v1/models response', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        object: 'list',
+        data: [{ id: 'fake-chat' }],
+        tiers: ['auto', 'chat', 'fast', 'deep'],
+      }),
+    });
+
+    const tiers = await fetchModelTiers('http://localhost:8650', 'token');
+
+    expect(tiers).toEqual(['auto', 'chat', 'fast', 'deep']);
+  });
+
+  it('degrades to the default pair on any failure, never blocking the chat', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new Error('down'));
+
+    expect(await fetchModelTiers('http://localhost:8650', 'token')).toEqual(['auto', 'chat']);
+
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404 });
+
+    expect(await fetchModelTiers('http://localhost:8650', 'token')).toEqual(['auto', 'chat']);
+  });
+});
+
 describe('chatFailureMessage', () => {
   it('maps a missing chat model to what to fix', () => {
     expect(chatFailureMessage(404, '{"detail":"No chat model configured"}')).toContain('未配置对话模型');
@@ -251,6 +316,32 @@ describe('sendActionDecision', () => {
     );
   });
 
+  it('carries the note with the decision when one was typed', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, body: new ReadableStream() });
+
+    await sendActionDecision('http://localhost:8650', 'token', 'a1', 'reject', '收件人错了');
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/actions/a1',
+      expect.objectContaining({
+        body: JSON.stringify({ decision: 'reject', reason: '收件人错了' }),
+      })
+    );
+  });
+
+  it('omits the note field entirely when none was typed', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, body: new ReadableStream() });
+
+    await sendActionDecision('http://localhost:8650', 'token', 'a1', 'approve', undefined);
+
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/actions/a1',
+      expect.objectContaining({
+        body: JSON.stringify({ decision: 'approve' }),
+      })
+    );
+  });
+
   it('throws on 409 expired action', async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: false,
@@ -259,6 +350,38 @@ describe('sendActionDecision', () => {
     });
 
     await expect(sendActionDecision('http://localhost:8650', 'token', 'a1', 'approve')).rejects.toThrow('409: Action expired');
+  });
+});
+
+describe('sendSteer', () => {
+  it('posts the interjection to the session and reports the queue position', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ session_id: 's1', status: 'queued', position: 1 }),
+    });
+
+    const result = await sendSteer('http://localhost:8650', 'token', 's1', '先别发，改走归档流程');
+
+    expect(result).toEqual({ session_id: 's1', status: 'queued', position: 1 });
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost:8650/v1/sessions/s1/steer',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Authorization: 'Bearer token' }),
+        body: JSON.stringify({ message: '先别发，改走归档流程' }),
+      })
+    );
+  });
+
+  it('throws with the status when there is no active turn', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      text: async () => '{"detail":"no active turn in this session"}',
+    });
+
+    await expect(sendSteer('http://localhost:8650', 'token', 's1', 'hello'))
+      .rejects.toThrow('409');
   });
 });
 

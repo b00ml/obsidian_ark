@@ -3,6 +3,8 @@
  * Parses standard `data: {...}` lines and `event: ark.*` lines.
  */
 
+import { parseTiers, type Tier } from './tiers';
+
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -17,6 +19,8 @@ export interface ChatRequest {
     thread?: string;
     /** The workbench focus to burn after this one send: the active note and offered item cards. */
     workbench?: WorkbenchFocus;
+    /** Which model tier serves this turn; the server falls back to chat when unconfigured. */
+    tier?: Tier;
   };
 }
 
@@ -86,6 +90,14 @@ export interface ArkPendingActionEvent {
   summary?: string;
 }
 
+/** A user interjection the turn merged into its conversation between two tool batches. */
+export interface ArkSteerEvent {
+  type: 'ark.steer';
+  message: string;
+  /** The turn that consumed the interjection, when the server reports it. */
+  turn_id?: string;
+}
+
 export interface ArkSnapshotEvent {
   type: 'ark.snapshot';
   /** Which model step this snapshot closes; absent on the turn's final snapshot. */
@@ -117,6 +129,20 @@ export interface ArkReferencesEvent {
   references: NoteReference[];
 }
 
+/** One step of the working plan the model maintains with `ark_plan` during a turn. */
+export interface PlanStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'skipped';
+  /** Where the evidence lives, e.g. a note path with a line range. */
+  anchor?: string;
+}
+
+export interface ArkPlanEvent {
+  type: 'ark.plan';
+  /** The whole checklist after this update; an empty list means the plan was cleared. */
+  steps: PlanStep[];
+}
+
 export interface StreamChunk {
   delta: string;
 }
@@ -126,9 +152,11 @@ export type SSEEvent =
   | ArkToolCallEvent
   | ArkToolResultEvent
   | ArkPendingActionEvent
+  | ArkSteerEvent
   | ArkSnapshotEvent
   | ArkErrorEvent
   | ArkReferencesEvent
+  | ArkPlanEvent
   | StreamChunk;
 
 interface ParsedLine {
@@ -257,13 +285,18 @@ export async function sendChatRequest(
 }
 
 /**
- * Send an action decision (approve/reject).
+ * Send an action decision (approve/reject), with the user's optional note.
+ *
+ * The note rides with the decision: on reject it is the reason the model reads, on approve it is
+ * appended to the tool's receipt. A blank note is omitted, so the request is exactly what it
+ * always was when the user typed nothing.
  */
 export async function sendActionDecision(
   baseUrl: string,
   token: string,
   actionId: string,
-  decision: 'approve' | 'reject'
+  decision: 'approve' | 'reject',
+  reason?: string
 ): Promise<ReadableStream<Uint8Array>> {
   const url = `${baseUrl}/v1/actions/${actionId}`;
   const res = await fetch(url, {
@@ -272,7 +305,7 @@ export async function sendActionDecision(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ decision }),
+    body: JSON.stringify({ decision, ...(reason ? { reason } : {}) }),
   });
 
   if (!res.ok) {
@@ -285,6 +318,33 @@ export async function sendActionDecision(
   }
 
   return res.body;
+}
+
+/**
+ * Send a mid-turn interjection (`steer`) to a session's active turn.
+ *
+ * The turn picks it up when the current tool batch settles; the stream is never cut. A 409 means
+ * there is nothing to steer - no such session, or its turn has already closed.
+ */
+export async function sendSteer(
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  message: string
+): Promise<{ status: string; position: number }> {
+  const url = `${baseUrl}/v1/sessions/${sessionId}/steer`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ message }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status}: ${text}`);
+  }
+
+  return res.json();
 }
 
 /**
@@ -444,6 +504,24 @@ export async function probeConnection(
     return 'unreachable';
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * The tiers the server can serve, for the panel's selector.
+ *
+ * Any failure is the default pair, never an error: a selector that cannot load must not
+ * block the chat.
+ */
+export async function fetchModelTiers(baseUrl: string, token: string): Promise<Tier[]> {
+  try {
+    const res = await fetch(`${baseUrl.trim().replace(/\/+$/, '')}/v1/models`, {
+      headers: authHeaders(token),
+    });
+    if (!res.ok) return parseTiers({});
+    return parseTiers(await res.json());
+  } catch {
+    return parseTiers({});
   }
 }
 

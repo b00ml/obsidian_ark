@@ -63,7 +63,16 @@ def fake_model_credentials(monkeypatch):
 
 
 class FakeModel:
-    """OpenAI-compatible fake model endpoint for testing."""
+    """OpenAI-compatible fake model endpoint for testing.
+
+    Beyond the global `script` / `content`, `route(model_name, script)` gives one model name its
+    own scripted replies (a per-name cursor, independent of the global one) — this is how tier
+    tests tell which model served: `chat` / `fast` / `deep` are different model names hitting the
+    same endpoint. Routing matches the model string LiteLLM actually sends, which is the config
+    name without its `provider/` prefix (`openai/fake-fast` arrives as `fake-fast`).
+    A script entry may carry `"think"`: its text is wrapped in `<think>...</think>` ahead of the
+    entry's `content`, so a test can script a reasoning-model reply.
+    """
 
     def __init__(self):
         self.requests = []
@@ -74,6 +83,8 @@ class FakeModel:
         self.release = threading.Event()
         self.script = []
         self._script_index = 0
+        self.routes: dict[str, list] = {}
+        self._route_index: dict[str, int] = {}
 
         model = self
 
@@ -115,14 +126,28 @@ class FakeModel:
                             self.wfile.write(json.dumps(error).encode())
                         return
 
-                    # Get response from script or fallback to content
-                    if model.script and model._script_index < len(model.script):
+                    # Get response from the model's own route, or the global script, or content
+                    found = model._route_for(body.get("model", ""))
+                    if found is not None:
+                        route_key, route = found
+                        index = model._route_index.get(route_key, 0)
+                        if index < len(route):
+                            model._route_index[route_key] = index + 1
+                            response = route[index]
+                        else:
+                            response = {"content": ""}
+                    elif model.script and model._script_index < len(model.script):
                         response = model.script[model._script_index]
                         model._script_index += 1
                     else:
                         response = {"content": model.content}
                     if callable(response):
                         response = response(body)
+                    if isinstance(response, dict) and response.get("think"):
+                        response = dict(response)
+                        response["content"] = (
+                            f"<think>{response['think']}</think>" + response.get("content", "")
+                        )
 
                     if body.get("stream"):
                         self.send_response(200)
@@ -221,6 +246,17 @@ class FakeModel:
 
     def reply_with(self, candidates: list[dict]) -> None:
         self.content = json.dumps(candidates, ensure_ascii=False)
+
+    def route(self, model_name: str, script: list) -> None:
+        """Script one model name's replies; the name matches without its `provider/` prefix."""
+        self.routes[model_name] = script
+
+    def _route_for(self, model_name: str) -> tuple[str, list] | None:
+        """This request's scripted replies as `(matched_key, script)`, or None."""
+        for candidate in (model_name, model_name.split("/")[-1]):
+            if candidate in self.routes:
+                return candidate, self.routes[candidate]
+        return None
 
     def close(self) -> None:
         self.release.set()

@@ -6,7 +6,7 @@ from typing import AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ark_agent.sessions import SessionManager
 from ark_agent.usage import UsageTracker
@@ -49,6 +49,10 @@ class ArkExtensions(BaseModel):
     session_id: str | None = None
     thread: str | None = None
     workbench: dict | None = None
+    # Which model tier serves this turn (`ark_agent.routing`): `auto` is the
+    # conversation model with nothing in front of it; an unconfigured `fast` /
+    # `deep` falls back to chat and says so in the turn's trajectory.
+    tier: Literal["auto", "fast", "chat", "deep"] = "auto"
 
 
 class ChatCompletionRequest(BaseModel):
@@ -64,6 +68,23 @@ class ActionDecision(BaseModel):
     """Body of POST /v1/actions/<id>."""
 
     decision: Literal["approve", "reject"]
+    # An optional note the user attached to the decision. Whitespace-only means none, so an
+    # untouched input box behaves exactly like the old one-field request.
+    reason: str | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def blank_reason_is_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        return trimmed or None
+
+
+class SteerRequest(BaseModel):
+    """Body of POST /v1/sessions/<id>/steer."""
+
+    message: str
 
 
 class SessionTitle(BaseModel):
@@ -90,6 +111,9 @@ class ModelsResponse(BaseModel):
     # Extensions that are configured but not serving, by stable category. Without this they only
     # reached the service log, so a host had no way to tell why a collect tool was missing.
     extension_errors: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # The tiers a chat request may name (`ark` extension). `auto` and `chat` always serve; the
+    # rest appear only when configured, so a panel can build its selector and degrade safely.
+    tiers: list[str] = Field(default_factory=list)
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -106,8 +130,14 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if not config.chat_model:
             raise HTTPException(status_code=404, detail="No chat model configured")
 
+        tiers = ["auto", "chat"]
+        if config.fast_model:
+            tiers.append("fast")
+        if config.deep_model:
+            tiers.append("deep")
         return ModelsResponse(
             data=[Model(id=config.chat_model)],
+            tiers=tiers,
             external_mcp_errors=session_manager.external_mcp.connection_errors,
             extension_errors=session_manager.core_server.extensions.failures(),
         )
@@ -129,11 +159,12 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
         workbench = request_body.ark.workbench
+        tier = request_body.ark.tier
 
         async def event_stream_with_session() -> AsyncIterator[str]:
             """Emit session event first, then stream the turn."""
             yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
-            async for line in sse_stream(agent.run_turn(messages, workbench=workbench)):
+            async for line in sse_stream(agent.run_turn(messages, workbench=workbench, tier=tier)):
                 yield line
 
         return StreamingResponse(event_stream_with_session(), media_type="text/event-stream")
@@ -142,15 +173,38 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
     async def decide_action(action_id: str, body: ActionDecision):
         """Approve or reject a pending write and stream the rest of the turn.
 
-        Unknown, already decided and expired ids are 409 with the reason.
+        Unknown, already decided and expired ids are 409 with the reason. An optional `reason`
+        rides with the decision: on reject it becomes the receipt the model reads, on approve it
+        is appended to the tool's receipt - it never rewrites the approved arguments.
         """
         agent = session_manager.find_action_owner(action_id)
         if agent is None:
             raise HTTPException(status_code=409, detail="unknown action")
-        pending, reason = agent.claim_action(action_id, body.decision)
+        pending, error = agent.claim_action(action_id, body.decision, body.reason)
         if pending is None:
-            raise HTTPException(status_code=409, detail=reason)
+            raise HTTPException(status_code=409, detail=error)
         return StreamingResponse(sse_stream(agent.resume(pending)), media_type="text/event-stream")
+
+    @router.post("/sessions/{session_id}/steer")
+    async def steer_session(session_id: str, body: SteerRequest):
+        """Queue a user interjection for the session's active turn.
+
+        The turn loop drains the queue after the current tool batch settles and before the next
+        model request, so the message joins the conversation without cutting the stream. A session
+        that is not in memory, or one whose turn has already closed, has nothing to steer - 409
+        with the reason, so the client never believes an interjection was consumed when it was not.
+        """
+        message = body.message.strip()
+        if not message:
+            raise HTTPException(status_code=400, detail="steer message must not be empty")
+        agent = await session_manager.get(session_id)
+        state = agent.active_state if agent is not None else None
+        if state is None or state.closed:
+            raise HTTPException(status_code=409, detail="no active turn in this session")
+        # A turn that closes between the check above and the append leaves the message queued
+        # unread; it is recorded nowhere and the next steer reports the session as idle.
+        state.steer_queue.append(message)
+        return {"session_id": session_id, "status": "queued", "position": len(state.steer_queue)}
 
     @router.post("/sessions/{session_id}/end")
     async def end_session(session_id: str) -> dict:

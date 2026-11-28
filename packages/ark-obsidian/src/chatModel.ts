@@ -2,7 +2,7 @@
  * Chat state: messages, streaming, tool calls, confirmations, snapshots, errors.
  */
 
-import type { ArkSnapshotEvent, ChatMessage, NoteReference, SSEEvent, SessionRecord } from './chatClient';
+import type { ArkSnapshotEvent, ChatMessage, NoteReference, PlanStep, SSEEvent, SessionRecord } from './chatClient';
 
 export interface ToolResult {
   ok: boolean;
@@ -60,6 +60,12 @@ export interface ChatState {
   streaming: boolean;
   pendingAction: PendingAction | null;
   lastSnapshot: ArkSnapshotEvent | null;
+  /**
+   * The working plan the model maintains with `ark_plan` this turn, as the latest `ark.plan`
+   * event carried it. Null until one arrives; an empty list means the model cleared it. A new
+   * user message starts a fresh turn, so the previous plan is forgotten.
+   */
+  workingPlan: PlanStep[] | null;
   undoResult: UndoResult | null;
   error: ErrorInfo | null;
 }
@@ -70,6 +76,7 @@ export function initialChatState(): ChatState {
     streaming: false,
     pendingAction: null,
     lastSnapshot: null,
+    workingPlan: null,
     undoResult: null,
     error: null,
   };
@@ -220,6 +227,12 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
         error: { code: event.code, message: event.message },
       };
 
+    case 'ark.plan':
+      return {
+        ...state,
+        workingPlan: event.steps,
+      };
+
     default:
       return state;
   }
@@ -268,6 +281,8 @@ export function addUserMessage(state: ChatState, content: string): ChatState {
     messages: [...state.messages, { role: 'user', content }],
     streaming: true,
     error: null,
+    // A new message is a new turn: the server cleared the working plan when the last one ended.
+    workingPlan: null,
   };
 }
 

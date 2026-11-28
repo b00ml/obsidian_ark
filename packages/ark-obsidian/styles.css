@@ -240,6 +240,20 @@ body {
   gap: var(--ark-space-2);
 }
 
+.ark-tier {
+  flex: none;
+}
+
+.ark-tier-select {
+  max-width: 64px;
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-muted);
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: 1px 4px;
+}
+
 .ark-conn {
   display: flex;
   align-items: center;
@@ -857,6 +871,17 @@ body {
   max-height: 160px;
   overflow-y: auto;
   color: var(--ark-text-muted);
+}
+
+.ark-pending-action-reason {
+  resize: vertical;
+  min-height: 44px;
+  padding: var(--ark-space-2);
+  border-radius: var(--ark-radius-sm);
+  border: 1px solid var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
 }
 
 .ark-pending-action-buttons {

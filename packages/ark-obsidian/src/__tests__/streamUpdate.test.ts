@@ -72,6 +72,7 @@ describe('deltaTarget', () => {
     streaming: true,
     pendingAction: null,
     lastSnapshot: null,
+    workingPlan: null,
     undoResult: null,
     error: null,
   });

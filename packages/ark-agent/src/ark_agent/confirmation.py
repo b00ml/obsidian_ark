@@ -25,11 +25,14 @@ DEFAULT_EXPIRY_SECONDS = 15 * 60
 
 # The agent's own built-in tools. They are published by this process, not by an MCP server, so
 # their contract is declared here - the same trust level as Core's registry, and still a
-# declaration rather than an inference from the tool's name.
+# declaration rather than an inference from the tool's name. `docs/testing.md` pins the rule:
+# a new local meta tool is registered here *and* in `ark_agent.toolsets.META_TOOL_NAMES`.
 LOCAL_TOOLS = {
     "ark_load_skill": contract.contract(contract.READ, contract.CORE),
     # Activation only changes which schemas this process offers next step; it touches no data.
     "ark_enable_toolset": contract.contract(contract.READ, contract.CORE),
+    # The working plan lives in this process's system area; a call rewrites a draft, not data.
+    "ark_plan": contract.contract(contract.READ, contract.CORE),
 }
 
 
@@ -82,6 +85,7 @@ class PendingAction:
         self.created_at = datetime.now()
         self.expires_at = self.created_at + timedelta(seconds=pending_expiry_seconds())
         self.status = "pending"  # pending | approve | reject | expired
+        self.decision_reason: str | None = None  # the note the user attached, when they decide
         self.timer = None
 
     def claim(self, decision: str) -> str | None:

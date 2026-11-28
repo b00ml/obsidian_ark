@@ -129,3 +129,11 @@ def test_chat_completions_streams_events(v1_client, fake_model):
         # Since events come as separate SSE events, we just check we got data
         assert len(events) > 0
 
+
+
+def test_models_lists_only_the_baseline_tiers_when_nothing_is_configured(test_config, v1_client):
+    """A vault with just `chat` serves `auto` and `chat`; the selector degrades to hidden."""
+    response = v1_client.get("/v1/models")
+
+    assert response.status_code == 200
+    assert response.json()["tiers"] == ["auto", "chat"]
