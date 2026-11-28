@@ -14,6 +14,12 @@ one place (spec §6「流式前自动容灾」):
   panel is already showing — has been forwarded downstream, this step is locked. A
   stream that breaks afterwards propagates its error to the loop's existing error path;
   a candidate is never replayed over what the user already saw.
+- The reply text is scrubbed through the shared `<think>` filter before it counts: a
+  monologue wrapped in `<think>...</think>` inside `content` is separated out — it rides
+  the panel's reasoning channel and the trajectory's `reasoning`, while the gate opens on
+  the business text that remains. A pure-think stream therefore counts as an empty reply
+  the chain may retry, and the answer never carries think residue even when a tag is
+  split across chunk boundaries.
 
 Usage only counts what upstream actually reported: an attempt that died before its final
 chunk contributes nothing, an empty reply that did report usage does. Budget accounting
@@ -21,6 +27,7 @@ in the loop reads the totals off the finished step, exactly as before.
 """
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from time import perf_counter
 from typing import AsyncIterator
 
@@ -28,15 +35,14 @@ import litellm
 
 from ark_core.config import Config
 from ark_core.probe import classify_exception
+from ark_core.security import redacted_detail
+from ark_core.thinking import ThinkStreamFilter
 
 from ark_agent.routing import RouteDecision
-from .run_log import redact
 
 #: Categories a failed candidate can be recorded under. Only the first five hand the
 #: step to the next candidate; the rest are deterministic dead ends.
 RETRYABLE_CATEGORIES = frozenset({"rate_limit", "upstream", "network", "timeout", "empty"})
-
-_DETAIL_CAP = 300
 
 
 @dataclass(frozen=True)
@@ -86,11 +92,6 @@ class StepExhausted(Exception):
     """Every candidate failed before the first business delta; the message names each attempt."""
 
 
-def _detail(exc: BaseException) -> str:
-    """The redacted, capped one-line story of a candidate's failure."""
-    return redact(f"{type(exc).__name__}: {exc}")[:_DETAIL_CAP]
-
-
 def _record(failed: Candidate, category: str, detail: str, nxt: Candidate | None, at: str) -> dict:
     return {
         "failed_model": failed.model,
@@ -121,12 +122,13 @@ class StepFailover:
         Chunks before the first business delta are held back, so a candidate that dies
         or comes back empty leaves nothing behind for the client to see; they flush the
         moment business content appears — which is also the moment the hard gate locks.
-        After the stream, `self.outcome` carries the serving attempt's message and the
-        usage every attempt reported. An exhausted chain raises `StepExhausted`; a break
-        after the gate locked re-raises the original error.
+        `content` is scrubbed through the shared `<think>` filter first and the gate reads
+        the scrubbed text, so an inline monologue is separated into the reasoning channel
+        and a pure-think stream stays an empty, retryable reply. After the stream,
+        `self.outcome` carries the serving attempt's message and the usage every attempt
+        reported. An exhausted chain raises `StepExhausted`; a break after the gate locked
+        re-raises the original error.
         """
-        from datetime import datetime, timezone
-
         started = perf_counter()
         failures: list[tuple[Candidate, str, str]] = []
         records: list[dict] = []
@@ -139,8 +141,22 @@ class StepFailover:
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             tool_calls: list[dict] = []
+            # One scrubber per attempt: a candidate's unclosed monologue must never bleed
+            # into the next candidate's answer (its buffered chunks are dropped anyway).
+            scrubber = ThinkStreamFilter()
             serving = False  # this attempt has flushed to the client: the gate is locked
             buffered: list[dict] = []
+            last = None  # the last chunk seen, for the synthetic flush at stream end
+
+            def envelope(chunk) -> dict:
+                """The chunk header a synthetic flush reuses from the real stream."""
+                return {
+                    "id": chunk.id,
+                    "object": "chat.completion.chunk",
+                    "created": chunk.created,
+                    "model": chunk.model,
+                }
+
             try:
                 kwargs = {}
                 if candidate.reasoning_effort:
@@ -157,6 +173,7 @@ class StepFailover:
                     **kwargs,
                 )
                 async for chunk in response:
+                    last = chunk
                     usage = getattr(chunk, "usage", None)
                     if usage:
                         prompt_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
@@ -167,9 +184,25 @@ class StepFailover:
                     content = delta.content
                     thought = getattr(delta, "reasoning_content", None)
                     tool_deltas = getattr(delta, "tool_calls", None)
-                    # Any of these is already in front of the user's eyes: a replay of it
-                    # would show the answer (or the monologue) twice, so it locks the gate.
-                    business = bool(content) or bool(tool_deltas) or bool(thought)
+                    # The reply text may carry the monologue inline (`<think>...</think>`):
+                    # scrub it first, and the gate reads the business text that remains — a
+                    # pure-think stream says nothing the client may see, so it stays an
+                    # empty, retryable reply instead of locking the gate.
+                    business_text = scrubber.feed(content) if content else ""
+                    monologue = scrubber.drain_think()
+                    business = bool(business_text) or bool(tool_deltas) or bool(thought)
+                    forwarded = delta.model_dump(exclude_none=True)
+                    if content and business_text != content:
+                        # Only the monologue left the text; a fully-think chunk carries no
+                        # content at all rather than an empty string.
+                        if business_text:
+                            forwarded["content"] = business_text
+                        else:
+                            forwarded.pop("content", None)
+                    if monologue:
+                        # The separated monologue rides the panel's existing reasoning
+                        # channel, in arrival order, exactly like a native one.
+                        forwarded["reasoning_content"] = (thought or "") + monologue
                     data = {
                         "id": chunk.id,
                         "object": "chat.completion.chunk",
@@ -178,7 +211,7 @@ class StepFailover:
                         "choices": [
                             {
                                 "index": 0,
-                                "delta": delta.model_dump(exclude_none=True),
+                                "delta": forwarded,
                                 "finish_reason": chunk.choices[0].finish_reason,
                             }
                         ],
@@ -193,9 +226,11 @@ class StepFailover:
                     else:
                         buffered.append(data)
                     if content:
-                        text_parts.append(content)
+                        text_parts.append(business_text)
                     if thought:
                         reasoning_parts.append(thought)
+                    if monologue:
+                        reasoning_parts.append(monologue)
                     if tool_deltas:
                         for tc in tool_deltas:
                             while len(tool_calls) <= tc.index:
@@ -206,15 +241,34 @@ class StepFailover:
                                 tool_calls[tc.index]["function"]["name"] = tc.function.name
                             if tc.function.arguments:
                                 tool_calls[tc.index]["function"]["arguments"] += tc.function.arguments
+                # Stream over. A partial tag the scrubber still held is business text after
+                # all (an answer may legitimately end in "<"); an unclosed think block's
+                # tail is monologue. Both flush here so nothing is silently lost.
+                tail = scrubber.finish()
+                if tail:
+                    text_parts.append(tail)
+                    data = {**envelope(last), "choices": [{"index": 0, "delta": {"content": tail}, "finish_reason": None}]}
+                    if not serving:
+                        for held_back in buffered:
+                            yield "chunk", held_back
+                        buffered = []
+                        serving = True
+                    yield "chunk", data
+                tail_monologue = scrubber.drain_think()
+                if tail_monologue:
+                    reasoning_parts.append(tail_monologue)
+                    if serving:
+                        data = {**envelope(last), "choices": [{"index": 0, "delta": {"reasoning_content": tail_monologue}, "finish_reason": None}]}
+                        yield "chunk", data
             except Exception as e:
                 if serving:
                     # The hard gate: the client already saw this attempt. The loop's own
                     # error path takes it from here; no candidate is replayed over it.
                     raise
                 category = classify_exception(e)
-                failures.append((candidate, category, _detail(e)))
+                failures.append((candidate, category, redacted_detail(e)))
                 if nxt is not None and category in RETRYABLE_CATEGORIES:
-                    record = _record(candidate, category, _detail(e), nxt, datetime.now(timezone.utc).isoformat())
+                    record = _record(candidate, category, redacted_detail(e), nxt, datetime.now(timezone.utc).isoformat())
                     records.append(record)
                     yield "failover", record
                     continue

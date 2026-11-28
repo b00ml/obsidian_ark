@@ -356,3 +356,69 @@ def test_chunks_of_the_serving_attempt_arrive_in_stream_order():
     texts = [c["choices"][0]["delta"].get("content") for c in chunks]
     assert texts == [None, "first business", " and more", None]
     assert outcome.text == "first business and more"
+
+
+# --------------------------------------------------- think blocks mixed into content
+
+def chunk_texts(events):
+    return [payload["choices"][0]["delta"].get("content") for kind, payload in events if kind == "chunk"]
+
+
+def chunk_monologues(events):
+    return [payload["choices"][0]["delta"].get("reasoning_content") for kind, payload in events if kind == "chunk"]
+
+
+def test_a_think_block_in_content_is_scrubbed_and_rides_the_reasoning_channel():
+    """`<think>` tags split across chunks: the monologue never reaches the answer text,
+    the bubble's reasoning channel does, and the outcome keeps both straight."""
+    fake = FakeCompletion()
+    fake.script("openai/primary", [
+        [text_chunk("<thi"), text_chunk("nk>内心独白</thi"), text_chunk("nk>正式"), text_chunk("答案"), stop_chunk()],
+    ])
+    events, outcome = run([Candidate("openai/primary")], fake)
+
+    texts = chunk_texts(events)
+    assert "".join(t or "" for t in texts) == "正式答案"
+    assert not any("<think" in (t or "") or "内心独白" in (t or "") for t in texts)
+    monologue = "".join(m or "" for m in chunk_monologues(events))
+    assert "内心独白" in monologue
+    assert outcome.text == "正式答案"
+    assert outcome.reasoning == "内心独白"
+
+
+def test_a_pure_think_stream_is_an_empty_reply_and_switches_candidates():
+    """The gate reads the filtered text: a stream that is all monologue says nothing
+    business, so the chain treats it as an empty reply and hands over."""
+    fake = FakeCompletion()
+    fake.script("openai/primary", [[text_chunk("<thi"), text_chunk("nk>独白</th"), text_chunk("ink>")]])
+    fake.script("openai/backup", [[text_chunk("real answer", model="openai/backup"), stop_chunk()]])
+    events, outcome = run([Candidate("openai/primary"), Candidate("openai/backup")], fake)
+
+    (switch,) = [payload for kind, payload in events if kind == "failover"]
+    assert switch["category"] == "empty"
+    assert outcome.text == "real answer"
+    assert len(fake.calls) == 2
+    assert "".join(t or "" for t in chunk_texts(events)) == "real answer"
+
+
+def test_a_partial_tag_at_stream_end_is_flushed_as_business_text():
+    """An answer ending in a bare `<` is one character of answer, not a broken tag."""
+    fake = FakeCompletion()
+    fake.script("openai/primary", [[text_chunk("答案 x "), text_chunk("<"), stop_chunk()]])
+    events, outcome = run([Candidate("openai/primary")], fake)
+
+    assert "".join(t or "" for t in chunk_texts(events)) == "答案 x <"
+    assert outcome.text == "答案 x <"
+
+
+def test_an_answer_followed_by_an_unclosed_think_block_keeps_both_straight():
+    """Business text first, then an unclosed `<think>`: the answer served, the tail is
+    monologue and lands in the reasoning lane, never in the answer text."""
+    fake = FakeCompletion()
+    fake.script("openai/primary", [[text_chunk("结论"), text_chunk("<think>还没想完的"), stop_chunk()]])
+    events, outcome = run([Candidate("openai/primary")], fake)
+
+    assert "".join(t or "" for t in chunk_texts(events)) == "结论"
+    assert "还没想完的" in "".join(m or "" for m in chunk_monologues(events))
+    assert outcome.text == "结论"
+    assert "还没想完的" in outcome.reasoning

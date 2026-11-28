@@ -191,3 +191,55 @@ def test_a_tool_call_step_survives_a_primary_failure(start_serve, fake_model):
     assert switch["category"] == "upstream"
     # the tool step went to the backup; the next step rebuilds the chain from the primary
     assert [r["model"] for r in fake_model.requests] == ["fake-chat", "fake-backup", "fake-chat"]
+
+
+# -------------------------------------------------- think blocks mixed into the content
+
+MONOLOGUE = "内心独白不要展示"
+
+
+def test_a_think_block_mixed_into_content_never_reaches_the_bubble(start_serve, fake_model):
+    """The reply text carries `<think>...</think>` with both tags cut across chunk
+    boundaries: the bubble text is clean, the monologue rides the reasoning channel,
+    and the trajectory's reasoning records what was separated."""
+    server = start(
+        start_serve,
+        fake_model,
+        chat_script=[{"content_chunks": ["<thi", f"nk>{MONOLOGUE}</thi", "nk>正式", "答案"]}],
+        backup_script=[{"content": "UNUSED"}],
+    )
+
+    text, seen = turn(server)
+
+    assert text == "正式答案"
+    assert "<think" not in text and MONOLOGUE not in text
+    monologue = "".join(
+        d["choices"][0]["delta"].get("reasoning_content") or ""
+        for e, d in seen
+        if e == "chunk" and d.get("choices")
+    )
+    assert MONOLOGUE in monologue
+    doc = trace(server)
+    (step,) = doc["steps"]
+    assert step["text"] == "正式答案"
+    assert MONOLOGUE in step["reasoning"]
+
+
+def test_a_pure_think_stream_is_empty_and_switches_to_the_fallback(start_serve, fake_model):
+    """A stream that is all monologue says nothing business: the gate stays shut, the
+    empty reply hands the step to the fallback, and no think text ever reaches the user."""
+    server = start(
+        start_serve,
+        fake_model,
+        chat_script=[{"content_chunks": ["<thi", f"nk>{MONOLOGUE}</th", "ink>"]}],
+        backup_script=[{"content": "REAL-ANSWER"}],
+    )
+
+    text, seen = turn(server)
+
+    assert text == "REAL-ANSWER"
+    assert MONOLOGUE not in text
+    (switch,) = failover_events(seen)
+    assert switch["category"] == "empty"
+    assert switch["failed_model"] == "openai/fake-chat"
+    assert [r["model"] for r in fake_model.requests] == ["fake-chat", "fake-backup"]

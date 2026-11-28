@@ -156,6 +156,65 @@ def test_promote_feedback_names_why_nothing_promoted(tmp_path):
     assert "no turn-feedback record" in unknown.stderr
 
 
+def test_promote_feedback_all_promotes_every_thumbs_down(tmp_path):
+    vault = make_vault(tmp_path)
+    first = "77777777-7777-4777-8777-777777777777"
+    second = "88888888-8888-4888-8888-888888888888"
+    thumbs_up = "99999999-9999-4999-8999-999999999999"
+    write_trace(vault, first, "第一轮问题")
+    write_trace(vault, second, "第二轮问题")
+    append_feedback(vault, first, "down", category="过时", reason="答案没跟上笔记")
+    append_feedback(vault, second, "down", reason="漏了关键路径")
+    append_feedback(vault, thumbs_up, "up")  # a thumbs-up is never promoted
+    out = tmp_path / "cases"
+
+    result = run_cli("promote-feedback", "--all", "--vault", str(vault), "--out", str(out))
+
+    assert result.returncode == 0, result.stderr
+    cases = {json.loads(p.read_text(encoding="utf-8"))["source"]["turn_id"]: json.loads(p.read_text(encoding="utf-8")) for p in out.glob("*.json")}
+    assert set(cases) == {first, second}
+    assert cases[first]["source"]["feedback"]["category"] == "过时"
+    assert cases[second]["source"]["feedback"]["reason"] == "漏了关键路径"
+    # The summary names every promoted case, not just the last one.
+    assert result.stdout.count("wrote ") == 2
+    assert "2 of 2" in result.stdout
+
+
+def test_promote_feedback_all_with_only_thumbs_up_says_so(tmp_path):
+    vault = make_vault(tmp_path)
+    append_feedback(vault, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "up")
+    out = tmp_path / "cases"
+
+    result = run_cli("promote-feedback", "--all", "--vault", str(vault), "--out", str(out))
+
+    assert result.returncode != 0
+    assert "no thumbs-down record" in result.stderr
+    assert not out.exists() or not any(out.glob("*.json"))
+
+
+def test_promote_feedback_with_several_ids_promotes_each_and_reports_the_bad_one(tmp_path):
+    vault = make_vault(tmp_path)
+    good_a = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    good_b = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    write_trace(vault, good_a, "第一轮")
+    write_trace(vault, good_b, "第二轮")
+    append_feedback(vault, good_a, "down")
+    append_feedback(vault, good_b, "down")
+    out = tmp_path / "cases"
+
+    result = run_cli(
+        "promote-feedback", good_a, "dddddddd-dddd-4ddd-8ddd-dddddddddddd", good_b,
+        "--vault", str(vault), "--out", str(out),
+    )
+
+    # The good ids still promoted; the unknown one is named and fails the run.
+    cases = [json.loads(p.read_text(encoding="utf-8"))["source"]["turn_id"] for p in out.glob("*.json")]
+    assert set(cases) == {good_a, good_b}
+    assert result.returncode != 0
+    assert "dddddddd" in result.stderr
+    assert "2 of 3" in result.stdout
+
+
 def test_runtime_packages_never_import_the_evals_script():
     """The promotion entry lives in `evals/`; the runtime must not lean on it."""
     offenders: list[str] = []

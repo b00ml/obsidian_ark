@@ -1,4 +1,14 @@
-import { ItemView, MarkdownRenderer, Notice, TFile, setIcon, type EventRef, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, MarkdownRenderer, MarkdownView, Notice, TFile, setIcon, type EventRef, type WorkspaceLeaf } from 'obsidian';
+
+// `Editor.getVisibleRange()` exists on the runtime editor but is missing from the published
+// obsidian.d.ts (the official docs compile from it, so it is undocumented there too). This
+// augmentation only names what Obsidian already ships; without it the workbench focus cannot
+// tell the server which lines the user is looking at.
+declare module 'obsidian' {
+  interface Editor {
+    getVisibleRange(): { from: EditorPosition; to: EditorPosition };
+  }
+}
 import type { ArkMcpClient } from './mcpClient';
 import {
   type ChatState,
@@ -45,6 +55,7 @@ import { ACTION_LABELS, describeError, type ErrorAction } from './errorText';
 import { sessionAge, sessionMeta, sessionTitle } from './sessionText';
 import { renderPendingAction as renderPendingActionCard } from './pendingActionCard';
 import { VERIFY_SOURCES_PROMPT, renderTurnFeedback } from './turnFeedback';
+import { collectWorkbenchFocus, type WorkbenchDeps } from './workbenchFocus';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -240,6 +251,25 @@ export class ChatView extends ItemView {
     if (content && !this.state.streaming) {
       void this.sendMessage(content);
     }
+  }
+
+  /**
+   * The Obsidian reading the workbench collector needs, in shell-owned types.
+   *
+   * The workspace/editor calls stay here (the view shell imports obsidian); the pure
+   * collector (`workbenchFocus.ts`) builds the wire shape from these plain values so the
+   * request construction stays testable without the obsidian package. An empty selection
+   * means the user selected nothing, and an editor-less workspace has no visible range.
+   */
+  private workbenchDeps(): WorkbenchDeps {
+    const file = this.app.workspace.getActiveFile();
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const range = view ? view.editor.getVisibleRange() : null;
+    return {
+      activePath: file?.path ?? null,
+      visibleRange: range ? [range.from.line, range.to.line] : null,
+      selection: view?.editor.getSelection() || null,
+    };
   }
 
   /**
@@ -615,12 +645,12 @@ export class ChatView extends ItemView {
     try {
       this.abortController = new AbortController();
       // Attachment chips burn after one send: they ride this request's workbench focus and the
-      // bar empties, whether or not the turn succeeds.
+      // bar empties, whether or not the turn succeeds. The active note is read fresh here too,
+      // so every request carries exactly the focus the user is looking at now.
       const ark: { session_id?: string; workbench?: WorkbenchFocus; tier?: Tier } = {};
       if (this.sessionId) ark.session_id = this.sessionId;
-      if (this.pendingAttachments.length > 0) {
-        ark.workbench = { attachments: this.pendingAttachments.map((item) => ({ ...item })) };
-      }
+      const workbench = collectWorkbenchFocus(this.workbenchDeps(), this.pendingAttachments);
+      if (workbench) ark.workbench = workbench;
       // The server falls back to chat when the chosen tier is not configured; the
       // trajectory records the substitution, so a missing fast/deep never fails a turn.
       ark.tier = this.tier;

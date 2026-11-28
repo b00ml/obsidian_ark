@@ -67,6 +67,19 @@ class ChatCompletionRequest(BaseModel):
     ark: ArkExtensions = Field(default_factory=ArkExtensions)
 
 
+def blank_string_is_none(value: str | None) -> str | None:
+    """The shared optional-text rule: whitespace-only means none.
+
+    An untouched input box (or an untouched form field) behaves exactly like the field
+    being absent — one body, used by the action decision's note and the turn feedback's
+    free-text fields, so the two can never drift apart.
+    """
+    if value is None:
+        return None
+    trimmed = value.strip()
+    return trimmed or None
+
+
 class ActionDecision(BaseModel):
     """Body of POST /v1/actions/<id>."""
 
@@ -78,10 +91,7 @@ class ActionDecision(BaseModel):
     @field_validator("reason")
     @classmethod
     def blank_reason_is_none(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        trimmed = value.strip()
-        return trimmed or None
+        return blank_string_is_none(value)
 
 
 class SteerRequest(BaseModel):
@@ -103,10 +113,7 @@ class TurnFeedbackRequest(BaseModel):
     @field_validator("category", "reason")
     @classmethod
     def blank_is_none(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        trimmed = value.strip()
-        return trimmed or None
+        return blank_string_is_none(value)
 
 
 class SessionTitle(BaseModel):
@@ -281,9 +288,20 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         state = agent.active_state if agent is not None else None
         if state is None or state.closed:
             raise HTTPException(status_code=409, detail="no active turn in this session")
-        # A turn that closes between the check above and the append leaves the message queued
-        # unread; it is recorded nowhere and the next steer reports the session as idle.
+        # A turn that closes between the check above and the append must not leave the
+        # message queued unread, so the queue is re-checked right after the append: if the
+        # turn closed in that window, the message is removed again and the request is
+        # refused. The window is narrowed but not eliminated — whatever remains is shared
+        # with the turn-close race itself (the close can land after this re-check, before
+        # the queue is next drained), and the drain path owns that side.
         state.steer_queue.append(message)
+        if state.closed:
+            if message in state.steer_queue:
+                state.steer_queue.remove(message)
+            raise HTTPException(
+                status_code=409,
+                detail="the turn closed while the message was being queued; nothing was consumed",
+            )
         return {"session_id": session_id, "status": "queued", "position": len(state.steer_queue)}
 
     @router.post("/sessions/{session_id}/end")

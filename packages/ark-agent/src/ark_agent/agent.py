@@ -31,7 +31,7 @@ from ark_agent.confirmation import LOCAL_TOOLS, needs_confirmation, PendingActio
 from ark_agent.failover import StepExhausted, StepFailover, candidates_for
 from ark_agent.guard import DEFAULT_EMPTY_SEARCH_THRESHOLD, LoopGuard, reuse_message
 from ark_agent.history_repair import repair as repair_history
-from ark_agent.plan import PlanError, normalize_steps
+from ark_agent.plan import MAX_STEPS, STATUS_VALUES, PlanError, normalize_steps
 from ark_agent.plan import render as render_working_plan
 from ark_agent.projection import (
     DEFAULT_FOLD_CHAR_THRESHOLD,
@@ -59,6 +59,7 @@ from ark_core import contract, history, session_store
 from ark_core.config import Config
 from ark_core.describe import describe_action
 from ark_core.extract import call_metered
+from ark_core.context import estimate_tokens
 from ark_core.inprocess import connect_inprocess
 from ark_core.server import ArkServer
 
@@ -636,10 +637,7 @@ class Agent:
         (`skipped` / `rejected_validation` / `failed`). A success replaces the early messages
         in the in-memory buffer only — the session file and traces on disk keep their evidence.
         """
-        window = getattr(self.config, "model_context_window", None)
-        if not window:
-            return False
-        if compaction.estimate_view_tokens(view) <= compaction.watermark(window, self.compact_ratio):
+        if not self._watermark_exceeded(view):
             return False
         if state.compaction_attempted:
             return False
@@ -651,7 +649,7 @@ class Agent:
             return False
         start, end = plan
         early = self.messages[start:end]
-        replaced_chars = sum(len(str(message.get("content") or "")) for message in early)
+        replaced_tokens = sum(estimate_tokens(str(message.get("content") or "")) for message in early)
         model, api_base = compaction.resolve_model(self.config)
         if not model:
             self._record_compaction(state, "skipped", reason="no model configured for compression")
@@ -668,7 +666,7 @@ class Agent:
         except Exception as error:
             self._record_compaction(state, "failed", reason=f"model error: {error}", model=model)
             return False
-        summary, validation_error = compaction.validate(reply, replaced_chars)
+        summary, validation_error = compaction.validate(reply, replaced_tokens)
         if summary is None:
             self._record_compaction(state, "rejected_validation", reason=validation_error, model=model)
             return False
@@ -1969,7 +1967,7 @@ class Agent:
                         "properties": {
                             "steps": {
                                 "type": "array",
-                                "maxItems": 20,
+                                "maxItems": MAX_STEPS,
                                 "description": (
                                     "The whole checklist, in order. An empty list clears the plan."
                                 ),
@@ -1982,7 +1980,7 @@ class Agent:
                                         },
                                         "status": {
                                             "type": "string",
-                                            "enum": ["pending", "in_progress", "done", "skipped"],
+                                            "enum": list(STATUS_VALUES),
                                             "description": "Where this step stands right now",
                                         },
                                         "anchor": {

@@ -100,3 +100,40 @@ def test_streaming_text_without_a_tag_prefix_is_emitted_immediately():
     scrubber = ThinkStreamFilter()
     assert scrubber.feed("_plain_") == "_plain_"
     assert scrubber.finish() == ""
+
+
+# ------------------------------------------------------------------- the monologue lane
+
+
+def test_drain_think_hands_over_the_monologue_and_empties_it():
+    scrubber = ThinkStreamFilter()
+    scrubber.feed("<think>第一段")
+    assert scrubber.drain_think() == "第一段"
+    scrubber.feed("第二段</think>正文")
+    assert scrubber.drain_think() == "第二段"
+    assert scrubber.drain_think() == ""
+
+
+def test_drain_think_covers_split_chunks_and_an_unclosed_tail():
+    scrubber = ThinkStreamFilter()
+    scrubber.feed("答案<think>a<b>c</thi")
+    scrubber.feed("nk>d</think>尾<think>未闭合<p")
+    assert scrubber.drain_think() == "a<b>c未闭合<p"
+    assert scrubber.finish() == ""
+    assert scrubber.drain_think() == ""
+
+
+def test_drain_think_never_carries_the_answer_text_or_the_tags():
+    scrubber = ThinkStreamFilter()
+    scrubber.feed("<THINK>推理</THINK>结论")
+    assert scrubber.drain_think() == "推理"
+    assert scrubber.feed("正文</think>继续") == "正文继续"
+    assert scrubber.drain_think() == ""  # a stray close is noise, not monologue
+
+
+def test_drain_think_picks_up_the_partial_close_tag_an_unclosed_block_ends_on():
+    scrubber = ThinkStreamFilter()
+    scrubber.feed("<think>abc</th")
+    assert scrubber.drain_think() == "abc"
+    assert scrubber.finish() == ""  # unclosed block: nothing business
+    assert scrubber.drain_think() == "</th"

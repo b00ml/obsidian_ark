@@ -144,7 +144,7 @@ def test_the_prompt_carries_the_early_conversation_and_the_required_sections():
 
 
 def test_a_usable_summary_passes_all_three_levels():
-    cleaned, reason = compaction.validate(GOOD_SUMMARY, replaced_chars=5000)
+    cleaned, reason = compaction.validate(GOOD_SUMMARY, replaced_tokens=5000)
 
     assert cleaned is not None and reason is None
     assert "<think>" not in cleaned and "独白" not in cleaned
@@ -153,7 +153,7 @@ def test_a_usable_summary_passes_all_three_levels():
 def test_a_think_block_is_stripped_before_validation():
     wrapped = f"<think>内心独白：我先想想怎么压缩</think>{GOOD_SUMMARY}"
 
-    cleaned, reason = compaction.validate(wrapped, replaced_chars=5000)
+    cleaned, reason = compaction.validate(wrapped, replaced_tokens=5000)
 
     assert cleaned is not None and reason is None
     assert "内心独白" not in cleaned
@@ -165,10 +165,41 @@ def test_an_empty_or_structureless_reply_is_rejected():
 
 
 def test_a_summary_that_is_not_shorter_or_not_substantial_is_rejected():
-    # Exactly as long as the original is not a compression; one character shorter is.
-    assert compaction.validate(GOOD_SUMMARY, replaced_chars=len(GOOD_SUMMARY))[0] is None
-    assert compaction.validate(GOOD_SUMMARY, replaced_chars=len(GOOD_SUMMARY) + 1)[0] is not None
-    assert compaction.validate(GOOD_SUMMARY, replaced_chars=5000)[0] is not None
+    # Exactly as big as the original is not a compression; one estimated token less is.
+    from ark_core.context import estimate_tokens
+
+    assert compaction.validate(GOOD_SUMMARY, replaced_tokens=estimate_tokens(GOOD_SUMMARY))[0] is None
+    assert compaction.validate(GOOD_SUMMARY, replaced_tokens=estimate_tokens(GOOD_SUMMARY) + 1)[0] is not None
+    assert compaction.validate(GOOD_SUMMARY, replaced_tokens=5000)[0] is not None
+
+
+def summary_with_english_body(body: str) -> str:
+    return (
+        "## 已讨论结论\n"
+        + body
+        + "\n## 关键笔记路径\n- 笔记/A.md\n"
+        + "## 用户偏好与约定\n- 简体中文回复\n"
+        + "## 未完成事项\n- 待核对第二篇的引用"
+    )
+
+
+def test_the_shorter_check_counts_estimated_tokens_not_characters():
+    """An English original is ~4 characters per estimated token: a summary that looks
+    "as long as" the original in characters can be a real compression in tokens — and a
+    CJK-dense summary that looks shorter in characters can still be no compression."""
+    from ark_core.context import estimate_tokens
+
+    # English body, ~400 latin characters: the char-length rule called this "not shorter"
+    # than the 200-character CJK original; token-wise it is half the size.
+    english = summary_with_english_body("abcdefghij " * 40)
+    assert len(english) >= 200  # the old character rule rejected this summary
+    assert compaction.validate(english, replaced_tokens=estimate_tokens("结" * 200))[0] is not None
+
+    # The mirror: a CJK-dense summary over an English original is plenty short in
+    # characters but carries more tokens than it replaces — it is not a compression.
+    padded = GOOD_SUMMARY + "\n- " + "零" * 250
+    assert len(padded) < 800  # the old character rule accepted this summary
+    assert compaction.validate(padded, replaced_tokens=estimate_tokens("abcdefgh" * 100))[0] is None
 
 
 def test_a_refusal_is_rejected():

@@ -14,6 +14,8 @@ generic 500 whose cause names the real problem). Error text always passes throug
 from dataclasses import asdict, dataclass
 from time import perf_counter
 
+from ark_core.security import redacted_detail
+
 DEFAULT_PROBE_TIMEOUT = 10.0
 
 PROBE_CATEGORIES = ("ok", "auth", "not_found", "network", "rate_limit", "timeout", "upstream", "config")
@@ -33,7 +35,6 @@ HINTS = {
 
 #: Errors whose message names the real problem even though the class says something else.
 _MISSING_CREDENTIALS = "missing credentials"
-_MESSAGE_CAP = 300
 
 
 @dataclass(frozen=True)
@@ -96,14 +97,6 @@ def classify_exception(exc: BaseException) -> str:
     return "upstream"
 
 
-def _detail(exc: BaseException) -> str:
-    """The redacted, capped one-line story of a failure."""
-    from ark_core.security import redact
-
-    text = redact(f"{type(exc).__name__}: {exc}")
-    return text[:_MESSAGE_CAP]
-
-
 async def probe_model(
     model: str,
     api_base: str | None = None,
@@ -143,7 +136,7 @@ async def probe_model(
             model=model,
             latency_ms=int((perf_counter() - started) * 1000),
             category=category,
-            message=_detail(e),
+            message=redacted_detail(e),
             hint=HINTS[category],
         )
     return ProbeResult(

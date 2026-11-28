@@ -131,11 +131,14 @@ def build_prompt(early: list[dict]) -> str:
     return SUMMARY_PROMPT.replace("__CONVERSATION__", render_input(early))
 
 
-def validate(text: str, replaced_chars: int) -> tuple[str | None, str | None]:
+def validate(text: str, replaced_tokens: int) -> tuple[str | None, str | None]:
     """The three checks over the model's reply; the cleaned summary, or (None, why it failed).
 
     The reply is sanitized through the shared `<think>` scrubber first, so a reasoning model's
-    monologue is never validated (or spliced) as if it were the summary itself.
+    monologue is never validated (or spliced) as if it were the summary itself. "Shorter" is
+    measured in estimated tokens, not characters: an English original is ~4 characters per
+    token, so a character comparison would call an English summary "no compression" that is
+    half the size in tokens — and would wave through a CJK-dense one that is not.
     """
     cleaned = strip_think_blocks(text or "").strip()
     if cleaned == "":
@@ -145,8 +148,9 @@ def validate(text: str, replaced_chars: int) -> tuple[str | None, str | None]:
         return None, "the reply is missing the section(s): " + ", ".join(missing)
     if len(cleaned) < MIN_SUMMARY_CHARS:
         return None, f"the reply carries no substance ({len(cleaned)} characters)"
-    if len(cleaned) >= replaced_chars:
-        return None, f"the reply is not shorter than what it replaces ({len(cleaned)} >= {replaced_chars})"
+    cleaned_tokens = estimate_tokens(cleaned)
+    if cleaned_tokens >= replaced_tokens:
+        return None, f"the reply is not shorter than what it replaces ({cleaned_tokens} >= {replaced_tokens} estimated tokens)"
     lowered = cleaned.lower()
     for pattern in REFUSAL_PATTERNS:
         if pattern.lower() in lowered:

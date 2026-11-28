@@ -33,7 +33,9 @@ class ThinkStreamFilter:
     far; a partial tag at a chunk boundary is held back until the next delta
     settles it. `finish` flushes that hold-back; if the stream ended inside a
     think block, everything still held is dropped — an unclosed block's body
-    is thinking, not answer.
+    is thinking, not answer. `drain_think` hands out the monologue the
+    scanner separated, so a streaming consumer can pass it along its own
+    reasoning channel without a second scanner.
     """
 
     _TEXT, _THINK = 0, 1
@@ -41,6 +43,7 @@ class ThinkStreamFilter:
     def __init__(self) -> None:
         self._state = self._TEXT
         self._pending = ""  # text held back because it may be the start of a tag
+        self._think: list[str] = []  # the monologue, for whoever wants it
 
     def feed(self, chunk: str) -> str:
         """One delta in, the business text that may be emitted out."""
@@ -58,8 +61,15 @@ class ThinkStreamFilter:
         """The stream is over: flush what is definitely business text, drop an open block."""
         held, self._pending = self._pending, ""
         if self._state == self._THINK:
+            if held:
+                self._think.append(held)  # a partial close tag inside an unclosed block is monologue
             return ""
         return held
+
+    def drain_think(self) -> str:
+        """The monologue collected since the last drain; the buffer empties."""
+        drained, self._think = "".join(self._think), []
+        return drained
 
     # ------------------------------------------------------------------ internals
 
@@ -91,6 +101,10 @@ class ThinkStreamFilter:
         if CLOSE_TAG.startswith(lowered):
             self._pending = candidate
             return
+        if self._pending:  # a partial close tag that never completed: monologue after all
+            self._think.append(self._pending)
+        if char != "<":
+            self._think.append(char)
         self._pending = char if char == "<" else ""  # everything else is think content
 
 

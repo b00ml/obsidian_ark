@@ -9,7 +9,7 @@ Commands::
 
     python evals/loop.py list
     python evals/loop.py promote <turn_id> [--vault DIR] [--id NAME] [--out DIR]
-    python evals/loop.py promote-feedback [turn_id] [--vault DIR] [--id NAME] [--out DIR]
+    python evals/loop.py promote-feedback [turn_id ...| --all] [--vault DIR] [--id NAME] [--out DIR]
     python evals/loop.py run [case-id ...]
 
 A case is a JSON file in `evals/cases/`:
@@ -283,6 +283,25 @@ def latest_down_feedback(vault: Path) -> dict | None:
     return downs[-1] if downs else None
 
 
+def all_down_feedback(vault: Path) -> list[dict]:
+    """Every thumbs-down, oldest first, one record per turn.
+
+    A turn may carry several down records over its life (the user refines the complaint);
+    they all promote to the same case file, so only the first record per turn enters the
+    batch and `promote_feedback` reads the newest one for the feedback metadata anyway.
+    """
+    ordered: list[dict] = []
+    seen: set[str] = set()
+    for record in read_turn_feedback(vault):
+        if record.get("rating") != "down":
+            continue
+        turn_id = str(record.get("turn_id") or "")
+        if turn_id and turn_id not in seen:
+            seen.add(turn_id)
+            ordered.append(record)
+    return ordered
+
+
 def promote_feedback(
     vault: Path,
     turn_id: str | None = None,
@@ -322,6 +341,42 @@ def promote_feedback(
             case["notes"] = f"用户点踩反馈：{complaint}\n" + str(case.get("notes", ""))
     target.write_text(json.dumps(case, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
+
+
+def promote_feedback_batch(
+    vault: Path,
+    turn_ids: list[str],
+    out_dir: Path | None = None,
+) -> int:
+    """Promote several thumbs-down turns through the existing single-record pipeline.
+
+    One record failing (unknown turn, missing trace) does not stop the batch: the failure
+    is named on stderr and the rest still promote. The summary line counts what landed;
+    the exit code is non-zero only when at least one requested record failed.
+    """
+    written, failures = 0, 0
+    for turn_id in turn_ids:
+        try:
+            target = promote_feedback(vault, turn_id, out_dir=out_dir)
+        except SystemExit as exc:
+            print(f"FAILED {turn_id}: {exc}", file=sys.stderr)
+            failures += 1
+            continue
+        print(f"wrote {target}")
+        written += 1
+    print(f"promoted {written} of {len(turn_ids)} requested turns")
+    return 1 if failures else 0
+
+
+def promote_all_down_feedback(vault: Path, out_dir: Path | None = None) -> int:
+    """Promote every thumbs-down the sidecar holds, each through the usual pipeline."""
+    records = all_down_feedback(vault)
+    if not records:
+        raise SystemExit(
+            f"no thumbs-down record in {vault / '.ark' / 'turn-feedback.jsonl'}; "
+            "pass a turn_id to promote an exact turn instead"
+        )
+    return promote_feedback_batch(vault, [str(record.get("turn_id") or "") for record in records], out_dir=out_dir)
 
 
 # --------------------------------------------------------------------------- grading
@@ -399,8 +454,13 @@ def main(argv: list[str] | None = None) -> int:
         "promote-feedback", help="turn a thumbs-down record in .ark/turn-feedback.jsonl into a case"
     )
     feedback_parser.add_argument(
-        "turn_id", nargs="?", default=None,
-        help="turn id (prefix accepted); omit to take the newest thumbs-down",
+        "turn_id", nargs="*", default=None,
+        help="turn id(s) (prefix accepted); omit for the newest thumbs-down, "
+        "or pass --all for every thumbs-down",
+    )
+    feedback_parser.add_argument(
+        "--all", action="store_true",
+        help="promote every thumbs-down record in the sidecar, not just the newest",
     )
     feedback_parser.add_argument("--vault", type=Path, default=Path("."))
     feedback_parser.add_argument("--id", dest="case_id", default=None)
@@ -429,7 +489,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "promote-feedback":
-        target = promote_feedback(args.vault, args.turn_id, args.case_id, out_dir=args.out_dir)
+        if args.all:
+            if args.turn_id:
+                feedback_parser.error("--all promotes every thumbs-down; it takes no turn ids")
+            return promote_all_down_feedback(args.vault, out_dir=args.out_dir)
+        if len(args.turn_id) > 1:
+            # --id names one case; it has no meaning for a batch.
+            if args.case_id:
+                feedback_parser.error("--id only applies to a single turn id")
+            return promote_feedback_batch(args.vault, args.turn_id, out_dir=args.out_dir)
+        target = promote_feedback(args.vault, args.turn_id[0] if args.turn_id else None, args.case_id, out_dir=args.out_dir)
         print(f"wrote {target}")
         return 0
 

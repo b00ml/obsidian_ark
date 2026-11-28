@@ -93,3 +93,17 @@ def redact(value):
         return redacted
     else:
         return value
+
+
+#: One failure's detail line never exceeds this many characters, in any host layer.
+DETAIL_CAP = 300
+
+
+def redacted_detail(exc: BaseException) -> str:
+    """The redacted, capped one-line story of a failure.
+
+    Shared by every layer that names a failed model call for a human — the connectivity
+    probe's verdicts and the failover chain's switch records — so both either keep a
+    credential out of the message or neither does, and neither scrolls forever.
+    """
+    return redact(f"{type(exc).__name__}: {exc}")[:DETAIL_CAP]

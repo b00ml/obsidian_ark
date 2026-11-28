@@ -81,7 +81,11 @@ class FakeModel:
       {"empty": true, "usage": {...}}     - the stream ends politely with no content and
                                             no tool calls (the empty reply);
       {"content": "hi", "break_with": 503} - content streams first, then the stream breaks
-                                            with that error code (mid-stream failure).
+                                            with that error code (mid-stream failure);
+      {"content_chunks": ["a", "b"]}      - each element is one content delta, verbatim:
+                                            exact chunk boundaries for scenarios a word
+                                            splitter cannot produce (a `<think>` tag cut
+                                            in half across two chunks).
     """
 
     def __init__(self):
@@ -249,6 +253,24 @@ class FakeModel:
                                 ],
                             }
                             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+
+                        # Stream content as scripted chunks, verbatim (no word splitting)
+                        if "content_chunks" in response:
+                            for piece in response["content_chunks"]:
+                                chunk = {
+                                    "id": chunk_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": 0,
+                                    "model": model_name,
+                                    "choices": [
+                                        {
+                                            "index": 0,
+                                            "delta": {"content": piece},
+                                            "finish_reason": None,
+                                        }
+                                    ],
+                                }
+                                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
 
                         # Stream content word by word if present
                         if "content" in response:
