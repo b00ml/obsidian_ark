@@ -267,11 +267,15 @@ export function applyEvent(state: ChatState, event: SSEEvent): ChatState {
       );
 
     case 'ark.error':
+      // Two wire shapes arrive under this event name; normalize before anything reads it.
       return bindTurnId(
         {
           ...state,
           streaming: false,
-          error: { code: event.code, message: event.message },
+          error: {
+            code: event.code ?? event.category ?? 'unknown',
+            message: event.message ?? event.error ?? '',
+          },
         },
         event.turn_id
       );

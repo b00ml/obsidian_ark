@@ -131,8 +131,16 @@ export interface ArkSnapshotEvent {
 
 export interface ArkErrorEvent {
   type: 'ark.error';
-  code: string;
-  message: string;
+  /**
+   * The wire carries TWO shapes for this event and the reader accepts both: budget and
+   * tool_indeterminate errors name themselves with `code` + `message`, while model and
+   * server failures travel as `error` + `category` (no `code`). Reading `message` alone
+   * made every model failure throw `undefined.trim` in the panel.
+   */
+  code?: string;
+  message?: string;
+  error?: string;
+  category?: string;
   /** The turn that failed, when the error happened inside one. */
   turn_id?: string;
 }

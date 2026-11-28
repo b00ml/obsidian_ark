@@ -135,6 +135,17 @@ describe('applyEvent', () => {
     expect(next.streaming).toBe(false);
   });
 
+  it('normalizes the model/server shape, which carries error + category instead of code + message', () => {
+    const next = applyEvent(initialChatState(), {
+      type: 'ark.error',
+      turn_id: 't1',
+      error: 'model error: 401 from upstream',
+      category: 'model',
+    } as never);
+    expect(next.error).toEqual({ code: 'model', message: 'model error: 401 from upstream' });
+    expect(next.streaming).toBe(false);
+  });
+
   it('opens the assistant bubble when references precede the first token', () => {
     const state = initialChatState();
     const next = applyEvent(state, {
