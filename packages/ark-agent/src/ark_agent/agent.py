@@ -1078,7 +1078,7 @@ class Agent:
         except Exception as error:
             state.stop_reason = "error"
             state.totals["error"] = f"server error: {error}"
-            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": str(error), "category": "server"}}
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "code": "server", "message": str(error), "category": "server"}}
             finished = True
         finally:
             # Not finished and not paused means the turn was cut short, and nobody is left to
@@ -1102,12 +1102,11 @@ class Agent:
             }
 
     def _budget_error(self) -> dict | None:
-        """Return an ark.error event if the next model call is not allowed."""
-        if self.config.agent_session_tokens is None and self.config.agent_daily_tokens is None:
-            return {
-                "type": "ark.error",
-                "data": {"code": "budget", "message": "no [budget.agent] configured: the agent will not call the model"},
-            }
+        """Return an ark.error event if the next model call is not allowed.
+
+        No [budget.agent] means unlimited - the tracker still records the spend; only an
+        explicitly configured limit that the spend has reached refuses the call.
+        """
         allowed, reason = self.usage_tracker.check_budget(
             self.session_id, self.config.agent_session_tokens, self.config.agent_daily_tokens
         )
@@ -1252,12 +1251,12 @@ class Agent:
                             yield {"type": "ark.failover", "data": payload}
                     outcome = step_call.outcome
                 except StepExhausted as e:
-                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {e}", "category": "model"}}
+                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "code": "model", "message": f"model error: {e}", "category": "model"}}
                     return
                 except Exception as e:
                     # A break after the first business delta reached the client: the failover
                     # gate is locked, so this is the loop's ordinary error path, not a replay.
-                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {str(e)}", "category": "model"}}
+                    yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "code": "model", "message": f"model error: {str(e)}", "category": "model"}}
                     return
 
                 prompt = outcome.prompt_tokens
@@ -1381,11 +1380,11 @@ class Agent:
             outcome = step_call.outcome
         except StepExhausted as e:
             state.stop_reason = "error"
-            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {e}", "category": "model"}}
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "code": "model", "message": f"model error: {e}", "category": "model"}}
             return
         except Exception as e:
             state.stop_reason = "error"
-            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "error": f"model error: {str(e)}", "category": "model"}}
+            yield {"type": "ark.error", "data": {"turn_id": state.turn_id, "code": "model", "message": f"model error: {str(e)}", "category": "model"}}
             return
         prompt = outcome.prompt_tokens
         completion = outcome.completion_tokens

@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { isServeRunning, readLogTail, stopServe } from '../serverControl';
+import { isServeRunning, readLogTail, stopNotRunningCopy, stopServe } from '../serverControl';
 import { Notice } from './fixtures/obsidian';
 
 /**
@@ -159,5 +159,13 @@ describe('startServe adopt path', () => {
     } finally {
       rmSync(vault, { recursive: true, force: true });
     }
+  });
+});
+
+describe('stopNotRunningCopy', () => {
+  it('distinguishes an unmanaged live service from a truly stopped one', () => {
+    expect(stopNotRunningCopy(true)).toContain('不归本面板管理');
+    expect(stopNotRunningCopy(true)).toContain('部署脚本');
+    expect(stopNotRunningCopy(false)).toBe('ark serve 未在运行。');
   });
 });

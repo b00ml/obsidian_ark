@@ -856,6 +856,23 @@ export function setup(ctx) {
         return open;
       }
 
+      /* the attach affordance, shared by card actions and the detail panel: the entry
+         rides the next chat message as a structured attachment, so the agent gets the
+         record without the user re-describing it. The chat panel clears the chip after
+         one send (ViewContext.attachToChat contract). */
+      function attachEntry(entry) {
+        const attach = btn('ark-collect-btn ark-collect-attach-btn', '挂到聊天');
+        attach.setAttribute('aria-label', `把「${entry.title || entry.id}」挂到聊天`);
+        attach.onclick = () => ctx.attachToChat({
+          kind: 'collect',
+          id: entry.id,
+          path: entry.path,
+          title: entry.title,
+          snippet: entry.url,
+        });
+        return attach;
+      }
+
       /* the source anchor is one shape in both places (card action row and detail);
          label and class differ per site, href/target/rel are the same contract */
       function sourceLink(className, label, url) {
@@ -901,7 +918,7 @@ export function setup(ctx) {
       function rowActions(entry) {
         const box = el('span', 'ark-collect-row-actions');
         if (canRetry(entry)) box.append(retryButton(entry));
-        box.append(rowLifecycleButton(entry));
+        box.append(attachEntry(entry), rowLifecycleButton(entry));
         return box;
       }
 
@@ -957,6 +974,9 @@ export function setup(ctx) {
         if (entry.status === 'success') {
           controls.append(noteOpen(entry), sourceLink('ark-collect-card-link', '打开原文', entry.url));
         }
+        // every entry is attachable, whatever its stage: a pending entry carries its URL,
+        // a success carries its record path - both are context the agent can use
+        controls.append(attachEntry(entry));
         if (canRetry(entry)) controls.append(retryButton(entry));
         controls.append(rowLifecycleButton(entry));
         card.append(controls);
@@ -1055,7 +1075,7 @@ export function setup(ctx) {
           detail.append(el('p', 'ark-collect-detail-summary-heading', '摘要笔记'));
           if (entry.summary) detail.append(el('p', 'ark-collect-detail-summary', entry.summary));
           const noteRow = el('div', 'ark-collect-detail-note');
-          noteRow.append(noteOpen(entry));
+          noteRow.append(noteOpen(entry), attachEntry(entry));
           if (entry.note_path) noteRow.append(el('span', 'ark-collect-detail-note-path', entry.note_path));
           detail.append(noteRow);
         }

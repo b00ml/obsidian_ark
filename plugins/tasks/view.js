@@ -953,6 +953,13 @@ export function setup(ctx) {
         else if (state && state.kind === 'today') meta.append(badge('ark-tasks-tag-today', '◷ ' + todayText({ task, due: state.due }, now), task.due_at));
         else if (state) meta.append(badge(null, `${state.due.y}-${pad2(state.due.mo)}-${pad2(state.due.d)} ${hhmm(state.due)}`, task.due_at));
         else if (task.status !== 'done') meta.append(badge('ark-tasks-tag-nodue', '无截止 · 不提醒'));
+        const attach = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-card-attach', '挂到聊天');
+        attach.setAttribute('aria-label', `把任务「${task.title || task.id}」挂到聊天`);
+        attach.onclick = event => {
+          event.stopPropagation();
+          ctx.attachToChat({ kind: 'task', id: task.id, path: task.path, title: task.title });
+        };
+        meta.append(attach);
         const parentTask = tasks.find(other => other.id === task.parent);
         if (parentTask) meta.append(badge('ark-task-parent-label', '↳ ' + parentTask.title));
         // the user's own tags as neutral chips in served order (per-word coloring is a
@@ -1291,7 +1298,15 @@ export function setup(ctx) {
           const open = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-dopen', '打开笔记 ↗');
           open.title = String(entry.task.path);
           open.onclick = () => ctx.openNote(entry.task.path);
-          item.append(main, el('span', 'ark-tasks-ditem-when', `✓ ${ymd(entry.day)}`), open);
+          const attach = btn('ark-tasks-btn ark-tasks-btn-ghost ark-tasks-dattach', '挂到聊天');
+          attach.setAttribute('aria-label', `把任务「${entry.task.title || entry.task.id}」挂到聊天`);
+          attach.onclick = () => ctx.attachToChat({
+            kind: 'task',
+            id: entry.task.id,
+            path: entry.task.path,
+            title: entry.task.title,
+          });
+          item.append(main, el('span', 'ark-tasks-ditem-when', `✓ ${ymd(entry.day)}`), open, attach);
           list.append(item);
         }
         if (!entries.length) list.append(el('div', 'ark-tasks-empty', emptyText));

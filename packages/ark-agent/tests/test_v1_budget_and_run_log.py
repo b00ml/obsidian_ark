@@ -87,13 +87,16 @@ def test_daily_budget_exhausted_sends_ark_error_and_skips_model(tmp_path, fake_m
     assert fake_model.requests == []
 
 
-def test_unconfigured_budget_refuses_model_call(tmp_path, fake_model):
-    client, _, _ = make_client(tmp_path, fake_model, "")
+def test_unconfigured_budget_serves_the_model_call_and_still_records_usage(tmp_path, fake_model):
+    # No [budget.agent] means unlimited since the follow-up batch: the spend is still
+    # recorded, only the refusal gate is gone.
+    client, _, tracker = make_client(tmp_path, fake_model, "")
 
     response = chat(client)
 
-    assert response.status_code == 403
-    assert fake_model.requests == []
+    assert response.status_code == 200
+    assert len(fake_model.requests) == 1
+    assert tracker.get_session_tokens("s1") > 0
 
 
 def test_budget_checked_before_each_model_call(tmp_path, fake_model):
