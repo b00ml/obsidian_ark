@@ -39,6 +39,14 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 
 - 部署完成后按功能工单的验收清单逐项确认，结果（含截图）记入 tracker 对应票的 Comments；不符合预期的按缺陷流程处理，不记为通过。
 
+### 本次实机验收记录（2026-11-28，Spec 1 `core-foundation-v2` @ `f839083`）
+
+- 环境：`E:\vibe_coding\ark-v2\accept-vault`，经临时工作树 `deploy-s1`（`f839083`）构建部署，`deploy_local.py` 启动行哈希校验通过；部署前端口空闲（无 adopt 陷阱），插件 `main.js` 替换、`data.json` 保留。
+- 服务端核验（编排者）：`read` 的 `_meta.content_hash` 在场（补上 2026-11-26 记录中"尚未实机验收"的欠账）；`outline` 结构大纲零正文读取；`query_notes`/`links` 在线；33 个工具 `_meta.ark` 契约完整；vault 外路径被拒。
+- 用户实机确认：结构问答走大纲不盲读；属性问答复走 `query_notes`；vault 内真实编辑直接落盘（确认卡只在 `external_write` 出现为正确行为，安全网 = git 提交 + `undo`）；`undo` 撤销可恢复；外部写动作（`bili_transcribe_start`）弹确认卡；vault 外读取被拒。
+- 结论：**Spec 1 实机验收通过**，四级证据齐备。
+- 同日配置变更：`ark.toml` 预算三项改为天文数字（部署版语义是"无预算 = 拒绝"，故用等效关闭而非删键），服务重启后生效。
+
 ### 本次实机验收记录（2026-11-26，Ark v2 agent 优化）
 
 - 环境：`E:\vibe_coding\ark-v2\accept-vault`（242 篇笔记，204 万字），部署代码 `09a4f16`，启动行哈希校验通过。

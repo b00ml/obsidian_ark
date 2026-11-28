@@ -841,7 +841,7 @@ M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次�
 - **工具组契约自描述**：`ark-plugin.toml` 的 `[disclosure]` 与扩展受信注册侧的组级声明经 `_meta.ark.disclosure` 透传，Agent 侧硬编码的组名表与 BV 号特判已删除；外部 `mcp.json` 自报的披露元数据仍完全忽略。
 - **记忆负样本反哺**：抽取提示词会带上 `ark/feedback.jsonl` 中被 `reject`/`downgrade` 的近期反例（独立 600 token 预算、最多 15 条、坏行跳过），该文件仍只承载长期记忆反馈。
 
-**未做的验收**：上述改动均未在 Obsidian、Claude Code、dsh、AstrBot 任一新版部署上实机验证；`content_hash`、`query_notes`、`[disclosure]` 与 `ark_ai` 阀门的真机行为按待验收记录，不作已通过宣称。`DRAFT_FACTOR=0.85` 是判断值，未像列权重那样扫描标定。
+**实机验收（2026-11-28，已通过）**：部署至活 Vault `accept-vault`（242 篇笔记），启动行代码哈希 `f839083` 校验通过；服务端核验：`read` 的 `_meta.content_hash` 在场（本条此前标注"尚未实机验收"，本次验掉）、`outline` 返回行数/哈希/frontmatter 键/标题区间且零正文读取、`query_notes` 与 `links` 在线且契约完整、33 个工具全部携带 `_meta.ark`、vault 外路径被 `path escapes the vault` 拒绝。用户在 Obsidian 实机确认：结构问答复走大纲/属性索引不盲读、真实编辑直接落盘（vault 内写不弹确认卡为正确行为，安全网是 git 提交与 `undo`）、撤销可恢复、外部写（`bili_transcribe_start`）弹确认卡、vault 外文件读取被拒。**仍开放**：`DRAFT_FACTOR=0.85` 未扫描标定；`ark_ai` 阀门未在真机单独实测（需带 `ark_ai: false` 的笔记对照）；Claude Code / dsh / AstrBot 宿主未逐一回归。
 
 ### Spec 2 修订（2026-11-28）：Agent Harness 交互、工作台感知与模型中台
 
