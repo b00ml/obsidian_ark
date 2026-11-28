@@ -138,3 +138,26 @@ def test_a_receipt_without_a_memory_extraction_reports_it_as_skipped():
 
     assert receipt["extraction"]["status"] == "skipped"
     assert receipt["extraction"]["reason"]
+
+
+def test_a_think_wrapped_organising_reply_is_stripped_before_parsing():
+    """A reasoning model's inner monologue never reaches the sections: the shared sanitizer
+    (`ark_core.thinking`) runs before the JSON is read."""
+    reply = (
+        "<think>整理成五段，先看用户原话……</think>"
+        + json.dumps({"thread": "review", "state_patch": {"下一步": "- 写验收"}}, ensure_ascii=False)
+    )
+
+    organised = parse_organised(reply)
+
+    assert organised.thread == "review"
+    assert organised.state_patch.changes() == {"下一步": "- 写验收"}
+
+
+def test_an_unclosed_trailing_think_block_is_cut_and_the_json_still_parses():
+    reply = json.dumps({"thread": "review", "state_patch": {"下一步": "- 写验收"}}, ensure_ascii=False) + "\n<think>还没写完"
+
+    organised = parse_organised(reply)
+
+    assert organised.thread == "review"
+    assert organised.state_patch.changes() == {"下一步": "- 写验收"}

@@ -37,6 +37,7 @@ from ark_agent.projection import (
     envelope,
     fold,
 )
+from ark_agent.routing import RouteDecision, resolve_tier
 from ark_agent.skills import discover_skills, load_skill, toolsets_of
 from ark_agent.standing import DEFAULT_STANDING_BUDGET, Standing, slash_skill
 from ark_agent.system import (
@@ -208,6 +209,9 @@ class TurnState:
     # What the last projection replaced, by call id. A receipt the model no longer holds is
     # evidence the model does not have, so a repeat read of it must be allowed to run again.
     folded: set[str] = field(default_factory=set)
+    # Where this turn's model calls go: the resolved `tier` route. Set once at `run_turn`, so a
+    # paused-and-resumed turn keeps serving from the same model it started on.
+    route: "RouteDecision | None" = None
 
 
 class Agent:
@@ -348,11 +352,7 @@ class Agent:
             # "what the model actually saw" includes the system area it was given.
             self._sync_system_message(state.conversation)
             if state.trace is not None:
-                state.trace.begin(
-                    messages=state.conversation,
-                    model_name=self.config.chat_model or "",
-                    max_steps=self.max_steps,
-                )
+                self._trace_begin(state.trace, state.conversation, state.route)
 
     def _mount_slash_skill(self, text: str) -> None:
         """Mount the body of `/<skill_name>` into the system area before the first model request."""
@@ -656,8 +656,14 @@ class Agent:
             "extract_result": receipt["extraction"],
         }
 
-    async def run_turn(self, messages: list[dict]) -> AsyncIterator[dict]:
-        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action."""
+    async def run_turn(self, messages: list[dict], tier: str = "auto") -> AsyncIterator[dict]:
+        """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action.
+
+        `tier` picks the model for every model call of this turn (`ark_agent.routing`): `auto`
+        and `chat` are the conversation model with nothing in front of them, `fast` / `deep`
+        name their tier when it is configured and fall back to chat when it is not. The decision
+        is made once here, so a resumed turn keeps serving from the model it started on.
+        """
         # Initialize or append conversation history
         if not self.messages:
             # First turn: initialize with all incoming messages
@@ -672,6 +678,7 @@ class Agent:
             if last_user_msg:
                 self.messages.append(last_user_msg)
 
+        route = resolve_tier(tier, self.config)
         turn_id = self.run_log.start_turn(self.session_id, messages)
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         self._current_user = last_user
@@ -687,6 +694,7 @@ class Agent:
             # session (restart, idle timeout) has turns the client never sent again.
             conversation=self._prepare_messages(self.messages),
             totals={"input": 0, "output": 0, "error": None},
+            route=route,
         )
         trace = TraceRecorder(
             self.vault,
@@ -697,13 +705,39 @@ class Agent:
         )
         if trace.enabled:
             state.trace = trace
-            trace.begin(
-                messages=state.conversation,
-                model_name=self.config.chat_model or "",
-                max_steps=self.max_steps,
-            )
+            self._trace_begin(trace, state.conversation, route)
         async for event in self._drive(state):
             yield event
+
+    def _trace_begin(self, trace: TraceRecorder, messages: list[dict], route: RouteDecision | None) -> None:
+        """Open (or reopen) the trace with the route this turn actually serves on.
+
+        Every reopen must carry the same model block: the trajectory answers
+        "which model served this turn, and did the requested tier fall back?"
+        wherever it is read from.
+        """
+        trace.begin(
+            messages=messages,
+            model_name=(route.model if route else None) or self.config.chat_model or "",
+            max_steps=self.max_steps,
+            requested_tier=route.requested_tier if route else None,
+            fallback=route.fallback if route else None,
+        )
+
+    def _step_model(self, state: TurnState) -> str | None:
+        """The model this turn's requests go to: the resolved tier's, else the chat model as before."""
+        route = state.route
+        return route.model if route and route.model is not None else self.config.chat_model
+
+    def _step_api_base(self, state: TurnState) -> str | None:
+        """The endpoint for this turn's requests: the resolved tier's, else the chat one."""
+        route = state.route
+        return route.api_base if route and route.model is not None else self.config.chat_api_base
+
+    def _step_effort(self, state: TurnState) -> dict:
+        """`reasoning_effort` for the upstream call, only when the route carries one."""
+        route = state.route
+        return {"reasoning_effort": route.reasoning_effort} if route and route.reasoning_effort else {}
 
     async def resume(self, pending: PendingAction) -> AsyncIterator[dict]:
         """Continue the turn paused at `pending` (already claimed with a decision)."""
@@ -972,21 +1006,18 @@ class Agent:
                 if state.trace is not None and state.step == 1:
                     # The trace's `prompt` is the view, not the buffer: a reader must see the same
                     # system area and folded stubs the model saw on this turn's first request.
-                    state.trace.begin(
-                        messages=request_messages,
-                        model_name=self.config.chat_model or "",
-                        max_steps=self.max_steps,
-                    )
+                    self._trace_begin(state.trace, request_messages, state.route)
 
                 try:
                     response = await litellm.acompletion(
-                        model=self.config.chat_model,
+                        model=self._step_model(state),
                         messages=request_messages,
                         tools=tools,
                         stream=True,
-                        api_base=self.config.chat_api_base,
+                        api_base=self._step_api_base(state),
                         api_key=None,
                         stream_options={"include_usage": True},
+                        **self._step_effort(state),
                     )
 
                     assistant_message = {"role": "assistant", "content": ""}
@@ -1138,13 +1169,14 @@ class Agent:
         started = perf_counter()
         try:
             response = await litellm.acompletion(
-                model=self.config.chat_model,
+                model=self._step_model(state),
                 messages=request_messages,
                 tools=None,
                 stream=True,
-                api_base=self.config.chat_api_base,
+                api_base=self._step_api_base(state),
                 api_key=None,
                 stream_options={"include_usage": True},
+                **self._step_effort(state),
             )
             assistant_text = ""
             step_usage = None

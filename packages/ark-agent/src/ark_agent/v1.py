@@ -43,6 +43,10 @@ class ArkExtensions(BaseModel):
 
     session_id: str | None = None
     thread: str | None = None
+    # Which model tier serves this turn (`ark_agent.routing`): `auto` is the
+    # conversation model with nothing in front of it; an unconfigured `fast` /
+    # `deep` falls back to chat and says so in the turn's trajectory.
+    tier: Literal["auto", "fast", "chat", "deep"] = "auto"
 
 
 class ChatCompletionRequest(BaseModel):
@@ -84,6 +88,9 @@ class ModelsResponse(BaseModel):
     # Extensions that are configured but not serving, by stable category. Without this they only
     # reached the service log, so a host had no way to tell why a collect tool was missing.
     extension_errors: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # The tiers a chat request may name (`ark` extension). `auto` and `chat` always serve; the
+    # rest appear only when configured, so a panel can build its selector and degrade safely.
+    tiers: list[str] = Field(default_factory=list)
 
 
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
@@ -100,8 +107,14 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         if not config.chat_model:
             raise HTTPException(status_code=404, detail="No chat model configured")
 
+        tiers = ["auto", "chat"]
+        if config.fast_model:
+            tiers.append("fast")
+        if config.deep_model:
+            tiers.append("deep")
         return ModelsResponse(
             data=[Model(id=config.chat_model)],
+            tiers=tiers,
             external_mcp_errors=session_manager.external_mcp.connection_errors,
             extension_errors=session_manager.core_server.extensions.failures(),
         )
@@ -122,11 +135,12 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         session_id = request_body.ark.session_id or str(uuid.uuid4())
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
+        tier = request_body.ark.tier
 
         async def event_stream_with_session() -> AsyncIterator[str]:
             """Emit session event first, then stream the turn."""
             yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
-            async for line in sse_stream(agent.run_turn(messages)):
+            async for line in sse_stream(agent.run_turn(messages, tier)):
                 yield line
 
         return StreamingResponse(event_stream_with_session(), media_type="text/event-stream")

@@ -22,6 +22,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 
 from ark_core import contract, history
 from ark_core.identity import code_identity
+from ark_core.thinking import strip_think_blocks
 from ark_core.inprocess import connect_inprocess
 from ark_core.paths import PathGuardError, resolve_in_vault
 from ark_agent.scheduling import Scheduler
@@ -389,7 +390,9 @@ class PluginLLM:
         content = response.choices[0].message.content
         if not content:
             raise ValueError("model error: empty response")
-        return content
+        # Plugins get clean text: a reasoning model's `<think>` monologue is the model's
+        # thinking, not the answer a plugin asked for (see `ark_core.thinking`).
+        return strip_think_blocks(content)
 
 
 class _ScheduleProgress:
