@@ -18,6 +18,9 @@ python -m uv run --all-packages --group dev python -m pytest packages
 - 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件（单文件不必并行）。
 - 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --group dev --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。**反过来也要注意**：不带 `--extra transcribe` 的 `uv sync` 会把转写依赖（`numpy`、`onnxruntime`、`yt-dlp` 等）从环境里移除，之后跑 ark-bili 会走"依赖不可用"的分支。改完 `pyproject.toml` 需要重新同步时，带上这个 extra。
 - pytest 若显示 `no tests ran in 0.00s` 并以退出码 4 结束，先核对测试文件路径；不要让管道或 `;` 后续命令掩盖 pytest 的退出码。
+- **管道会吞 pytest 的最终计数行**：本机 git-bash 下 `pytest ... | tail` 的输出常停在 warnings 段，最后的 `N passed, M skipped` 一行缺失，而进度点与 warnings 都完整。判定全量结果用 pytest 自身的退出码加落盘完整日志（`pytest ... > gate.log 2>&1`），不要靠 `| tail` 截取后找计数行；真实踩过：一次全量为此重跑。
+- **`.pytest_cache` 的 `lastfailed` 是化石**：`addopts` 带 `-p no:cacheprovider`，缓存永不更新；残留条目（包括"整个文件级"的条目）来自禁用前的旧运行，且文件级条目不会被后续全绿运行清除。判定当前是否有失败只看退出码与本次日志，不看缓存。
+- **并行度是负载决定**：CI 在 `-n 8` 下约半小时；本机负载高时 `-n 8` 曾把 serve 冷启动拖到超时（Spec 1 记录），全量在 `-n 4` 下约 45 分钟是本机的安全选择。
 - Bash 工具每次调用都会重置工作目录；组合命令中途失败后也不要依赖之前的 `cd`。跨工作树操作优先用绝对路径、`git -C <repo>` 或 `uv --project <repo>`，避免命令实际落到错误仓库。
 
 ### 执行注意
@@ -172,3 +175,13 @@ python -m uv run --all-packages --group dev python evals/retrieval.py --vault <v
 ## 在 Windows 上被跳过的测试
 
 创建符号链接需要权限（WinError 1314），相关用例用 `pytest.skip` 跳过：`test_path_guard.py`、`test_path_guard_hidden.py`、`test_review_fixes_low.py`。它们只在 CI 的 ubuntu 和 macos 上真正执行（`.github/workflows/test.yml`）。Windows 文件系统不区分大小写，`readonly` 的大小写测试在这里无论修复与否都通过，同样依赖 macOS 的 CI。
+
+## 本机（Windows/GBK 开发机）已验证的基线失败
+
+以下用例在本机**未改动的干净基线上独立复跑同样失败**，属环境形态而非回归——全量中再次出现时按既有失败对号入座，不要追查到当前改动头上；判定方法就是回到干净基线 isolated 复跑同一用例。修它们属于环境适配工作，不阻塞任何 spec：
+
+- `packages/ark-article/tests/test_fetch.py::test_unreachable_site_fails_without_the_url_in_the_reason`——上游 502 与 locale 相关的断言形态。
+- `packages/ark-agent/tests/test_plugins_serve.py::test_plugin_security_and_current_markdown_validation`——421 vs 502 的状态码分歧。
+- `packages/ark-core/tests/test_inspect_cli.py::test_inspect_says_so_when_the_service_is_not_listening`——Windows `WSAEWOULDBLOCK` 连接拒绝形态。
+
+曾同列的 `test_the_service_stops_its_external_children`（tasklist 输出 GBK 解码崩溃）已由 `b6e8a8b` 以 `errors="replace"` 结构性修复（Spec 2），不再属于基线失败。
