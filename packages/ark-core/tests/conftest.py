@@ -424,3 +424,20 @@ def offline_model_costs(monkeypatch):
     timing-sensitive failure. The agent-side fixtures pin the same variable for the same reason.
     """
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+
+@pytest.fixture(autouse=True)
+def isolated_process_env():
+    """Keep each test's process environment to itself.
+
+    The CLI tests drive `ark doctor` in-process, and a probe loads the vault's `.env`
+    straight into `os.environ` (`setdefault`, no undo — right for a one-shot command,
+    wrong for a shared pytest worker). Without a snapshot, the doctor suite's marker API
+    key stayed in the worker and later tests asserting the exact Authorization header
+    saw it. Snapshot and restore around every test, so no in-process CLI run can write
+    into a neighbour's environment.
+    """
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
