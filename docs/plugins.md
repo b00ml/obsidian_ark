@@ -106,7 +106,7 @@ patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：�
 - `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。
 - `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
 - `ctx.settings({...})`：声明设置项并获得 settings 路由。
-- `ctx.llm.complete(system, prompt)`：一次预算内的非流式模型补全（共享对话模型配置与 `[budget.agent]`）。
+- `ctx.llm.complete(system, prompt)`：一次预算内的非流式模型补全（共享对话模型配置与 `[budget.agent]`）。返回文本已经统一 think 净化：推理模型输出里的 `<think>` 思考块不会出现在插件拿到的结果里。
 - `ctx.clock()`：宿主当前时刻（调度与到期判定统一取它）。
 
 每次注册返回清理函数，加载失败与退出时按反序撤回。Vault 内容通过 Core MCP 读写；宿主只有一个实例，服务于 HTTP 与 Agent。
