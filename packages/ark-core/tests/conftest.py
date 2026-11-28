@@ -100,7 +100,8 @@ class ArkServer:
         """Whether `pid` is still a running process (Windows: `tasklist`, elsewhere: `os.kill(0)`)."""
         if sys.platform == "win32":
             out = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, encoding="utf-8", check=False
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
             ).stdout
             return str(pid) in out
         try:

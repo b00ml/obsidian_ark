@@ -133,3 +133,49 @@ it('removes every registered view even when a plugin cleanup throws', async () =
   expect(() => views.dispose()).not.toThrow();
   expect(views.views).toEqual([]);
 });
+
+it('passes attachToChat to a plugin setup and forwards well-formed items only', async () => {
+  const received: unknown[] = [];
+  const fetcher = vi.fn(async (url: string) => new Response(url.endsWith('/v1/plugins')
+    ? JSON.stringify({ plugins: [{ name: 'collect', state: 'enabled', view: '/v1/plugins/collect/assets/view.js' }] })
+    : `export function setup(ctx) {
+        ctx.attachToChat({ kind: 'collect', id: ' c-9 ', title: ' 条目标题 ', junk: 'dropped' });
+        ctx.attachToChat({ title: '没有 kind 的条目' });
+        ctx.attachToChat('not an object');
+      }`));
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+    fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  views.onAttachToChat = item => received.push(item);
+  await views.refresh();
+
+  // The card the shell receives is plain text: kind kept, fields trimmed, junk dropped.
+  expect(received).toEqual([{ kind: 'collect', id: 'c-9', title: '条目标题' }]);
+  views.dispose();
+});
+
+it('stops offering the chat hook after the plugin goes away', async () => {
+  let enabled = true;
+  let calls = 0;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/v1/plugins')) {
+      return new Response(JSON.stringify({ plugins: [{ name: 'collect', state: enabled ? 'enabled' : 'disabled',
+        view: enabled ? '/v1/plugins/collect/assets/view.js' : null }] }));
+    }
+    if (url.endsWith('/assets/view.js')) {
+      return new Response(`export function setup(ctx) {ctx.attachToChat({ kind: 'collect', id: 'c-1' });}`);
+    }
+    throw Error(url);
+  });
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+    fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  views.onAttachToChat = () => { calls += 1; };
+  await views.refresh();
+  expect(calls).toBe(1);
+
+  enabled = false;
+  await views.refresh();
+  expect(views.views).toEqual([]);
+  // The setup that offered the card is gone with the view; no stray offers arrive afterwards.
+  expect(calls).toBe(1);
+  views.dispose();
+});

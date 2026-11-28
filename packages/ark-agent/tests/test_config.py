@@ -308,3 +308,39 @@ def test_config_rejects_an_unusable_model_tier_key(tmp_path, line, message):
 
     with pytest.raises(ConfigError, match=message.replace("[model]", r"\[model\]")):
         load_config(config_path)
+
+
+def test_compact_threshold_ratio_is_configurable_with_the_agent_default(tmp_path):
+    """`[agent] compact_threshold_ratio`: unset means 0.75; 0.95 is the closed ceiling."""
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text('vault = "."\n\n[agent]\ncompact_threshold_ratio = 0.6\n', encoding="utf-8")
+
+    from ark_core.config import load_config
+
+    assert load_config(config_path).agent_compact_threshold_ratio == 0.6
+
+    config_path.write_text('vault = "."\n\n[agent]\ncompact_threshold_ratio = 0.95\n', encoding="utf-8")
+    assert load_config(config_path).agent_compact_threshold_ratio == 0.95
+
+    config_path.write_text('vault = "."\n', encoding="utf-8")
+    assert load_config(config_path).agent_compact_threshold_ratio is None
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("compact_threshold_ratio = 0.3", "compact_threshold_ratio must be in (0.3, 0.95]"),
+        ("compact_threshold_ratio = 0.96", "compact_threshold_ratio must be in (0.3, 0.95]"),
+        ("compact_threshold_ratio = 1.5", "compact_threshold_ratio must be in (0.3, 0.95]"),
+        ('compact_threshold_ratio = "0.75"', "compact_threshold_ratio must be in (0.3, 0.95]"),
+        ("compact_threshold_ratio = true", "compact_threshold_ratio must be in (0.3, 0.95]"),
+    ],
+)
+def test_config_rejects_an_unusable_compact_threshold_ratio(tmp_path, line, message):
+    config_path = tmp_path / "ark.toml"
+    config_path.write_text(f'vault = "."\n\n[agent]\n{line}\n', encoding="utf-8")
+
+    from ark_core.config import ConfigError, load_config
+
+    with pytest.raises(ConfigError, match=message.replace("(", r"\(").replace(")", r"\)")):
+        load_config(config_path)

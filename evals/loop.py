@@ -8,7 +8,8 @@ other half of the loop:
 Commands::
 
     python evals/loop.py list
-    python evals/loop.py promote <turn_id> [--vault DIR] [--id NAME]
+    python evals/loop.py promote <turn_id> [--vault DIR] [--id NAME] [--out DIR]
+    python evals/loop.py promote-feedback [turn_id] [--vault DIR] [--id NAME] [--out DIR]
     python evals/loop.py run [case-id ...]
 
 A case is a JSON file in `evals/cases/`:
@@ -171,7 +172,7 @@ def _case_config(vault: Path) -> dict:
     return config
 
 
-def promote(vault: Path, turn_id: str, case_id: str | None = None) -> Path:
+def promote(vault: Path, turn_id: str, case_id: str | None = None, out_dir: Path | None = None) -> Path:
     """Turn one recorded trace into a re-runnable case."""
     path = find_trace(vault, turn_id)
     if path is None:
@@ -230,8 +231,95 @@ def promote(vault: Path, turn_id: str, case_id: str | None = None) -> Path:
         "rubric": rubric,
         "notes": "由真实轨迹自动生成：请先确认 rubric 合理（业务上确实该这样），再当作回归用例",
     }
-    target = case_path(identifier)
+    target_dir = Path(out_dir) if out_dir is not None else CASES
+    target = target_dir / f"{identifier}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(case, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return target
+
+
+# --------------------------------------------------------------------------- feedback
+
+
+def read_turn_feedback(vault: Path) -> list[dict]:
+    """Every record in the vault's `.ark/turn-feedback.jsonl`, file order (oldest first).
+
+    The sidecar is the question-answer feedback log the chat panel writes; it is not
+    Core's `ark/feedback.jsonl`, and the two are never mixed here. A corrupt line is
+    skipped rather than breaking the rest.
+    """
+    path = Path(vault) / ".ark" / "turn-feedback.jsonl"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    records: list[dict] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            records.append(parsed)
+    return records
+
+
+def find_feedback(vault: Path, turn_id: str) -> dict | None:
+    """The feedback record for a turn, exact id first, then a unique prefix."""
+    records = read_turn_feedback(vault)
+    exact = [record for record in records if record.get("turn_id") == turn_id]
+    if exact:
+        return exact[-1]
+    prefixed = [record for record in records if str(record.get("turn_id") or "").startswith(turn_id)]
+    return prefixed[-1] if len(prefixed) == 1 else None
+
+
+def latest_down_feedback(vault: Path) -> dict | None:
+    """The newest thumbs-down; only "down" records promote, a thumbs-up is not a bug report."""
+    downs = [record for record in read_turn_feedback(vault) if record.get("rating") == "down"]
+    return downs[-1] if downs else None
+
+
+def promote_feedback(
+    vault: Path,
+    turn_id: str | None = None,
+    case_id: str | None = None,
+    out_dir: Path | None = None,
+) -> Path:
+    """Turn a thumbs-down on a chat turn into a re-runnable case.
+
+    The record comes from the vault's `.ark/turn-feedback.jsonl` sidecar: either the
+    turn id the caller names, or — with no id — the newest thumbs-down. The promotion
+    itself is the trace path (`promote`); the user's category and reason ride along in
+    the case source, so the rubric review can see what the user complained about.
+    """
+    vault = Path(vault)
+    record: dict | None
+    if turn_id:
+        record = find_feedback(vault, turn_id)
+        if record is None:
+            raise SystemExit(f"no turn-feedback record for turn {turn_id!r} under {vault}")
+    else:
+        record = latest_down_feedback(vault)
+        if record is None:
+            raise SystemExit(
+                f"no thumbs-down record in {vault / '.ark' / 'turn-feedback.jsonl'}; "
+                "pass a turn_id to promote an exact turn instead"
+            )
+    resolved = str(record.get("turn_id") or "")
+    target = promote(vault, resolved, case_id, out_dir=out_dir)
+    case = json.loads(target.read_text(encoding="utf-8"))
+    feedback_source = {
+        key: record.get(key) for key in ("rating", "category", "reason") if record.get(key) is not None
+    }
+    if feedback_source:
+        case.setdefault("source", {})["feedback"] = feedback_source
+        complaint = "、".join(part for part in (record.get("category"), record.get("reason")) if part)
+        if complaint:
+            case["notes"] = f"用户点踩反馈：{complaint}\n" + str(case.get("notes", ""))
     target.write_text(json.dumps(case, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
@@ -302,6 +390,24 @@ def main(argv: list[str] | None = None) -> int:
     promote_parser.add_argument("turn_id")
     promote_parser.add_argument("--vault", type=Path, default=Path("."))
     promote_parser.add_argument("--id", dest="case_id", default=None)
+    promote_parser.add_argument(
+        "--out", dest="out_dir", type=Path, default=None,
+        help="write the case here instead of evals/cases/",
+    )
+
+    feedback_parser = sub.add_parser(
+        "promote-feedback", help="turn a thumbs-down record in .ark/turn-feedback.jsonl into a case"
+    )
+    feedback_parser.add_argument(
+        "turn_id", nargs="?", default=None,
+        help="turn id (prefix accepted); omit to take the newest thumbs-down",
+    )
+    feedback_parser.add_argument("--vault", type=Path, default=Path("."))
+    feedback_parser.add_argument("--id", dest="case_id", default=None)
+    feedback_parser.add_argument(
+        "--out", dest="out_dir", type=Path, default=None,
+        help="write the case here instead of evals/cases/",
+    )
 
     run_parser = sub.add_parser("run", help="run promoted cases against the real model")
     run_parser.add_argument("cases", nargs="*")
@@ -318,7 +424,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "promote":
-        target = promote(args.vault, args.turn_id, args.case_id)
+        target = promote(args.vault, args.turn_id, args.case_id, out_dir=args.out_dir)
+        print(f"wrote {target}")
+        return 0
+
+    if args.command == "promote-feedback":
+        target = promote_feedback(args.vault, args.turn_id, args.case_id, out_dir=args.out_dir)
         print(f"wrote {target}")
         return 0
 

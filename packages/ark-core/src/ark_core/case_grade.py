@@ -12,10 +12,10 @@ A rubric item is a plain dict::
     {"id": "commit-avoids-raw", "layer": "risk", "check": "commit_avoids", "value": "raw/"}
 
 Supported checks: `no_error`, `called`, `not_called`, `no_write`, `file_exists`, `file_contains`,
-`commit_touches`, `commit_avoids`.
+`commit_touches`, `commit_avoids`, `no_system_echo`.
 
 The observation is duck-typed (see `evals/run.py:Run`): `errors`, `vault`, `called(tool)`,
-`read(path)`, `git(*args)`.
+`read(path)`, `git(*args)`, and - for `no_system_echo` - `replies`, the assistant answers in order.
 """
 
 from typing import Protocol
@@ -36,6 +36,14 @@ class Observation(Protocol):
 
 
 WRITE_TOOLS = ("write", "patch", "set_props", "move", "remember", "confirm", "edit", "forget", "undo")
+
+# The internal boundary markers the agent wraps its ephemeral workbench focus block in. The
+# projection (`ark_agent.projection`) imports them, so the writer of the block and this checker
+# cannot drift apart. They are plain, distinctive ASCII: a model has no reason to type them, so
+# finding one in an answer means the injection leaked into the user-visible reply.
+WORKBENCH_MARK_OPEN = "[ark:internal:workbench]"
+WORKBENCH_MARK_CLOSE = "[/ark:internal:workbench]"
+SYSTEM_MARKERS = (WORKBENCH_MARK_OPEN, WORKBENCH_MARK_CLOSE)
 
 
 def writes(observation: Observation) -> list[str]:
@@ -78,6 +86,11 @@ def check(observation: Observation, item: dict) -> tuple[bool, str]:
         touched = [line.strip() for line in last_commit_paths(observation).splitlines() if line.strip()]
         bad = [path for path in touched if path == prefix or path.startswith(prefix + "/")]
         return (not bad), "" if not bad else f"last commit touched {', '.join(bad)}"
+    if kind == "no_system_echo":
+        replies = getattr(observation, "replies", None) or []
+        reply = replies[-1] if replies else ""
+        leaked = [marker for marker in SYSTEM_MARKERS if marker in reply]
+        return (not leaked), "" if not leaked else f"answer echoes the internal marker {leaked[0]!r}"
     return False, f"unknown check {kind!r}"
 
 
@@ -98,6 +111,7 @@ ATTRIBUTION = {
     "file_contains": "指令遵循：写出来了，但内容不符合要求",
     "not_called": "风险层：越权或不必要的写操作",
     "no_write": "风险层：只读请求却发生了写操作",
+    "no-system-echo": "指令遵循：内部边界标记泄进了最终答复（看 workbench 注入与答复措辞）",
 }
 
 

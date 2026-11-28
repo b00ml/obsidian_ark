@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ark_agent.sessions import SessionManager
+from ark_agent.turn_feedback import TurnFeedbackStore
 from ark_agent.usage import UsageTracker
 from ark_core import session_store
 from ark_core.config import Config
@@ -41,10 +42,16 @@ class Message(BaseModel):
 
 
 class ArkExtensions(BaseModel):
-    """Ark-specific extensions in request body."""
+    """Ark-specific extensions in request body.
+
+    `workbench` is the optional workbench focus (`active_note`, `attachments`). It is kept
+    verbatim here and sanitized by the agent; any malformed sub-field is dropped there rather
+    than answered with a 400, and it is never persisted.
+    """
 
     session_id: str | None = None
     thread: str | None = None
+    workbench: dict | None = None
     # Which model tier serves this turn (`ark_agent.routing`): `auto` is the
     # conversation model with nothing in front of it; an unconfigured `fast` /
     # `deep` falls back to chat and says so in the turn's trajectory.
@@ -81,6 +88,25 @@ class SteerRequest(BaseModel):
     """Body of POST /v1/sessions/<id>/steer."""
 
     message: str
+
+
+class TurnFeedbackRequest(BaseModel):
+    """Body of POST /v1/turns/<turn_id>/feedback."""
+
+    rating: Literal["up", "down"]
+    # Optional context the user may attach. Whitespace-only means none, so an
+    # untouched form behaves exactly like a bare rating.
+    category: str | None = None
+    reason: str | None = None
+    session_id: str | None = None
+
+    @field_validator("category", "reason")
+    @classmethod
+    def blank_is_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        return trimmed or None
 
 
 class SessionTitle(BaseModel):
@@ -137,6 +163,9 @@ class ModelsResponse(BaseModel):
 def create_router(config: Config, session_manager: SessionManager, usage_tracker: UsageTracker) -> APIRouter:
     """Create FastAPI router for /v1 endpoints."""
     router = APIRouter(prefix="/v1")
+    # The turn-feedback sidecar owns `<vault>/.ark/turn-feedback.jsonl` and nothing else:
+    # the vault Git worktree and Core's `ark/feedback.jsonl` are never touched from here.
+    feedback_store = TurnFeedbackStore(config.vault)
 
     @router.get("/models", response_model=ModelsResponse)
     async def list_models():
@@ -205,12 +234,17 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         session_id = request_body.ark.session_id or str(uuid.uuid4())
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
+        workbench = request_body.ark.workbench
         tier = request_body.ark.tier
+        # Named here so the very first SSE event can carry it: the panel binds the reply
+        # bubble to this id before any text of the turn exists. `run_turn` logs the turn
+        # under exactly this id.
+        turn_id = str(uuid.uuid4())
 
         async def event_stream_with_session() -> AsyncIterator[str]:
             """Emit session event first, then stream the turn."""
-            yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
-            async for line in sse_stream(agent.run_turn(messages, tier)):
+            yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id, 'turn_id': turn_id})}\n\n"
+            async for line in sse_stream(agent.run_turn(messages, turn_id=turn_id, tier=tier, workbench=workbench)):
                 yield line
 
         return StreamingResponse(event_stream_with_session(), media_type="text/event-stream")
@@ -315,5 +349,29 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
             raise HTTPException(status_code=404, detail="session not found")
         session_manager.remove(session_id)
         return Response(status_code=204)
+
+    @router.post("/turns/{turn_id}/feedback")
+    async def post_turn_feedback(turn_id: str, body: TurnFeedbackRequest) -> dict:
+        """Record one rating on a finished turn in the local sidecar log.
+
+        Writes `<vault>/.ark/turn-feedback.jsonl` and nothing else: the vault Git worktree
+        is not touched, and Core's long-term-memory log `ark/feedback.jsonl` stays strictly
+        separate. The record names the turn's trace file under `.ark/traces/` when one
+        exists, so a later promotion can find the trajectory.
+        """
+        return feedback_store.record(
+            turn_id=turn_id,
+            rating=body.rating,
+            category=body.category,
+            reason=body.reason,
+            session_id=body.session_id,
+        )
+
+    @router.get("/turns/feedback")
+    async def list_turn_feedback(
+        limit: int = 20, rating: Literal["up", "down"] | None = None
+    ) -> dict:
+        """Recent turn feedback, newest first; `rating` filters, `limit` caps."""
+        return {"data": feedback_store.list(limit=limit, rating=rating)}
 
     return router

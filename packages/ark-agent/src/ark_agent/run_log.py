@@ -43,17 +43,20 @@ class RunLog:
             with self.log_file.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-    def start_turn(self, session_id: str, messages: list[dict]) -> str:
+    def start_turn(self, session_id: str, messages: list[dict], turn_id: str | None = None) -> str:
         """Record turn start.
 
         Args:
             session_id: Session ID
             messages: Input messages (not logged, only used for context)
+            turn_id: Pre-generated id to log the turn under. The HTTP layer names the
+                turn before the stream starts so the first SSE event can carry the id;
+                when nobody hands one in, a fresh one is generated here.
 
         Returns:
             turn_id for subsequent log calls
         """
-        turn_id = str(uuid.uuid4())
+        turn_id = turn_id or str(uuid.uuid4())
         entry = {
             "type": "turn_start",
             "id": turn_id,
