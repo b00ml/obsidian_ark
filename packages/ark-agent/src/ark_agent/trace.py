@@ -198,6 +198,7 @@ class TraceRecorder:
             step["projection"] = self._clean(
                 {
                     "system_chars": projection.get("system_chars", 0),
+                    "workbench": projection.get("workbench", False),
                     "messages": projection.get("messages", []),
                     "folded": projection.get("folded", []),
                     "navigated": projection.get("navigated", []),

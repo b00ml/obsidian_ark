@@ -39,10 +39,16 @@ class Message(BaseModel):
 
 
 class ArkExtensions(BaseModel):
-    """Ark-specific extensions in request body."""
+    """Ark-specific extensions in request body.
+
+    `workbench` is the optional workbench focus (`active_note`, `attachments`). It is kept
+    verbatim here and sanitized by the agent; any malformed sub-field is dropped there rather
+    than answered with a 400, and it is never persisted.
+    """
 
     session_id: str | None = None
     thread: str | None = None
+    workbench: dict | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -122,11 +128,12 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         session_id = request_body.ark.session_id or str(uuid.uuid4())
         agent = await session_manager.get_or_create(session_id)
         messages = [{"role": msg.role, "content": msg.content} for msg in request_body.messages]
+        workbench = request_body.ark.workbench
 
         async def event_stream_with_session() -> AsyncIterator[str]:
             """Emit session event first, then stream the turn."""
             yield f"event: ark.session\ndata: {json.dumps({'session_id': session_id})}\n\n"
-            async for line in sse_stream(agent.run_turn(messages)):
+            async for line in sse_stream(agent.run_turn(messages, workbench=workbench)):
                 yield line
 
         return StreamingResponse(event_stream_with_session(), media_type="text/event-stream")

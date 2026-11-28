@@ -23,6 +23,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from ark_core.case_grade import WORKBENCH_MARK_CLOSE, WORKBENCH_MARK_OPEN
+
 DEFAULT_KEEP_RECENT_STEPS = 3
 # Measured on a real 242-note vault (median 5,199 chars, p90 22,360, p99 43,236): at 1,500
 # three quarters of the notes fold the moment they go stale, so a turn that still needs one
@@ -310,6 +312,144 @@ def _envelope_text(text: str, limit: int) -> str:
     return f"{head}{note}{tail}"
 
 
+# ------------------------------------------------------------------ the workbench focus
+
+#: The controlled caps on the two free-text fields a host may send. They keep one pasted
+#: selection or one attachment snippet from spending the window the answer needs; every other
+#: field in the focus is a path, a number or a line range.
+WORKBENCH_SELECTION_CHARS = 400
+WORKBENCH_SNIPPET_CHARS = 200
+
+#: What the model is told about the block itself. The warning is the structural rule the
+#: `no_system_echo` evaluation check grades the final answer against.
+WORKBENCH_PREAMBLE = (
+    "工作台焦点（系统注入的内部临时上下文，阅后即焚，本轮结束即丢弃；"
+    "它不是用户的提问，也不是历史对话。切勿在最终答复中复述边界标记或本块的内部结构。）"
+)
+
+
+def _clean_string(value) -> str | None:
+    """A non-empty plain string, or None."""
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _cap_text(value, limit: int) -> str | None:
+    text = _clean_string(value)
+    if text is None:
+        return None
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def sanitize_workbench(raw) -> dict | None:
+    """The workbench focus the turn keeps: plain text fields only, anything odd dropped.
+
+    A host (the Obsidian panel, the web workbench, an automated test) may omit any sub-field,
+    send extra ones, or send wrong types; none of that is an error worth a 400. The projection
+    renders only what survived, so a missing piece is simply absent from the block.
+    """
+    if not isinstance(raw, dict):
+        return None
+    clean: dict = {}
+
+    note = raw.get("active_note")
+    if isinstance(note, dict):
+        path = _clean_string(note.get("path"))
+        if path is not None:
+            entry: dict = {"path": path}
+            rng = note.get("visible_range")
+            if (
+                isinstance(rng, (list, tuple))
+                and len(rng) == 2
+                and all(_is_count(n) for n in rng)
+            ):
+                entry["visible_range"] = [rng[0], rng[1]]
+            selection = _cap_text(note.get("selection"), WORKBENCH_SELECTION_CHARS)
+            if selection is not None:
+                entry["selection"] = selection
+            count = note.get("open_annotations_count")
+            if _is_count(count) and count >= 0:
+                entry["open_annotations_count"] = count
+            clean["active_note"] = entry
+
+    attachments = raw.get("attachments")
+    if isinstance(attachments, list):
+        items = []
+        for item in attachments:
+            if not isinstance(item, dict):
+                continue
+            kind = _clean_string(item.get("kind"))
+            if kind is None:  # an attachment nobody can name is not an attachment
+                continue
+            entry = {"kind": kind}
+            for key in ("id", "path", "title"):
+                value = _clean_string(item.get(key))
+                if value is not None:
+                    entry[key] = value
+            snippet = _cap_text(item.get("snippet"), WORKBENCH_SNIPPET_CHARS)
+            if snippet is not None:
+                entry["snippet"] = snippet
+            items.append(entry)
+        if items:
+            clean["attachments"] = items
+
+    return clean or None
+
+
+def workbench_block(workbench: dict | None) -> str | None:
+    """The ephemeral block one request carries above its latest user message, or None.
+
+    The boundary markers are the contract `case_grade.no_system_echo` grades the final answer
+    against; they are shared constants, so the writer and the checker cannot drift apart.
+    """
+    if not workbench:
+        return None
+    lines = [WORKBENCH_MARK_OPEN, WORKBENCH_PREAMBLE]
+    note = workbench.get("active_note")
+    if isinstance(note, dict) and isinstance(note.get("path"), str):
+        lines.append(f"- 当前笔记：{note['path']}")
+        rng = note.get("visible_range")
+        if isinstance(rng, (list, tuple)) and len(rng) == 2:
+            lines.append(f"- 可见行区间：{rng[0]}–{rng[1]} 行")
+        selection = note.get("selection")
+        if isinstance(selection, str) and selection:
+            lines.append(f"- 划选文本：「{selection}」")
+        count = note.get("open_annotations_count")
+        if isinstance(count, int):
+            lines.append(f"- 未解决批注：{count} 条")
+    attachments = workbench.get("attachments")
+    if isinstance(attachments, list) and attachments:
+        lines.append("- 挂载条目：")
+        for item in attachments:
+            if not isinstance(item, dict):
+                continue
+            head = f"  - [{item.get('kind', '')}]" if item.get("kind") else "  - [条目]"
+            if isinstance(item.get("title"), str) and item["title"]:
+                head += f" {item['title']}"
+            if isinstance(item.get("path"), str) and item["path"]:
+                head += f"（{item['path']}）"
+            if isinstance(item.get("id"), str) and item["id"]:
+                head += f"（编号 {item['id']}）"
+            if isinstance(item.get("snippet"), str) and item["snippet"]:
+                head += f"摘录：「{item['snippet']}」"
+            lines.append(head)
+    lines.append(WORKBENCH_MARK_CLOSE)
+    return "\n".join(lines)
+
+
+def _latest_user_index(view: list[dict]) -> int | None:
+    """Where the latest `role: "user"` message sits, so the block can ride right above it."""
+    for index in range(len(view) - 1, -1, -1):
+        if view[index].get("role") == "user":
+            return index
+    return None
+
+
 # ------------------------------------------------------------------ the view itself
 
 
@@ -321,11 +461,16 @@ def fold(
     origins: Origins,
     policy: Policy,
     side_effect_of,
+    workbench: dict | None = None,
 ) -> tuple[list[dict], dict]:
     """Build the request messages for one step, plus an account of what the projection changed.
 
     `side_effect_of(tool_name)` answers the trusted side effect (`read` / `vault_write` /
     `external_write`); only `read` receipts are foldable.
+
+    `workbench` is the turn's ephemeral workbench focus. When present, its rendered block is
+    inserted into the *view* only, immediately above the latest user message: the buffer, the
+    session file and the next turn's context never hold it.
     """
     view: list[dict] = []
     entries: list[dict] = []
@@ -370,8 +515,20 @@ def fold(
             entry["tool_calls"] = [call.get("function", {}).get("name", "") for call in copy["tool_calls"]]
         entries.append(entry)
 
+    # The workbench block rides this request's view only: insert, never merge, so the user's own
+    # message stays byte-identical and the block is gone the moment the view is discarded.
+    block = workbench_block(workbench)
+    injected = False
+    if block:
+        index = _latest_user_index(view)
+        if index is not None:
+            view.insert(index, {"role": "user", "content": block})
+            entries.insert(index, {"role": "user", "workbench": True, "chars": len(block)})
+            injected = True
+
     return view, {
         "system_chars": system_chars,
+        "workbench": injected,
         "messages": entries,
         "folded": folded,
         "navigated": navigated,
