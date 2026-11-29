@@ -16,7 +16,7 @@
 python scripts/deploy_local.py --vault <vault路径> --restart
 ```
 
-脚本执行：build dist → 拷贝 `main.js`/`manifest.json`/`styles.css` 到 `<vault>/.obsidian/plugins/ark/`（保留 data.json）→ 重启服务（按端口找旧进程）→ **校验启动日志的代码哈希与仓库 HEAD 一致**（不一致即非零退出）。加 `--skip-build` 跳过构建。
+脚本执行：build dist（`ark-ui`/`ark-obsidian` 的 node_modules 缺失时先自动 `npm install`，2026-11-29 起）→ 拷贝 `main.js`/`manifest.json`/`styles.css` 到 `<vault>/.obsidian/plugins/ark/`（保留 data.json）→ 重启服务（按端口找旧进程）→ **校验启动日志的代码哈希与仓库 HEAD 一致**（不一致即非零退出）。加 `--skip-build` 跳过构建。
 
 ## 手动步骤（脚本不可用时）
 

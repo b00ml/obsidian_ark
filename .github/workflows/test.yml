@@ -82,10 +82,19 @@ jobs:
         with:
           node-version: 18
           cache: npm
-          cache-dependency-path: packages/ark-obsidian/package-lock.json
+          cache-dependency-path: |
+            packages/ark-obsidian/package-lock.json
+            packages/ark-ui/package-lock.json
+      # ark-ui is a sibling npm package: ark-obsidian bundles and tests its sources via relative
+      # imports, and esbuild/vitest resolve `preact` from ark-ui's own node_modules. Skip this
+      # and every frontend step below fails with "Could not resolve: preact".
+      - run: npm ci --prefix ../ark-ui
       - run: npm ci
       # esbuild strips types without checking them and vitest does not typecheck either, so
       # without this line a type error ships as a runtime bug in the plugin.
       - run: npm run lint
+      # The shared primitives carry their own suite; ark-obsidian's vitest does not run it.
+      - run: npm test --prefix ../ark-ui
+      - run: npm run lint --prefix ../ark-ui
       - run: npm test
       - run: npm run build

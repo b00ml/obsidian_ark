@@ -17,12 +17,21 @@ repos:
         types: [python]
       # `npm run lint` is `tsc --noEmit`. esbuild strips types without checking them, so this is
       # the only place a frontend type error is caught before it reaches a running plugin.
+      # ark-ui sources join the program through ark-obsidian's relative imports.
       - id: tsc
         name: tsc (obsidian)
         entry: npm --prefix packages/ark-obsidian run lint
         language: system
         pass_filenames: false
-        files: ^packages/ark-obsidian/.*\.ts$
+        files: ^(packages/ark-obsidian/.*\.tsx?$|packages/ark-ui/src/.*\.tsx?$|packages/ark-ui/(tsconfig|vitest\.config)\.json)$
+      # A second preact copy silently kills every hook at runtime (`reading '__H'`); the barrel
+      # re-export is the one sanctioned path, so only packages/ark-ui may name preact.
+      - id: preact-isolation
+        name: preact isolation
+        entry: python scripts/check_preact_isolation.py
+        language: system
+        pass_filenames: false
+        files: ^(packages/ark-(obsidian|ui)/.*|plugins/.*)\.(ts|tsx|js|mjs)$
       # The eval gate needs a real model; without one it prints SKIP and passes, so this never
       # blocks a push from a machine without a key. Run it by hand with --strict to be sure.
       - id: eval-gate

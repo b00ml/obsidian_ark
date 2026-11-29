@@ -91,11 +91,36 @@ def git_head_hash(repo_root: Path) -> str:
     return "unknown"
 
 
+def ensure_frontend_deps(obsidian_dir: Path) -> bool:
+    """Fresh checkouts (and the ark-ui package since Spec 3a) ship without node_modules; the
+    esbuild failure then is 9 cryptic "Could not resolve: preact" lines. Install up front."""
+    npm = shutil.which("npm")
+    if npm is None:
+        return True  # build_plugin reports the missing npm with its own clearer message
+    ui_dir = obsidian_dir.parent / "ark-ui"
+    probes = [
+        (ui_dir / "node_modules" / "preact", ui_dir),
+        (obsidian_dir / "node_modules" / "esbuild", obsidian_dir),
+    ]
+    for probe, pkg_dir in probes:
+        if probe.exists():
+            continue
+        out(f"{pkg_dir.name} 依赖缺失，npm install 中（{pkg_dir}）...")
+        result = subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=pkg_dir)
+        if result.returncode != 0:
+            out(f"错误：npm install 失败（{pkg_dir}），退出码 {result.returncode}。")
+            return False
+        out(f"{pkg_dir.name} 依赖就绪。")
+    return True
+
+
 def build_plugin(obsidian_dir: Path) -> int:
     out(f"npm run build（{obsidian_dir}）...")
     npm = shutil.which("npm")  # Windows: CreateProcess finds .exe only, npm ships as npm.cmd
     if npm is None:
         out("错误：找不到 npm。请安装 Node.js 后重试，或用 --skip-build 跳过构建。")
+        return EXIT_BUILD
+    if not ensure_frontend_deps(obsidian_dir):
         return EXIT_BUILD
     try:
         result = subprocess.run([npm, "run", "build"], cwd=obsidian_dir)
