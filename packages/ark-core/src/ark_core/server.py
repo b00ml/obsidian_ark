@@ -1,7 +1,10 @@
 """The MCP server app. Tools are registered by `create_server`."""
 
 import asyncio
+import os
 import sys
+import threading
+import time
 from contextlib import AsyncExitStack
 from contextvars import ContextVar
 from typing import Any
@@ -151,63 +154,224 @@ def create_server(config: Config, *, recover: bool = True) -> ArkServer:
 def serve(config: Config) -> None:
     if config.token is None:
         sys.exit(f"no ARK_TOKEN in {config.vault / '.env'}: run `ark init` first")
-    # Recovery commits and removes old operation records. Only the vault owner can
-    # tell that these records are from a previous process, not still-active work.
-    with instance_lock(config.vault, config.port):
-        _serve_locked(config)
+    ServerRuntime(config).run()
 
 
-def _serve_locked(config: Config) -> None:
-    server = create_server(config)
-    security_settings = transport_security(config.allowed_hosts)
-    app = server.streamable_http_app(transport_security=security_settings, host=config.host)
+class _ReadyServer(uvicorn.Server):
+    """A uvicorn server that flips a `threading.Event` once its sockets are listening.
 
-    # Deterministic panels and plugin routes do not require a chat model.
-    plugin_host = None
-    session_manager = None
-    try:
-        from ark_agent.sessions import SessionManager
-        from ark_agent.usage import UsageTracker
-        from ark_agent.v1 import create_router
-        from ark_agent.plugins import PluginHost
+    `startup()` runs after the lifespan started, so the event doubles as "the whole
+    assembly - extensions, plugins, external MCP - is up": the exit stack that starts them
+    is awaited before `serve()` reaches `startup()`.
+    """
 
-        usage_tracker = UsageTracker(config.vault)
-        session_manager = SessionManager(
-            config, config.vault, timeout_minutes=30, usage_tracker=usage_tracker, core_server=server
-        )
-        from fastapi import FastAPI
+    def __init__(self, config, ready: threading.Event):
+        super().__init__(config)
+        self._ready_signal = ready
 
-        v1_app = FastAPI()
-        v1_app.include_router(create_router(config, session_manager, usage_tracker))
-        plugin_host = PluginHost(server, usage_tracker, server.context_sources)
-        v1_app.include_router(plugin_host.router())
-        app.mount("/", v1_app)  # the router already carries the /v1 prefix
-    except ImportError:
-        # ark-agent not installed, /v1/* will 404
-        pass
-
-    # Middleware order: last added = outermost, so BearerAuth runs before CORS
-    # We want CORS to handle OPTIONS preflight BEFORE bearer auth checks
-    app.add_middleware(BearerAuthMiddleware, token=config.token)
-    app.add_middleware(CORSMiddleware, allowed_origins=security_settings.allowed_origins)
-    app.add_middleware(RequestSecurityMiddleware, settings=security_settings)
-    load_env(config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
-    extract.preload(config)
-    index.Index(config.vault, config.ai_exclude).sync()
-    asyncio.run(_run(server, app, config, plugin_host, session_manager))
+    async def startup(self, sockets=None):
+        await super().startup(sockets)
+        if self.started:
+            self._ready_signal.set()
 
 
-async def _run(server: ArkServer, app, config: Config, plugin_host=None, session_manager=None) -> None:
-    async with AsyncExitStack() as stack:
-        taken = {tool.name for tool in await MCPServer.list_tools(server)}
-        await server.extensions.start(stack, config, taken)
-        if session_manager is not None:
+class ServerRuntime:
+    """The `ark serve` assembly and lifecycle, shared by the CLI and the in-process tests.
+
+    One runtime owns exactly what the CLI has always built: `create_server`, the Streamable
+    HTTP app with the `/v1` mount, the Bearer/CORS/RequestSecurity middlewares, the vault's
+    instance lock, and the `AsyncExitStack` that starts and stops extensions, external MCP
+    servers and the plugin host.
+
+    The CLI calls `run()` and serves in the foreground, unchanged. Tests call `start()` to
+    run the same assembly on a background-thread event loop, `wait_ready()` for a
+    deterministic "listening" signal, `stop()` for a graceful shutdown (the full exit-stack
+    teardown, then the lock and the port released), and `restart()` to exercise the real
+    stop/start recovery path. Around a background lifetime the process environment is
+    snapshotted and restored (`load_env` writes the vault's `.env` into `os.environ`), and
+    the vault's unfinished `history._operations` records are dropped, so sequential
+    in-process servers inside one test process never leak into each other.
+
+    `clock` and `scheduler_factory` are injection seams for a test-double scheduler; the
+    production CLI leaves them unset and behavior stays exactly as before.
+    """
+
+    def __init__(self, config: Config, *, clock=None, scheduler_factory=None):
+        self.config = config
+        self.clock = clock
+        self.scheduler_factory = scheduler_factory
+        self._lock = None  # the held instance_lock context manager, or None
+        self._server = None
+        self._app = None
+        self._plugin_host = None
+        self._session_manager = None
+        self._thread: threading.Thread | None = None
+        self._uvicorn: uvicorn.Server | None = None
+        self._ready = threading.Event()
+        self._failure: BaseException | None = None
+        self._saved_environ: dict[str, str] | None = None
+
+    # -- foreground lifecycle (the CLI path) -----------------------------------
+
+    def run(self) -> None:
+        """Serve in the foreground until interrupted, exactly as `ark serve` always has."""
+        with instance_lock(self.config.vault, self.config.port):
+            # Recovery commits and removes old operation records. Only the vault owner can
+            # tell that these records are from a previous process, not still-active work.
+            self._assemble()
+            asyncio.run(self._serve())
+
+    # -- background lifecycle (in-process tests) -------------------------------
+
+    def start(self) -> None:
+        """Assemble and serve on a background-thread event loop; returns immediately."""
+        if self._thread is not None:
+            raise RuntimeError("this runtime is already running; call restart() instead")
+        self._saved_environ = dict(os.environ)
+        lock = instance_lock(self.config.vault, self.config.port)
+        lock.__enter__()
+        self._lock = lock
+        try:
+            self._assemble()
+        except BaseException:
+            self._release_lock()
+            self._restore_environ()
+            raise
+        self._ready.clear()
+        self._failure = None
+        self._uvicorn = None
+        self._thread = threading.Thread(target=self._thread_main, name="ark-serve", daemon=True)
+        self._thread.start()
+
+    def wait_ready(self, timeout: float = 30.0) -> None:
+        """Block until the sockets are listening; raise when startup failed or timed out."""
+        deadline = time.monotonic() + timeout
+        while not self._ready.wait(0.05):
+            if self._failure is not None:
+                raise RuntimeError(f"ark serve failed to start: {self._failure}") from self._failure
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"ark serve did not listen on {self.config.host}:{self.config.port} within {timeout}s"
+                )
+
+    def stop(self) -> None:
+        """Shut down gracefully: full exit-stack teardown, then lock and port released."""
+        thread, self._thread = self._thread, None
+        stuck = False
+        if thread is not None:
+            if self._uvicorn is not None:
+                self._uvicorn.should_exit = True
+                thread.join(timeout=30)
+                if thread.is_alive():
+                    # A caller still holds an open streaming connection (an MCP client's GET
+                    # stream): uvicorn waits for it forever, so fall back to its hard exit,
+                    # which still runs the lifespan shutdown and the exit-stack teardown.
+                    self._uvicorn.force_exit = True
+                    thread.join(timeout=10)
+            stuck = thread.is_alive()
+        self._uvicorn = None
+        history.forget_vault_operations(self.config.vault)
+        self._release_lock()
+        self._restore_environ()
+        if stuck:
+            raise RuntimeError("ark serve did not stop within 40s; its serving thread is still running")
+
+    def restart(self) -> None:
+        """Stop, then start again on the same vault - the real stop/start recovery path."""
+        self.stop()
+        self.start()
+
+    # -- shared internals ------------------------------------------------------
+
+    def _assemble(self) -> None:
+        """Everything `ark serve` does before the event loop, under the instance lock."""
+        server = create_server(self.config)
+        security_settings = transport_security(self.config.allowed_hosts)
+        app = server.streamable_http_app(transport_security=security_settings, host=self.config.host)
+
+        # Deterministic panels and plugin routes do not require a chat model.
+        plugin_host = None
+        session_manager = None
+        try:
+            from ark_agent.sessions import SessionManager
+            from ark_agent.usage import UsageTracker
+            from ark_agent.v1 import create_router
+            from ark_agent.plugins import PluginHost
+
+            usage_tracker = UsageTracker(self.config.vault)
+            session_manager = SessionManager(
+                self.config, self.config.vault, timeout_minutes=30, usage_tracker=usage_tracker, core_server=server
+            )
+            from fastapi import FastAPI
+
+            v1_app = FastAPI()
+            v1_app.include_router(create_router(self.config, session_manager, usage_tracker))
+            plugin_host = PluginHost(server, usage_tracker, server.context_sources)
+            v1_app.include_router(plugin_host.router())
+            app.mount("/", v1_app)  # the router already carries the /v1 prefix
+        except ImportError:
+            # ark-agent not installed, /v1/* will 404
+            pass
+
+        # Middleware order: last added = outermost, so BearerAuth runs before CORS
+        # We want CORS to handle OPTIONS preflight BEFORE bearer auth checks
+        app.add_middleware(BearerAuthMiddleware, token=self.config.token)
+        app.add_middleware(CORSMiddleware, allowed_origins=security_settings.allowed_origins)
+        app.add_middleware(RequestSecurityMiddleware, settings=security_settings)
+        load_env(self.config.vault / ".env")  # model API keys, read by LiteLLM under their standard names
+        extract.preload(self.config)
+        index.Index(self.config.vault, self.config.ai_exclude).sync()
+        self._server, self._app = server, app
+        self._plugin_host, self._session_manager = plugin_host, session_manager
+
+    async def _start_lifecycle(self, stack: AsyncExitStack) -> None:
+        """Start what must stop with the service, registered on `stack`."""
+        taken = {tool.name for tool in await MCPServer.list_tools(self._server)}
+        await self._server.extensions.start(stack, self.config, taken)
+        if self._session_manager is not None:
             # External mcp.json servers live as long as the service, and stop with it. Starting
             # them here (not on first use) means a broken one is reported before the first turn.
-            stack.push_async_callback(session_manager.close)
-            await session_manager.connect_external()
-        if plugin_host is not None:
-            stack.push_async_callback(plugin_host.stop)
-            await plugin_host.start()
-            plugin_host.report_startup()
-        await uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port, log_level="info")).serve()
+            stack.push_async_callback(self._session_manager.close)
+            await self._session_manager.connect_external()
+        if self._plugin_host is not None:
+            stack.push_async_callback(self._plugin_host.stop)
+            await self._plugin_host.start()
+            self._plugin_host.report_startup()
+
+    async def _serve(self) -> None:
+        async with AsyncExitStack() as stack:
+            await self._start_lifecycle(stack)
+            await uvicorn.Server(
+                uvicorn.Config(self._app, host=self.config.host, port=self.config.port, log_level="info")
+            ).serve()
+
+    async def _serve_background(self) -> None:
+        async with AsyncExitStack() as stack:
+            await self._start_lifecycle(stack)
+            config = uvicorn.Config(self._app, host=self.config.host, port=self.config.port, log_level="info")
+            self._uvicorn = _ReadyServer(config, self._ready)
+            await self._uvicorn.serve()
+
+    def _thread_main(self) -> None:
+        loop = asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(self._serve_background())
+        except BaseException as e:  # startup failures surface through wait_ready()
+            self._failure = e
+        finally:
+            try:
+                loop.close()
+            finally:
+                asyncio.set_event_loop(None)
+
+    def _release_lock(self) -> None:
+        lock, self._lock = self._lock, None
+        if lock is not None:
+            lock.__exit__(None, None, None)
+
+    def _restore_environ(self) -> None:
+        saved, self._saved_environ = self._saved_environ, None
+        if saved is not None:
+            os.environ.clear()
+            os.environ.update(saved)

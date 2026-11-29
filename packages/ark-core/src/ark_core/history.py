@@ -66,6 +66,18 @@ def operation_scope(vault: Path, op_id: str | None, host: str = "ark-agent", ses
         _current_session_id.reset(session_token)
 
 
+def forget_vault_operations(vault: Path) -> None:
+    """Drop the vault's active-operation records, once its service is really gone.
+
+    An in-process service shutdown cannot hand its paused operations back to a later
+    process, and a stale record must not answer another vault's `pause_operation` probe.
+    """
+    resolved = vault.resolve()
+    with WRITE_LOCK:
+        for key in [key for key in _operations if key[0] == resolved]:
+            del _operations[key]
+
+
 def _persist_operation_state(vault: Path, state: OperationState) -> None:
     """Persist operation state to .ark/operations/{op_id}.json for crash recovery."""
     op_dir = vault / ".ark" / "operations"
