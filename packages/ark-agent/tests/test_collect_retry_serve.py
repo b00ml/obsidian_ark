@@ -24,6 +24,7 @@ import httpx
 import pytest
 import yaml
 from ark_testkit import FakeUpstream, Response
+from virtual_clock import VirtualClock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ark-bili" / "tests"))
 import fake_bilibili  # noqa: E402  the shared deterministic Bilibili upstream scenes
@@ -100,11 +101,14 @@ def upstream():
 
 
 def start_collect(start_serve, fake_model, upstream, files=None):
+    extra = files or {}
+    clock = None if any(path.endswith(".py") for path in extra) else VirtualClock()
     return start_serve(
         toml='extensions = ["ark-article"]\n[plugins]\nenabled = ["collect"]\n'
              + CORE_TOML.format(api_base=fake_model.api_base),
         env=ENV + f"ARK_ARTICLE_UPSTREAM={upstream.url}\n",
-        files=files or {},
+        files=extra,
+        clock=clock,
     )
 
 
@@ -457,10 +461,11 @@ def start_bili_collect(start_serve, fake_model, upstream, *, stub=None, gate=Non
     if stub is not None:
         extra[f"{STUB_MODULE}.py"] = stub_source(stub, gate=gate)
         env += f"ARK_BILI_TRANSCRIBER={STUB_MODULE}:transcribe\n"
+    clock = None if any(path.endswith(".py") for path in extra) else VirtualClock()
     return start_serve(
         toml='extensions = ["ark-bili"]\n[plugins]\nenabled = ["collect"]\n'
              + CORE_TOML.format(api_base=fake_model.api_base),
-        env=env, files=extra,
+        env=env, files=extra, clock=clock,
     )
 
 

@@ -13,11 +13,12 @@ boundary) is configured and one real SSE chat turn proves the base panels came b
 The other doubled boundaries are the documented clock seam (ARK_CLOCK_BASE rebased per
 boot via the vault `.env`, docs/testing.md) and the Obsidian receiver (the test receiver
 that follows the public receiving protocol: poll, deduplicate by id, confirm by id).
+An advanceable controller drives the in-process runtime through the production
+`Scheduler(clock=..., sleep=...)` seam; the CLI path and real process assembly are unchanged.
 """
 
 import json
 import subprocess
-import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -26,6 +27,7 @@ from test_offline_recovery_serve import scan_commits
 from test_reminders_serve import wait_for_served
 from test_restart_catchup_serve import rebase_clock
 from test_tasks_create_serve import commits, touched_files
+from virtual_clock import VirtualClock, settle
 
 TASKS_DIR = "Ark 工作区/tasks"
 CHAT_MODEL = ('\n[model]\nchat = "openai/fake"\nchat_api_base = "{api_base}"\n'
@@ -119,8 +121,8 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
     first_due = base + timedelta(seconds=120)       # rescheduled away before it fires
     due = base + timedelta(seconds=150)             # the reschedule's new deadline
     down_due = base + timedelta(seconds=200)        # passes during the downtime
-    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n")
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', clock=clock)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         snapshots_at_boot = commits(server, "plugin:tasks")
 
@@ -165,7 +167,10 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
 
         # the reschedule replaced the reminder: only the new deadline is served, once
         report_reminder = f"{report['id']}@{due.isoformat()}"
-        records = wait_for_served(server, http, [report_reminder], 260)
+        clock.wait_for_sleepers()  # scheduler armed before deterministic time begins moving
+        clock.advance_to(base + timedelta(seconds=160))
+        settle()
+        records = wait_for_served(server, http, [report_reminder], 60)
         served_first = sorted(record["id"] for record in records)
         assert http.post("/v1/plugins/tasks/notifications",
                          json={"id": report_reminder}).status_code == 200
@@ -176,6 +181,10 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
         listed = {record["id"]: record for record in listing["tasks"]}
 
         # stop across both remaining dues; the confirmed report must not re-deliver
+        # A small pre-stop advance makes the graceful exit settlement observably distinct
+        # from the previous handled moment without crossing the downtime task's due boundary.
+        clock.advance(seconds=30)
+        settle()
         rebase_clock(server, base + timedelta(minutes=4, seconds=10))
         server.restart()
         downtask_reminder = f"{downtask['id']}@{down_due.isoformat()}"
@@ -199,9 +208,12 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
         config.write_text(enabled.replace('enabled = ["tasks"]', "enabled = []")
                           + CHAT_MODEL.format(api_base=fake_model.api_base), encoding="utf-8")
         scans_before_disable = scan_commits(server)
+        clock.advance(seconds=30)
+        settle()
         rebase_clock(server, base + timedelta(minutes=7, seconds=10))
         server.restart()
-        time.sleep(130)  # two scan boundaries pass while nothing may run
+        clock.advance(seconds=130)  # two scan boundaries pass while nothing may run
+        settle()
         scans_after_disable = scan_commits(server)
 
         gone_route = http.get("/v1/plugins/tasks/tasks")

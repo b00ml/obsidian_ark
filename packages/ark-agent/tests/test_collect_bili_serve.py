@@ -23,6 +23,7 @@ import httpx
 import pytest
 import yaml
 from ark_testkit import FakeUpstream, Response
+from virtual_clock import VirtualClock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ark-bili" / "tests"))
 import fake_bilibili  # noqa: E402  the shared deterministic Bilibili upstream scenes
@@ -97,11 +98,15 @@ def start_collect(start_serve, fake_model, upstream, *, transcriber=None, files=
     elif transcriber is not None:
         extra["collect_transcriber_stub.py"] = TRANSCRIBER_STUB
         env += f"ARK_BILI_TRANSCRIBER={transcriber}\n"
+    # Stand-in modules are real subprocess fixtures and receive the sitecustomize clock;
+    # all other cases use the same in-process ServerRuntime with the injected controller.
+    clock = None if any(path.endswith(".py") for path in extra) else VirtualClock()
     server = start_serve(
         toml='extensions = ["ark-bili"]\n[plugins]\nenabled = ["collect"]\n'
              + CORE_TOML.format(api_base=fake_model.api_base),
         env=env,
         files=extra,
+        clock=clock,
     )
     wait_for_scheduler_anchor(server)
     return server

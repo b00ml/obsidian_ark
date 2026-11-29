@@ -1,9 +1,8 @@
 """Offline recovery through the real service: reconnect, restart catch-up, invalidation.
 
 Every scenario runs a real `ark serve` with the tasks plugin and no chat model - reminder
-recovery is deterministic. The only doubled boundaries are the clock, rebased per boot
-through the documented ARK_CLOCK_BASE seam (docs/testing.md) by editing the vault `.env`,
-and the Obsidian receiver, doubled by the test receiver that follows the public receiving
+recovery is deterministic. The scheduler uses the production clock/sleep seam with an
+advanceable in-process controller, rebased across stop/start downtime; the Obsidian receiver, doubled by the test receiver that follows the public receiving
 protocol (fetch pending under the existing Bearer/Host/Origin rules, deduplicate by the
 stable id, confirm by id). A silent receiver is how "Obsidian offline" is expressed: the
 service keeps the unconfirmed reminders pending with nobody polling, and a restart of the
@@ -20,22 +19,10 @@ from test_operation_isolation_serve import mcp
 from test_reminders_serve import NOTE, channel_text, note_text, served, wait_for_served
 from test_restart_catchup_serve import rebase_clock
 from test_tasks_create_serve import commits, touched_files
+from virtual_clock import VirtualClock, settle
 
 TASKS_DIR = "Ark 工作区/tasks"
 
-
-def wait_channel_note(server, present, timeout):
-    """Poll the persisted channel note until every marker appears; a missing note reads
-    as absent, so the very first pending of a scenario can be waited for too."""
-    deadline = time.time() + timeout
-    text = ""
-    while time.time() < deadline:
-        result = mcp(server, "read", {"path": NOTE})
-        text = "" if result.is_error else result.content[0].text
-        if all(marker in text for marker in present):
-            return text
-        time.sleep(4)
-    raise AssertionError(f"channel note never showed {present}, last: {text}")
 
 
 def scan_commits(server):
@@ -63,7 +50,7 @@ def wait_new_scans(server, baseline, timeout=40):
         rows = [row for row in scan_commits(server) if row not in baseline]
         if rows:
             return rows
-        time.sleep(1)
+        time.sleep(0.05)
     return rows
 
 
@@ -77,14 +64,18 @@ def test_offline_due_stays_pending_then_delivers_once_and_restarts_stay_deduped(
         f"{TASKS_DIR}/p.md": note_text("p-offline", "离线到期一", "todo", first_due.isoformat()),
         f"{TASKS_DIR}/q.md": note_text("q-offline", "离线到期二", "todo", second_due.isoformat()),
     }
-    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n", files=files)
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files=files, clock=clock)
     p_id, q_id = f"p-offline@{first_due.isoformat()}", f"q-offline@{second_due.isoformat()}"
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
-        # the receiver stays offline: the scans keep both reminders pending with nobody
-        # polling, and the persisted channel note is the authority that holds them
-        stored = wait_channel_note(server, [p_id, q_id], 200)
-        offline_pending = "state: pending" in stored
+        # Let the scheduler register its first wake, then jump beyond both due times while
+        # the receiver is offline. Wait on the Git snapshot, not an overlapping route poll.
+        clock.wait_for_sleepers()
+        startup_scans = scan_commits(server)
+        clock.advance_to(base + timedelta(seconds=160))
+        assert wait_new_scans(server, startup_scans, timeout=15)
+        stored = channel_text(server)
+        offline_pending = p_id in stored and q_id in stored and "state: pending" in stored
 
         # reconnect: the authoritative record delivers each reminder exactly once
         records = served(server, http)
@@ -97,6 +88,7 @@ def test_offline_due_stays_pending_then_delivers_once_and_restarts_stay_deduped(
         # the unconfirmed reminder is redelivered under the same stable id after a restart
         rebase_clock(server, next_boundary_plus(base, 4))
         server.restart()
+        settle()  # allow startup catch-up to settle before the receiver polls
         redelivered = wait_for_served(server, http, [q_id], 60)
         redelivered_ids = sorted(record["id"] for record in redelivered)
 
@@ -104,7 +96,7 @@ def test_offline_due_stays_pending_then_delivers_once_and_restarts_stay_deduped(
         assert http.post("/v1/plugins/tasks/notifications", json={"id": q_id}).status_code == 200
         rebase_clock(server, next_boundary_plus(base, 6))
         server.restart()
-        time.sleep(6)
+        settle()
         after_second_restart = served(server, http)
         channel = channel_text(server)
 
@@ -144,13 +136,17 @@ def test_downtime_across_periods_and_dues_catches_up_one_scan_per_valid_task(
         f"{TASKS_DIR}/d.md": note_text("d-done", "停机中完成", "todo", a_due.isoformat()),
         f"{TASKS_DIR}/e.md": note_text("e-moved", "停机中改期", "todo", a_due.isoformat()),
     }
-    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n", files=files)
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files=files, clock=clock)
     ids = {name: f"{name}@{due.isoformat()}" for name, due in
            (("c-early", c_due), ("a-down", a_due), ("b-down", b_due),
             ("d-done", a_due), ("e-moved", a_due))}
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
-        records = wait_for_served(server, http, [ids["c-early"]], 260)
+        clock.wait_for_sleepers()
+        baseline = scan_commits(server)
+        clock.advance_to(base + timedelta(seconds=100))
+        assert wait_new_scans(server, baseline, timeout=15)
+        records = wait_for_served(server, http, [ids["c-early"]], 60)
         assert [record["id"] for record in records] == [ids["c-early"]]
         assert http.post("/v1/plugins/tasks/notifications",
                          json={"id": ids["c-early"]}).status_code == 200
@@ -202,11 +198,15 @@ def test_undoing_the_receipt_and_deleting_the_channel_note_restore_pending(
             + timedelta(seconds=20)).replace(second=0) + timedelta(seconds=20)
     due = base + timedelta(seconds=90)
     files = {f"{TASKS_DIR}/t.md": note_text("t-undo", "撤销待发", "todo", due.isoformat())}
-    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n", files=files)
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files=files, clock=clock)
     t_id = f"t-undo@{due.isoformat()}"
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
-        records = wait_for_served(server, http, [t_id], 260)
+        clock.wait_for_sleepers()
+        baseline = scan_commits(server)
+        clock.advance_to(base + timedelta(seconds=100))
+        assert wait_new_scans(server, baseline, timeout=15)
+        records = wait_for_served(server, http, [t_id], 60)
         assert [record["id"] for record in records] == [t_id]
         assert http.post("/v1/plugins/tasks/notifications", json={"id": t_id}).status_code == 200
         # the receipt snapshot is the work commit that touches only the channel note
@@ -227,7 +227,10 @@ def test_undoing_the_receipt_and_deleting_the_channel_note_restore_pending(
         # the pending state at the next scan
         (server.vault / NOTE).unlink()
         after_delete = served(server, http)
-        rebuilt = wait_for_served(server, http, [t_id], 140)
+        baseline = scan_commits(server)
+        clock.advance(seconds=60)
+        assert wait_new_scans(server, baseline, timeout=15)
+        rebuilt = wait_for_served(server, http, [t_id], 60)
         rebuilt_ids = [record["id"] for record in rebuilt]
         assert http.post("/v1/plugins/tasks/notifications", json={"id": t_id}).status_code == 200
         channel = channel_text(server)
@@ -259,11 +262,15 @@ def test_disabling_cleans_schedule_and_notifications_and_reenabling_rechecks_fil
     r_due = base + timedelta(seconds=90)
     s_due = base + timedelta(minutes=4)
     files = {f"{TASKS_DIR}/r.md": note_text("r-keep", "停用保留", "todo", r_due.isoformat())}
-    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n", files=files)
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files=files, clock=clock)
     r_id, s_id = f"r-keep@{r_due.isoformat()}", f"s-new@{s_due.isoformat()}"
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
-        records = wait_for_served(server, http, [r_id], 260)
+        clock.wait_for_sleepers()
+        baseline = scan_commits(server)
+        clock.advance_to(base + timedelta(seconds=100))
+        assert wait_new_scans(server, baseline, timeout=15)
+        records = wait_for_served(server, http, [r_id], 60)
         assert [record["id"] for record in records] == [r_id]
         assert http.post("/v1/plugins/tasks/notifications", json={"id": r_id}).status_code == 200
 
@@ -281,7 +288,8 @@ def test_disabling_cleans_schedule_and_notifications_and_reenabling_rechecks_fil
         states = {p["name"]: p["state"] for p in http.get("/v1/plugins").json()["plugins"]}
         route_gone = [http.get("/v1/plugins/tasks/notifications").status_code,
                       http.post("/v1/plugins/tasks/notifications", json={"id": r_id}).status_code]
-        time.sleep(130)  # two scan boundaries pass while disabled; the second due lands
+        clock.advance(seconds=130)  # two scan boundaries pass while disabled; the second due lands
+        settle(0.5)
         new_rows = [row for row in commits(server, "plugin:tasks") if row not in before_disable]
         disabled_scans = [subject for _, subject in new_rows if subject.endswith("scheduled scan")]
         kept = mcp(server, "read", {"path": f"{TASKS_DIR}/r.md"})

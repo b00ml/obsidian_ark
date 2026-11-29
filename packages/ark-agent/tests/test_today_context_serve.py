@@ -2,7 +2,10 @@
 
 All scenarios run a real `ark serve`; the tasks plugin writes its own `context.md` inside
 its data directory and every observation comes through MCP/HTTP, plain git and the file
-itself. Due times are built relative to the production clock.
+itself. Due times are built relative to the injected virtual clock (`start_serve(clock=...)`,
+the production `Scheduler(clock=..., sleep=...)` seam): the serving clock stands still until
+the scenario advances it, so scan boundaries are staged deterministically instead of waited
+out in real minutes.
 """
 
 import json
@@ -13,6 +16,7 @@ import httpx
 from test_confirmation import CORE_TOML, ENV, tool_call
 from test_operation_isolation_serve import mcp, turn
 from test_tasks_create_serve import commits, touched_files
+from virtual_clock import VirtualClock, settle
 
 ECHO_BACKEND = '''async def setup(ctx):
     await ctx.context("第二插件发布的上下文正文，用来验证注入顺序与截断。" * 20)
@@ -40,7 +44,7 @@ def wait_for_text(server, path, wanted, timeout):
         result = mcp(server, "read", {"path": path})
         if not result.is_error and wanted in result.content[0].text:
             return result.content[0].text
-        time.sleep(2)
+        time.sleep(0.05)
     raise AssertionError(f"{wanted!r} never appeared in {path}")
 
 
@@ -58,7 +62,7 @@ def wait_for_commits(server, baseline, timeout=60):
         rows = [row for row in commits(server, "plugin:tasks") if row not in baseline]
         if rows:
             return rows
-        time.sleep(2)
+        time.sleep(0.05)
     return []
 
 
@@ -76,8 +80,10 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         "Ark 工作区/tasks/plain.md": note_text("plain", "没有截止", "todo", None),
         "笔记/任务清单.md": "# 任务清单\n\n这是普通笔记，不是任务。\n",
     }
-    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files=files)
+    clock = VirtualClock()
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files=files, clock=clock)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        clock.wait_for_sleepers()  # startup reminder/context work is complete; scheduler is armed
         startup = read_context(server)  # the startup sync answers before any scan boundary
         assert "## 已逾期" in startup and "上周就该读完" in startup and overdue_stamp in startup
         assert "下周才开工" not in startup and "已完成不占位" not in startup and "没有截止" not in startup
@@ -120,11 +126,12 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
         assert touched_files(server, done_commits[0][0]) == sorted(
             [created["path"], "Ark 工作区/tasks/context.md"])
 
-        # a handwritten file is authoritative too: the next scan within a minute adopts it
+        # a handwritten file is authoritative too: the next scan boundary adopts it
         future_note = server.vault / "Ark 工作区/tasks/future.md"
         future_note.write_text(note_text("future", "下周才开工", "todo", late_tonight.isoformat()),
                                encoding="utf-8")
         hand_commits = commits(server)
+        clock.advance(seconds=60)  # the next scan boundary
         context = wait_for_text(server, "Ark 工作区/tasks/context.md", "下周才开工", 90)
         assert "## 今日到期" in context
         scan_rows = wait_for_commits(server, hand_commits)  # the write and its commit are separate moments
@@ -135,7 +142,8 @@ def test_startup_operations_manual_edits_and_scans_keep_the_context_current(star
 
         # an unchanged context is never written: no content change, no snapshot
         settled, settle_commits = read_context(server), commits(server)
-        time.sleep((60 - time.time() % 60) + 10)  # let at least one scan boundary pass
+        clock.advance(seconds=70)  # at least one scan boundary passes over an unchanged vault
+        settle()  # the woken scans write nothing; give a rogue write its chance to show
         unchanged_no_snapshot = [read_context(server) == settled, commits(server) == settle_commits]
         assert unchanged_no_snapshot == [True, True]
 
@@ -344,9 +352,9 @@ def test_agent_turn_receives_today_context_through_resume(start_serve, fake_mode
 def test_a_real_scan_crosses_local_midnight_on_the_production_clock_boundary(
     start_serve, save_manifest
 ):
-    # ARK_CLOCK_BASE (docs/testing.md, test-only) starts the serving clock just before a
-    # midnight that is hours away in wall time; the production clock then advances for real
-    # and the minute-level scan crosses the boundary - no fake triggers, no private calls.
+    # The injected virtual clock starts just before a midnight that is hours away in wall
+    # time; the scenario advances it across the boundary and the minute-level scan crosses
+    # it - no fake triggers, no private calls, no real-day wait.
     now = datetime.now(timezone.utc)
     midnight = (now + timedelta(hours=6)).replace(hour=0, minute=0, second=0, microsecond=0) \
         + timedelta(days=1)
@@ -359,8 +367,8 @@ def test_a_real_scan_crosses_local_midnight_on_the_production_clock_boundary(
         "Ark 工作区/tasks/c-old.md": note_text(
             "c-old", "一直逾期", "todo", (midnight - timedelta(hours=2)).isoformat()),
     }
-    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n", files=files)
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', files=files, clock=clock)
 
     def today_ids():
         result = mcp(server, "tasks_today", {})
@@ -373,7 +381,8 @@ def test_a_real_scan_crosses_local_midnight_on_the_production_clock_boundary(
     context = read_context(server)
     assert "午夜前到期" in context and "午夜后来件" not in context
 
-    deadline = time.time() + 260
+    clock.advance(seconds=220)  # past midnight and past b-morning's due: the scan flips both
+    deadline = time.time() + 90
     crossed = None
     while time.time() < deadline:
         crossed = today_ids()
@@ -381,7 +390,7 @@ def test_a_real_scan_crosses_local_midnight_on_the_production_clock_boundary(
         # midnight, already passed - lists as overdue too; nothing is due later today
         if crossed == {"today": [], "overdue": ["c-old", "a-late", "b-morning"]}:
             break
-        time.sleep(5)
+        time.sleep(0.5)
     assert crossed == {"today": [], "overdue": ["c-old", "a-late", "b-morning"]}, crossed
 
     crossed_context = wait_for_text(server, "Ark 工作区/tasks/context.md", "午夜后来件", 90)

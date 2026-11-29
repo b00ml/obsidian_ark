@@ -10,7 +10,7 @@ settle of the dying service, taken with the clock it ran on. Every scenario here
 real `ark serve` and counts commits in the vault git history, deliberately INCLUDING the
 pure `scheduler.md` progress commits that the shared `commits` helper filters out: those
 commits are exactly the noise the throttle removes. The clock is re-based per boot
-through the documented ARK_CLOCK_BASE seam (docs/testing.md). The tasks startup sync
+through the production scheduler clock/sleep seam (`start_serve(clock=...)`). The tasks startup sync
 runs before the scan is registered, so boot-time adoptions are the startup sync's own
 snapshot; the catch-up run over an already-current vault stays quiet like any run.
 """
@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from test_restart_catchup_serve import rebase_clock
+from virtual_clock import VirtualClock, settle
 
 CONTEXT = "Ark 工作区/tasks/context.md"
 SCHEDULER = "Ark 工作区/tasks/scheduler.md"
@@ -66,7 +67,7 @@ def wait_for_commit(server, baseline, timeout):
         new = since(baseline, raw_commits(server))
         if new:
             return new
-        time.sleep(2)
+        time.sleep(0.05)
     raise AssertionError("no commit ever appeared")
 
 
@@ -84,10 +85,12 @@ def test_quiet_minutes_write_nothing_and_the_hour_gap_settles_exactly_once(
     start_serve, save_manifest
 ):
     base = base_in_seconds()
+    clock = VirtualClock(base)
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n",
-                         files={"Ark 工作区/tasks/late.md": overdue_note(base)})
-    time.sleep(130)  # two scan boundaries pass over an unchanged vault
+                         files={"Ark 工作区/tasks/late.md": overdue_note(base)}, clock=clock)
+    clock.wait_for_sleepers()  # let the serving loop arm the first cron sleep
+    clock.advance(seconds=130)  # two scan boundaries pass over an unchanged vault
+    settle()
     quiet = raw_commits(server)
 
     # an hour later by the clock, still nothing written: the first run after the restart
@@ -95,7 +98,9 @@ def test_quiet_minutes_write_nothing_and_the_hour_gap_settles_exactly_once(
     context_before = (server.vault / CONTEXT).read_text(encoding="utf-8")
     rebase_clock(server, base + timedelta(minutes=70))
     server.restart()
-    time.sleep(130)
+    settle()  # allow the hour-gap catch-up to complete
+    clock.advance(seconds=130)
+    settle()
     after_gap = since(quiet, raw_commits(server))
     context_after = (server.vault / CONTEXT).read_text(encoding="utf-8")
 
@@ -123,10 +128,12 @@ def test_a_writing_minute_settles_that_minute_and_quiet_neighbours_stay_silent(
     start_serve, save_manifest
 ):
     base = base_in_seconds()
+    clock = VirtualClock(base)
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n",
-                         files={"Ark 工作区/tasks/late.md": overdue_note(base)})
-    time.sleep(100)  # one quiet boundary over an unchanged vault
+                         files={"Ark 工作区/tasks/late.md": overdue_note(base)}, clock=clock)
+    clock.wait_for_sleepers()
+    clock.advance(seconds=100)  # one quiet boundary over an unchanged vault
+    settle()
     quiet = raw_commits(server)
     assert [files for _, _, files in quiet] == [[SCHEDULER], [CONTEXT], [NOTIFICATIONS]]
 
@@ -135,8 +142,10 @@ def test_a_writing_minute_settles_that_minute_and_quiet_neighbours_stay_silent(
     note = server.vault / "Ark 工作区/tasks/late.md"
     note.write_text(note_text("late", "早就逾期", "doing", (base - timedelta(days=1)).isoformat()),
                     encoding="utf-8", newline="\n")
-    adopted = wait_for_commit(server, quiet, 90)
-    time.sleep(130)  # two quiet boundaries after the writing minute
+    clock.advance(seconds=60)  # the next scan adopts the hand edit
+    adopted = wait_for_commit(server, quiet, 15)
+    clock.advance(seconds=130)  # two quiet boundaries after the writing minute
+    settle()
     settled = since(quiet, raw_commits(server))
 
     assert save_manifest({
@@ -167,12 +176,14 @@ def test_a_vault_left_by_an_unthrottled_service_is_adopted_and_stays_quiet(
                  'reviews-monthly: "2026-11-19T19:14:38.843529+00:00"\n'
                  'reviews-weekly: "2026-11-19T19:14:38.845129+00:00"\n'
                  '---\n')
+    clock = VirtualClock(base)
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n",
                          files={"Ark 工作区/tasks/undated.md": note_text("undated", "无截止", "todo", None),
                                 "Ark 工作区/tasks/context.md": "今日无到期或逾期的任务。",
-                                "Ark 工作区/tasks/scheduler.md": scheduler})
-    time.sleep(130)  # the first fire plus one more boundary over the adopted moment
+                                "Ark 工作区/tasks/scheduler.md": scheduler}, clock=clock)
+    clock.wait_for_sleepers()
+    clock.advance(seconds=130)  # the first fire plus one more boundary over the adopted moment
+    settle()
     quiet = raw_commits(server)
     scheduler_on_disk = (server.vault / SCHEDULER).read_text(encoding="utf-8")
 
@@ -191,7 +202,9 @@ def test_a_vault_left_by_an_unthrottled_service_is_adopted_and_stays_quiet(
     # boundaries after it stay silent again
     rebase_clock(server, base + timedelta(minutes=70))
     server.restart()
-    time.sleep(130)
+    settle()  # allow the hour-gap catch-up to settle once
+    clock.advance(seconds=130)
+    settle()
     # the seed commit above is not an ark commit; strip the shas like `since` does
     after_gap = [row[1:] for row in raw_commits(server)]
     scheduler_after = (server.vault / SCHEDULER).read_text(encoding="utf-8")
@@ -217,10 +230,12 @@ def test_losing_the_window_restarts_into_one_merged_adoption_and_idempotent_rest
     start_serve, save_manifest
 ):
     base = base_in_seconds()
+    clock = VirtualClock(base)
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n",
-                         files={"Ark 工作区/tasks/late.md": overdue_note(base)})
-    time.sleep(100)
+                         files={"Ark 工作区/tasks/late.md": overdue_note(base)}, clock=clock)
+    clock.wait_for_sleepers()
+    clock.advance(seconds=100)
+    settle()
     quiet = raw_commits(server)
 
     # the downtime spans three scan boundaries and carries a hand edit: the next boot
@@ -231,8 +246,9 @@ def test_losing_the_window_restarts_into_one_merged_adoption_and_idempotent_rest
                     encoding="utf-8", newline="\n")
     rebase_clock(server, base + timedelta(minutes=3, seconds=30))
     server.restart()
-    caught = wait_for_commit(server, quiet, 90)
-    time.sleep(130)  # quiet boundaries after the merged adoption must add nothing
+    caught = wait_for_commit(server, quiet, 15)
+    clock.advance(seconds=130)  # quiet boundaries after the merged adoption must add nothing
+    settle()
     settled = since(quiet, raw_commits(server))
 
     # one more restart across one boundary, nothing written: the catch-up run re-runs
@@ -241,7 +257,7 @@ def test_losing_the_window_restarts_into_one_merged_adoption_and_idempotent_rest
     head_before_restart = raw_commits(server)[0]
     rebase_clock(server, base + timedelta(minutes=4, seconds=30))
     server.restart()
-    time.sleep(100)
+    settle()
     after_restart = since([head_before_restart], raw_commits(server))
 
     assert save_manifest({

@@ -786,10 +786,10 @@ class PluginContext:
 
 
 class PluginHost:
-    def __init__(self, server, usage_tracker, context_sources):
+    def __init__(self, server, usage_tracker, context_sources, *, clock=None):
         self.server = server
         self.usage_tracker = usage_tracker
-        self.scheduler = Scheduler()
+        self.scheduler = Scheduler() if clock is None else Scheduler(clock=clock, sleep=clock.sleep)
         self.context_sources = context_sources
         self.plugins = discover(server.config)
         self.routes = {}

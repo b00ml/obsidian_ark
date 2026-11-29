@@ -15,6 +15,7 @@ import httpx
 from test_schedule_serve import home_plugin
 from test_tasks_create_serve import commits, touched_files
 from test_operation_isolation_serve import mcp
+from virtual_clock import VirtualClock, settle
 
 CATCHER_BACKEND = '''"""Probe plugin: a catch_up job whose runs are counted across restarts."""
 
@@ -51,7 +52,17 @@ def setup(ctx):
 
 
 def rebase_clock(server, base):
-    """Point the next boot's clock at `base`: ARK_CLOCK_BASE is read from `.env` per boot."""
+    """Rebase an injected controller, or update the legacy subprocess boot clock."""
+    clock = getattr(server, "clock", None)
+    if clock is not None:
+        # Gracefully settle the old process before moving time across downtime. The caller
+        # performs the restart after changing the controller's absolute boot moment.
+        clock.advance(seconds=5)  # make the exit-settle moment differ from the last save
+        settle(0.1)
+        server.stop()
+        clock.advance_to(base)
+        return
+
     env = server.vault / ".env"
     lines = [line for line in env.read_text(encoding="utf-8").splitlines()
              if not line.startswith("ARK_CLOCK_BASE=")]
@@ -73,7 +84,7 @@ def wait_for_markers(server, plugin, prefix, count, timeout):
         names = marker_names(server, plugin, prefix)
         if len(names) >= count:
             return names
-        time.sleep(2)
+        time.sleep(0.1)
     raise AssertionError(f"only {marker_names(server, plugin, prefix)} of {count} {prefix} markers appeared")
 
 
@@ -86,8 +97,19 @@ def wait_for_settled_runs(server, plugin, count, timeout):
                 if subject.endswith(" scheduled tick")]
         if len(runs) >= count:
             return runs
-        time.sleep(1)
+        time.sleep(0.05)
     raise AssertionError(f"only {len(runs)} of {count} settled runs for {plugin}")
+
+
+def wait_for_scheduler_anchor(server, plugin, timeout=15):
+    """Wait until this registration persisted its initial handled-through moment."""
+    path = server.vault / "Ark 工作区" / plugin / "scheduler.md"
+    deadline = time.time() + timeout
+    while not path.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    if not path.exists():
+        raise AssertionError(f"scheduler anchor did not appear for {plugin}")
+    server.clock.wait_for_sleepers()  # the loop arms its first sleep after the anchor commit
 
 
 def note_text(id, title, status, due_at):
@@ -104,24 +126,25 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
     home_plugin(tmp_path, monkeypatch, "catcher", CATCHER_BACKEND)
     home_plugin(tmp_path, monkeypatch, "skipper", SKIPPER_BACKEND)
     overdue = (base - timedelta(hours=1)).isoformat()
+    clock = VirtualClock(base)
     server = start_serve(
         toml='\n[plugins]\nenabled = ["tasks", "catcher", "skipper"]\n',
-        env=f"ARK_CLOCK_BASE={base.isoformat()}\n",
-        files={"Ark 工作区/tasks/refresh.md": note_text("refresh", "重启前就逾期", "todo", overdue)})
+        files={"Ark 工作区/tasks/refresh.md": note_text("refresh", "重启前就逾期", "todo", overdue)},
+        clock=clock)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         states = {p["name"]: p["state"] for p in http.get("/v1/plugins").json()["plugins"]}
         # the collect plugin ships with the repo, so it is discovered (and disabled) here too
         assert states == {"tasks": "enabled", "catcher": "enabled", "skipper": "enabled",
                           "collect": "disabled"}
 
-        time.sleep(15)  # well before the first fire at base+60s (clock)
+        clock.wait_for_sleepers(3)  # tasks scan and both registrations arm before the first boundary
         first_enable_replayed_nothing = (marker_names(server, "catcher", "tick"),
                                          marker_names(server, "skipper", "tick")) == ([], [])
-
-        first = wait_for_markers(server, "catcher", "tick", 1, 90)
+        clock.advance(minutes=1)
+        first = wait_for_markers(server, "catcher", "tick", 1, 15)
         wait_for_settled_runs(server, "catcher", 1, 90)
-        wait_for_markers(server, "skipper", "tick", 1, 90)
-        wait_for_settled_runs(server, "skipper", 1, 90)
+        wait_for_markers(server, "skipper", "tick", 1, 15)
+        wait_for_settled_runs(server, "skipper", 1, 15)
         # both first runs settled (marker written AND its handled-through moment or run
         # commit landed) before the kill: a restart landing inside the marker-to-commit
         # window is the contract's at-least-once path - the recovered turn commits as
@@ -134,14 +157,16 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
         # downtime across two boundaries: the next boot's clock starts past both of them
         rebase_clock(server, base + timedelta(minutes=3, seconds=30))
         server.restart()
-        wait_for_markers(server, "catcher", "tick", 2, 60)  # one run, right after the start
-        time.sleep(10)  # no per-tick replay appears afterwards
+        wait_for_markers(server, "catcher", "tick", 2, 15)  # one run, right after the start
+        wait_for_settled_runs(server, "catcher", 2, 15)
+        settle()  # no per-tick replay appears while virtual time stands still
         catch_up_runs_exactly_one = len(marker_names(server, "catcher", "tick")) == 2
         skipper_skipped = len(marker_names(server, "skipper", "tick")) == 1
 
-        wait_for_markers(server, "catcher", "tick", 3, 60)  # base+4:00 (clock): future periods continue
-        wait_for_markers(server, "skipper", "tick", 2, 60)
-        wait_for_settled_runs(server, "catcher", 3, 30)  # the tick-3 run commits its handled moment
+        clock.advance(seconds=30)  # base+4:00: future periods continue
+        wait_for_markers(server, "catcher", "tick", 3, 15)
+        wait_for_markers(server, "skipper", "tick", 2, 15)
+        wait_for_settled_runs(server, "catcher", 3, 15)  # tick-3's snapshot commits its handled moment
 
         # a quiet restart: the handled moment covers every completed trigger and the derived
         # context cache is rebuilt from the task Markdown (hand-edited while the service was down)
@@ -150,11 +175,12 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
             note_text("refresh", "重启前就逾期", "done", overdue), encoding="utf-8")
         rebase_clock(server, base + timedelta(minutes=4, seconds=20))  # still before the base+5:00 fire
         server.restart()
-        time.sleep(12)
+        settle()
         no_replay = len(marker_names(server, "catcher", "tick")) == 3
         context = mcp(server, "read", {"path": "Ark 工作区/tasks/context.md"})
         context_rebuilt_from_markdown = not context.is_error and "重启前就逾期" not in context.content[0].text
-        wait_for_markers(server, "catcher", "tick", 4, 60)  # base+5:00 (clock): the job lives on
+        clock.advance(seconds=40)  # base+5:00: the job lives on
+        wait_for_markers(server, "catcher", "tick", 4, 15)
 
     assert save_manifest({
         "first_enable_replayed_nothing": first_enable_replayed_nothing,
@@ -178,7 +204,7 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
 
 
 def test_a_killed_run_recovers_its_writes_and_the_interrupted_trigger_is_caught_up_once(
-    start_serve_subprocess, tmp_path, monkeypatch, save_manifest
+    start_serve_subprocess, restart_scheduler_clock, tmp_path, monkeypatch, save_manifest
 ):
     # The scenario turns on a REAL process dying mid-run: an in-process restart would stop
     # gracefully, wait out the 45s in-flight hold, settle it and mark it handled - erasing
@@ -187,22 +213,29 @@ def test_a_killed_run_recovers_its_writes_and_the_interrupted_trigger_is_caught_
     now = datetime.now(timezone.utc)
     base = next_boundary(now) - timedelta(seconds=5)  # the first fire lands about 5s after boot
     home_plugin(tmp_path, monkeypatch, "sleeper", SLEEPER_BACKEND)
+    advance, scheduler_armed = restart_scheduler_clock
     server = start_serve_subprocess(toml='\n[plugins]\nenabled = ["sleeper"]\n',
                                     env=f"ARK_CLOCK_BASE={base.isoformat()}\n")
+    deadline = time.time() + 15
+    while not scheduler_armed.exists() and time.time() < deadline:
+        time.sleep(0.1)
+    if not scheduler_armed.exists():
+        raise AssertionError("subprocess scheduler did not arm its virtual sleep")
+    advance(5)  # the first cron boundary is five virtual seconds after boot
 
-    deadline = time.time() + 60
+    deadline = time.time() + 15
     while time.time() < deadline:  # the staged marker of the in-flight run, before its commit
         if marker_names(server, "sleeper", "run"):
             break
-        time.sleep(1)
+        time.sleep(0.1)
     else:
         raise AssertionError("the in-flight run never staged its marker")
-    time.sleep(2)  # the run is inside its 45s hold when the process is killed
+    time.sleep(2)  # the run is inside its real 45s hold when the process is killed
 
     rebase_clock(server, base + timedelta(minutes=1, seconds=10))  # both boundaries were missed
     server.restart()  # TerminateProcess: the run dies mid-flight, nothing is marked handled
 
-    deadline = time.time() + 60  # the recovery commit lands during boot 2's startup; poll
+    deadline = time.time() + 30  # the recovery commit lands during boot 2's startup; poll
     while True:                  # for it instead of reading once, so a slow boot cannot
         rows = commits(server, source="plugin:sleeper")  # outrun its own observation
         recovered = [touched_files(server, sha) for sha, subject in rows if "Incomplete" in subject]
@@ -210,8 +243,8 @@ def test_a_killed_run_recovers_its_writes_and_the_interrupted_trigger_is_caught_
             break
         if time.time() > deadline:
             raise AssertionError(f"the recovery commit never landed: {rows}")
-        time.sleep(1)
-    caught = wait_for_markers(server, "sleeper", "run", 2, 60)  # one catch-up run after the start
+        time.sleep(0.1)
+    caught = wait_for_markers(server, "sleeper", "run", 2, 30)  # one catch-up run after the start
     run_two = datetime.fromisoformat(
         (server.vault / "Ark 工作区/sleeper" / caught[1]).read_text(encoding="utf-8"))
     schedule_note = mcp(server, "read", {"path": "Ark 工作区/sleeper/scheduler.md"})
@@ -239,9 +272,11 @@ def test_a_disabled_registration_is_not_resurrected_by_the_catch_up_decision(
     now = datetime.now(timezone.utc)
     base = next_boundary(now) - timedelta(seconds=5)
     home_plugin(tmp_path, monkeypatch, "catcher", CATCHER_BACKEND)
-    server = start_serve(toml='\n[plugins]\nenabled = ["catcher"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n")
-    wait_for_markers(server, "catcher", "tick", 1, 90)
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["catcher"]\n', clock=clock)
+    wait_for_scheduler_anchor(server, "catcher")
+    clock.advance(seconds=5)  # first matching boundary after base
+    wait_for_markers(server, "catcher", "tick", 1, 15)
 
     config = server.vault / "ark.toml"  # the record stays in Markdown; the registration must not
     config.write_text(config.read_text(encoding="utf-8").replace('["catcher"]', "[]"),
@@ -252,9 +287,10 @@ def test_a_disabled_registration_is_not_resurrected_by_the_catch_up_decision(
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         states = {p["name"]: p["state"] for p in http.get("/v1/plugins").json()["plugins"]}
     assert states["catcher"] == "disabled"  # discovered-but-unenabled plugins list too
-    time.sleep(15)
+    settle()
     quiet_after_boot = marker_names(server, "catcher", "tick")
-    time.sleep(40)  # crosses the base+3:00 fire (50s after boot): a resurrected job would have run
+    clock.advance(seconds=50)  # crosses the base+3:00 fire; a resurrected job would have run
+    settle()
     never_resurrected = marker_names(server, "catcher", "tick") == quiet_after_boot == ["tick-1.md"]
 
     assert save_manifest({

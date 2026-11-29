@@ -192,14 +192,14 @@ class ServerRuntime:
     the vault's unfinished `history._operations` records are dropped, so sequential
     in-process servers inside one test process never leak into each other.
 
-    `clock` and `scheduler_factory` are injection seams for a test-double scheduler; the
-    production CLI leaves them unset and behavior stays exactly as before.
+    `clock` injects the scheduler's external wall-clock boundary. It is a callable that
+    also provides `sleep(delay)`, so production scheduling and tests use the same scheduler
+    implementation; the production CLI leaves it unset and behavior stays exactly as before.
     """
 
-    def __init__(self, config: Config, *, clock=None, scheduler_factory=None):
+    def __init__(self, config: Config, *, clock=None):
         self.config = config
         self.clock = clock
-        self.scheduler_factory = scheduler_factory
         self._lock = None  # the held instance_lock context manager, or None
         self._server = None
         self._app = None
@@ -306,7 +306,7 @@ class ServerRuntime:
 
             v1_app = FastAPI()
             v1_app.include_router(create_router(self.config, session_manager, usage_tracker))
-            plugin_host = PluginHost(server, usage_tracker, server.context_sources)
+            plugin_host = PluginHost(server, usage_tracker, server.context_sources, clock=self.clock)
             v1_app.include_router(plugin_host.router())
             app.mount("/", v1_app)  # the router already carries the /v1 prefix
         except ImportError:

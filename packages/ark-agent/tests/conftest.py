@@ -12,7 +12,6 @@ outlive/track a real service process), vault-directory `.py` stand-in modules th
 `start_serve_subprocess`, which spawns the real `python -m ark_core serve`.
 """
 
-import asyncio
 import json
 import logging
 import os
@@ -22,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -58,39 +57,73 @@ scheduling.Scheduler = FastScheduler
 '''
 
 
+_RESTART_CLOCK_PATCH = '''
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from ark_agent import scheduling
+
+marker = Path(os.environ["RESTART_TEST_CLOCK"])
+
+def clock():
+    base = datetime.fromisoformat(os.environ["ARK_CLOCK_BASE"])
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    return base + timedelta(seconds=marker.stat().st_size)
+
+async def sleep(delay):
+    marker.with_suffix(".armed").write_text("armed", encoding="utf-8")
+    target = clock() + timedelta(seconds=delay)
+    while clock() < target:
+        await asyncio.sleep(0.02)
+
+class FastScheduler(scheduling.Scheduler):
+    def __init__(self):
+        super().__init__(clock=clock, sleep=sleep)
+
+scheduling.Scheduler = FastScheduler
+'''
+
+
+@pytest.fixture
+def restart_scheduler_clock(tmp_path, monkeypatch):
+    """Drive a subprocess scheduler through its production clock/sleep constructor seam.
+
+    Marker-file bytes are virtual seconds and survive process restarts; ARK_CLOCK_BASE is
+    read lazily on every clock call so rebasing the vault's .env takes effect in the child.
+    """
+    marker = tmp_path / "restart-clock"
+    marker.touch()
+    (tmp_path / "sitecustomize.py").write_text(_RESTART_CLOCK_PATCH, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("RESTART_TEST_CLOCK", str(marker))
+
+    def advance(seconds=1):
+        if seconds < 0:
+            raise ValueError("restart clock only advances forward")
+        with marker.open("ab") as stream:
+            stream.write(b"." * seconds)
+
+    return advance, marker.with_suffix(".armed")
+
+
 @pytest.fixture
 def collect_scheduler_tick(tmp_path, monkeypatch):
-    """Freeze the serve scheduler's clock unless a scenario explicitly advances it.
+    """Freeze a SUBPROCESS serve scheduler's clock unless a scenario explicitly advances it.
 
-    A subprocess server loads the `sitecustomize.py` written beside the clock file (its
-    `PYTHONPATH`) at interpreter startup; an in-process server runs the scheduler that this
-    process has already imported, so the same `FastScheduler` is patched onto the exact
-    bindings the plugin host resolves (`ark_agent.plugins.Scheduler`, which imported the name
-    at module import, and `ark_agent.scheduling.Scheduler` itself). Ticket 03's virtual-clock
-    seam through `ServerRuntime` replaces both mechanisms.
+    Only child processes need this delivery: the `sitecustomize.py` written beside the
+    clock file (its `PYTHONPATH`) loads at interpreter startup and builds the production
+    `Scheduler` with an injected clock/sleep (the same seam the in-process tests reach
+    through `start_serve(clock=...)`). One appended byte advances the frozen clock one
+    minute. In-process servers take `virtual_clock.VirtualClock` directly - the class-patch
+    this fixture used to also perform on the already-imported scheduler is gone.
     """
     clock_file = tmp_path / "clock"
     clock_file.touch()
     (tmp_path / "sitecustomize.py").write_text(_COLLECT_CLOCK_PATCH, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setenv("COLLECT_TEST_CLOCK", str(clock_file))
-
-    from ark_agent import plugins, scheduling
-
-    def clock():
-        return datetime(2026, 11, 23, 9, tzinfo=timezone.utc) + timedelta(minutes=clock_file.stat().st_size)
-
-    async def sleep(delay):
-        target = clock() + timedelta(seconds=delay)
-        while clock() < target:
-            await asyncio.sleep(0.02)
-
-    class FastScheduler(scheduling.Scheduler):
-        def __init__(self):
-            super().__init__(clock=clock, sleep=sleep)
-
-    monkeypatch.setattr(scheduling, "Scheduler", FastScheduler)
-    monkeypatch.setattr(plugins, "Scheduler", FastScheduler, raising=False)
 
     def advance():
         with clock_file.open("ab") as stream:
@@ -552,8 +585,10 @@ def _reanchor_scheduling_clock() -> None:
     is the moment the scheduler module loaded. A child process loads the module fresh at every
     boot, so the clock starts at the base; this process imports it once for every in-process
     server it will ever run, so without re-anchoring each start, a later server's clock would
-    begin minutes ahead of its base and every clock-based scenario would fire early.
-    (Ticket 03's advanceable virtual clock through `ServerRuntime` replaces this seam.)
+    begin minutes ahead of its base and every clock-based scenario would fire early. Only the
+    legacy ARK_CLOCK_BASE users remain on this seam (e.g. the reviews scenarios and the child
+    processes); a `start_serve(clock=...)` scenario runs the injected virtual clock instead
+    and skips the re-anchor.
     """
     from ark_agent import scheduling
 
@@ -566,10 +601,14 @@ class _InprocessServe:
     The runtime owns the real assembly and lifecycle (instance lock, environment
     snapshot/restore, `history` cleanup). The file handler on the root logger captures what a
     child's stderr would (`ark.*` warnings); the stdout redirect captures what a child's
-    stdout would (`report_startup`, uvicorn's own lines).
+    stdout would (`report_startup`, uvicorn's own lines). A `clock` controller (something
+    callable that also exposes an async `sleep(delay)` - `virtual_clock.VirtualClock`) rides
+    the production `Scheduler(clock=..., sleep=...)` seam through
+    `ServerRuntime(clock=...)`; the same controller object survives restarts, so
+    the scenario's virtual time is continuous across a stop/start unless it is re-based.
     """
 
-    def __init__(self, vault: Path, port: int, log: Path):
+    def __init__(self, vault: Path, port: int, log: Path, clock=None):
         self.runtime: ServerRuntime | None = None
         self._handler = logging.FileHandler(log, encoding="utf-8")
         self._handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
@@ -577,8 +616,11 @@ class _InprocessServe:
         self._tee = _StdoutTee(log)
         try:
             # Re-read the config from disk, exactly as a restarting child process would.
-            self.runtime = ServerRuntime(load_config(vault / "ark.toml"))
-            _reanchor_scheduling_clock()
+            if clock is None:
+                _reanchor_scheduling_clock()
+                self.runtime = ServerRuntime(load_config(vault / "ark.toml"))
+            else:
+                self.runtime = ServerRuntime(load_config(vault / "ark.toml"), clock=clock)
             self.runtime.start()
             self.runtime.wait_ready(30)
         except BaseException:
@@ -642,13 +684,14 @@ def _stop_serve_child(state: dict) -> None:
 
 
 class ServeHandle:
-    def __init__(self, vault, port, token, log, restart=None, stop=None):
+    def __init__(self, vault, port, token, log, restart=None, stop=None, clock=None):
         self._restart = restart
         self._stop = stop
         self.vault = vault
         self.port = port
         self.token = token
         self.log = log
+        self.clock = clock  # the injected virtual clock controller, or None (real time)
         self.base = f"http://127.0.0.1:{port}"
         self.headers = {"Authorization": f"Bearer {token}"}
 
@@ -669,7 +712,7 @@ def _serve_factory(tmp_path, running, *, subprocess_mode: bool):
     """The shared `start_serve` body; `subprocess_mode` forces the real child process."""
 
     def start(toml: str = "", env: str = "", files: dict | None = None,
-              seed_commit: bool = False) -> ServeHandle:
+              seed_commit: bool = False, clock=None) -> ServeHandle:
         vault = make_vault(tmp_path)
         port = _free_port()
         (vault / "ark.toml").write_text(
@@ -694,6 +737,10 @@ def _serve_factory(tmp_path, running, *, subprocess_mode: bool):
         log = tmp_path / "ark-serve.log"
 
         if subprocess_mode or _has_standin(files):
+            if clock is not None:
+                raise ValueError("a virtual clock controller cannot cross the process boundary: "
+                                 "a child serve runs its own boot clock (ARK_CLOCK_BASE or a "
+                                 "sitecustomize-injected clock)")
             state: dict = {}
             state["proc"], state["logfile"] = _spawn_serve_child(vault, port, log)
 
@@ -713,17 +760,23 @@ def _serve_factory(tmp_path, running, *, subprocess_mode: bool):
             running.append(handle)
             return handle
 
-        holder: dict = {"server": _InprocessServe(vault, port, log)}
+        holder: dict = {"server": _InprocessServe(vault, port, log, clock=clock)}
 
         def restart_runtime():
             # The real stop/start recovery path: the full exit-stack teardown, then a fresh
             # assembly that re-reads ark.toml (a restarted child sees config edits too).
-            old = holder["server"]
-            try:
-                old.stop()
-            finally:
-                old.release()
-            holder["server"] = _InprocessServe(vault, port, log)
+            # Tolerates an already-stopped server (a scenario may stop first to let the
+            # virtual clock cross the downtime, then restart onto the advanced moment).
+            old = holder.get("server")
+            if old is not None:
+                holder["server"] = None
+                try:
+                    old.stop()
+                finally:
+                    old.release()
+            holder["server"] = _InprocessServe(vault, port, log, clock=clock)
+            if handle not in running:
+                running.append(handle)
 
         def stop_runtime():
             server = holder.get("server")
@@ -737,7 +790,7 @@ def _serve_factory(tmp_path, running, *, subprocess_mode: bool):
             if handle in running:
                 running.remove(handle)
 
-        handle = ServeHandle(vault, port, token, log, restart_runtime, stop_runtime)
+        handle = ServeHandle(vault, port, token, log, restart_runtime, stop_runtime, clock=clock)
         running.append(handle)
         return handle
 
@@ -757,6 +810,14 @@ def start_serve(tmp_path, template_vault):
     before the server starts (for example `mcp.json`); `seed_commit` commits them first. The
     runtime snapshots and restores `os.environ` around its lifetime, and stopping it drops
     the vault's `history._operations` records, so sequential tests never leak state.
+
+    `clock` injects a virtual clock controller (a callable answering the virtual now that
+    also exposes an async `sleep(delay)` - `virtual_clock.VirtualClock`) into the serving
+    scheduler through the production `Scheduler(clock=..., sleep=...)` seam: the scenario
+    advances the clock to cross minute boundaries deterministically. Without one the server
+    runs the production wall clock, exactly as the CLI does. The same controller object
+    survives `restart()`; pass it only for in-process serves (a child process runs its own
+    boot clock).
 
     A `.py` entry in `files` is a stand-in module only a child `python -m` (working directory
     = vault) can find, so such a call transparently runs the real `ark serve` child instead.
