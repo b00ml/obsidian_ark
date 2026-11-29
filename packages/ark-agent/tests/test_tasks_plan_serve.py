@@ -156,24 +156,26 @@ def test_plan_without_chat_model_refuses_but_manual_creation_works(start_serve, 
     }
 
 
-def test_plan_without_agent_budget_refuses(start_serve, fake_model, save_manifest):
+def test_plan_without_agent_budget_allows_planning_and_records_usage(start_serve, fake_model, save_manifest):
+    fake_model.content = PLAN
     toml = '[model]\nchat = "openai/fake-chat"\nchat_api_base = "{api_base}"\n\n[plugins]\nenabled = ["tasks"]\n'
     server = start_serve(toml=toml.format(api_base=fake_model.api_base), env=ENV)
-    before = commits(server)  # the startup context snapshot; the refusal adds nothing
+
     result = plan_call(server, "Plan something")
-    assert result.is_error and "[budget.agent]" in result.content[0].text
-    assert fake_model.requests == [] and daily_tokens(server) == 0 and commits(server) == before
+    assert not result.is_error, result.content
+    tasks = json.loads(result.content[0].text)["tasks"]
+    snapshot_paths = touched_files(server, commits(server, "plugin:tasks")[0][0])
 
     assert save_manifest({
-        "plan_error_mentions_budget": "[budget.agent]" in result.content[0].text,
+        "titles": [task["title"] for task in tasks],
         "model_requests": len(fake_model.requests),
         "daily_tokens": daily_tokens(server),
-        "no_new_commits": commits(server) == before,
+        "plan_snapshot_contains_task_notes": snapshot_paths == sorted(task["path"] for task in tasks),
     }) == {
-        "plan_error_mentions_budget": True,
-        "model_requests": 0,
-        "daily_tokens": 0,
-        "no_new_commits": True,
+        "titles": ["Read the M2B spec", "Draft the review outline", "Collect open questions"],
+        "model_requests": 1,
+        "daily_tokens": fake_model.tokens,
+        "plan_snapshot_contains_task_notes": True,
     }
 
 

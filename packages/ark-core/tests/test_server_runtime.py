@@ -80,6 +80,24 @@ def test_a_started_runtime_serves_http_then_stops_cleanly(tmp_path):
         pass
 
 
+def test_stop_before_waiting_for_readiness_releases_the_service(tmp_path):
+    config, port = _runtime(tmp_path, env_line="ARK_RUNTIME_TEST_MARKER=hello\n")
+    runtime = ServerRuntime(config)
+    runtime.start()
+    runtime.stop()
+
+    assert "ARK_RUNTIME_TEST_MARKER" not in os.environ
+    with instance_lock(config.vault, port):
+        pass
+
+    runtime.start()
+    try:
+        runtime.wait_ready(timeout=30)
+        assert _initialize(port, config.token) == 200
+    finally:
+        runtime.stop()
+
+
 def test_a_second_runtime_on_the_same_vault_is_refused_while_one_serves(tmp_path):
     config, port = _runtime(tmp_path)
     runtime = ServerRuntime(config)

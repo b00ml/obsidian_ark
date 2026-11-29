@@ -2,39 +2,66 @@
 
 ## 命令
 
-在仓库根目录运行（本机全局 Python 的 `mcp` 太旧，直接 `python -m pytest` 会报 `ImportError: cannot import name 'Client' from 'mcp'`，必须经 uv）：
+在仓库根目录通过 uv 运行后端全量。`--all-packages` 加载 workspace 内的扩展及测试依赖。本机用 4 个 worker 建立可比较的基线，`-n` 由命令显式指定。
 
 ```bash
-python -m uv run --all-packages --group dev python -m pytest packages
+python -m uv run --all-packages --group dev python -m pytest packages -n 4
 ```
 
-`-q --no-header -p no:cacheprovider` 已是 `pyproject.toml` 的 `addopts`，不必手打。
-
-- 必须带 `--all-packages`，否则找不到 ark-core、ark-bili 等包的依赖。
-- **全量请加 `-n 8` 并行**（`pytest-xdist` 已是 dev 依赖）：1088 个用例串行约 2 小时，并行 **约 28 分钟**。每个用例都用临时 vault 和随机端口，互不干扰；`-n` 故意不放进 `addopts`——并行会改变失败的面貌，是一次决定而非默认。命令：
-  ```bash
-  python -m uv run --all-packages --group dev python -m pytest packages -n 8
-  ```
-- 单个文件约 1 到 2 分钟。改动一处时，把上面命令里的 `packages` 换成相关测试文件（单文件不必并行）。
+- Windows PowerShell 运行前可设置 `$env:PYTHONUTF8 = '1'`，让 Python 子进程的中文 stdout 与测试端的 UTF-8 解码一致。
+- 改动一处时，将 `packages` 换成相关文件或用例。全量剖析时追加 `--durations=30`，测量已同步依赖的工作树，避免将首次下载和安装算进测试耗时。
 - 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --group dev --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。**反过来也要注意**：不带 `--extra transcribe` 的 `uv sync` 会把转写依赖（`numpy`、`onnxruntime`、`yt-dlp` 等）从环境里移除，之后跑 ark-bili 会走"依赖不可用"的分支。改完 `pyproject.toml` 需要重新同步时，带上这个 extra。
 - pytest 若显示 `no tests ran in 0.00s` 并以退出码 4 结束，先核对测试文件路径；不要让管道或 `;` 后续命令掩盖 pytest 的退出码。
 - **管道会吞 pytest 的最终计数行**：本机 git-bash 下 `pytest ... | tail` 的输出常停在 warnings 段，最后的 `N passed, M skipped` 一行缺失，而进度点与 warnings 都完整。判定全量结果用 pytest 自身的退出码加落盘完整日志（`pytest ... > gate.log 2>&1`），不要靠 `| tail` 截取后找计数行；真实踩过：一次全量为此重跑。
 - **`.pytest_cache` 的 `lastfailed` 是化石**：`addopts` 带 `-p no:cacheprovider`，缓存永不更新；残留条目（包括"整个文件级"的条目）来自禁用前的旧运行，且文件级条目不会被后续全绿运行清除。判定当前是否有失败只看退出码与本次日志，不看缓存。
-- **并行度是负载决定**：CI 在 `-n 8` 下约半小时；本机负载高时 `-n 8` 曾把 serve 冷启动拖到超时（Spec 1 记录），全量在 `-n 4` 下约 45 分钟是本机的安全选择。
-- Bash 工具每次调用都会重置工作目录；组合命令中途失败后也不要依赖之前的 `cd`。跨工作树操作优先用绝对路径、`git -C <repo>` 或 `uv --project <repo>`，避免命令实际落到错误仓库。
 
-### 执行注意
+## Windows 全量基线（2026-11-30）
 
-- **前台 600 秒阈值**：Bash 前台命令超 600 秒自动转后台。serve 级场景单文件常到 5-15 分钟（分钟级 cron、重启、补跑等待）——长命令主动加输出文件后台跑，或接受自动转后台并轮询输出文件。
-- **单次长进程会被终止**：本机环境终止过 36/50/75 分钟进度的单次全测（分离进程同样被杀）。并行跑全量已落到约 28 分钟，仍在单次上限内；若再增长，按文件切成 ≤16 分钟的块。
-- **判断"卡死"**：serve 场景的分钟级 cron/重启/补跑等待属正常而非卡死。判据：无新模型请求且无工具完成，且时长远超该文件的既往基线——再介入。
-- **时钟敏感的用例**：依赖真实 `datetime.now()` 计算等待时长会随真实时间漂移。等待一律从现在起算（如 `60 - now.second + 80`），不要用测试开头记录的 `base`——前面的等待可能已经吃掉几分钟。
+同一台机器用 `-n 4 --durations=30` 记录全量。规格里改造前的历史基线约为 40–45 分钟。Ticket 04 前一轮直接基线（`d44b8c3`）为 625.31 秒，1528 通过、4 跳过、1 失败。Ticket 04 的全量剖析为 **517.27 秒（8 分 37.27 秒）**，**1529 通过、4 跳过、0 失败**。四个跳过来自 Windows 符号链接权限限制。相比直接基线减少 108.04 秒（17.3%），距 300 秒目标还有 217.27 秒。
+
+全量 `--durations=30` 中最慢的 10 个用例如下。这里记录 pytest 的单用例阶段耗时，并行运行时不能用这些耗时相加推算总耗时。
+
+| 秒 | 测试文件 | 用例 |
+| ---: | --- | --- |
+| 65.33 | `ark-core/tests/test_query_notes_benchmark.py` | `test_query_notes_stays_interactive_on_3000_notes` |
+| 30.43 | `ark-core/tests/test_path_guard_all_tools.py` | `test_every_path_parameter_refuses_ark_own_files` |
+| 25.37 | `ark-agent/tests/test_collect_background_transcription_serve.py` | `test_restart_settles_an_interrupted_claim_without_overwriting_a_note[before-note]` |
+| 18.87 | `ark-agent/tests/test_collect_retry_serve.py` | `test_bili_pending_retry_after_extension_restart_restarts_the_lost_job` |
+| 17.86 | `ark-agent/tests/test_collect_background_transcription_serve.py` | `test_late_lost_job_cannot_overwrite_successful_manual_retry` |
+| 16.72 | `ark-agent/tests/test_collect_background_transcription_serve.py` | `test_restart_settles_an_interrupted_claim_without_overwriting_a_note[after-note]` |
+| 13.95 | `ark-bili/tests/test_credentials.py` | `test_credentials_never_appear_in_tool_results_or_the_log` |
+| 13.80 | `ark-agent/tests/test_collect_background_transcription_serve.py` | `test_scheduler_continues_done_job_once_without_a_page` |
+| 13.61 | `ark-core/tests/test_extract.py` | `test_at_most_fifteen_newest_rejected_examples_are_injected` |
+| 13.22 | `ark-agent/tests/test_collect_retry_serve.py` | `test_bili_pending_retry_after_transcription_completes_links_one_note` |
+
+3000 篇笔记基准的总耗时包含建库，SQL 中位数 20 ms 和 warm 查询中位数 150 ms 两道门槛只计查询。两次测量共用一份真实索引。其余热点主要覆盖路径拒绝、转写及重启恢复、凭据脱敏等独立行为。
+
+## Serve 夹具
+
+- `ark-core` 的 `start_ark` / `ark_server` 和 `ark-agent` 的 `start_serve` 默认在同进程后台线程启动真实 Uvicorn。它们与 `ark serve` 共用 `ServerRuntime`，经过真实 HTTP/MCP、认证中间件和插件生命周期。每个 pytest worker 预提交一份 Git 模板，每条用例从模板复制独立 vault，并使用随机端口。服务停止时还原环境变量、清理该 vault 的操作状态并释放端口和实例锁。
+- 用 `start_ark_subprocess` / `start_serve_subprocess` 验证 CLI 入口、进程互斥、强制终止、子进程树清理和依赖子进程环境的扩展行为。通过 `files=` 提供 vault 内的 `.py` 替身时，夹具也会切换到子进程，使模块能从 vault 工作目录解析。
+- 默认使用真实调度时钟。需要跨 cron 边界时，用 `start_serve(clock=...)` 通过 `Scheduler(clock=..., sleep=...)` 注入控制器。先等调度器注册睡眠，推进后等业务产物或提交落地，再推进下一步。
+
+```python
+from datetime import datetime, timezone
+
+from virtual_clock import VirtualClock
+
+clock = VirtualClock(datetime(2026, 11, 29, 12, tzinfo=timezone.utc))
+server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', clock=clock)
+clock.wait_for_sleepers()
+clock.advance(minutes=1)
+```
+
+- 模拟服务停机跨过触发点时，依次执行 `server.stop()`、`clock.advance_to(boot_time)` 和 `server.restart()`，让停机结算使用旧时刻，启动补跑使用新时刻。一次大跳跃不会逐个重放跨过的 cron 边界。要验证多次静默扫描，应分别跨过各个边界。
+- 真正的子进程测试通过子进程时钟夹具推进时间，例如强制终止补跑和 collect 后台续跑。终止用例会让任务保持运行直到进程被杀，测试无需等完整的挂起时间。
 
 ## 静态检查
 
 ```bash
 python -m uv run --all-packages --group dev ruff check packages plugins evals
 python scripts/check_subprocess_encoding.py
+python -m uv run --all-packages --group dev python -m pytest packages/ark-core/tests/test_docs_clean.py
 ```
 
 ruff 的规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑上面两条。提交前先跑它们，比等全量测试快得多。
@@ -58,7 +85,7 @@ ruff 的规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入�
 - 环境变量 `ARK_EXTRACT_TIMEOUT_SECONDS` 仅用于测试：缩短抽取调用的超时（默认 30 秒），让假模型挂起的用例不必等满。通过 `start_ark(env=...)` 传入。
 - 环境变量 `ARK_AGENT_PENDING_EXPIRY_SECONDS` 仅用于测试：缩短待确认写操作的过期时间（默认 900 秒，即 15 分钟），让过期用例不必等满。在 `start_serve(env=...)` 里传入；过期后该操作里已有的写入会被提交成一个快照，再决定该 id 返回 409。
 - 环境变量 `ARK_PLUGIN_LLM_TIMEOUT_SECONDS` 仅用于测试：缩短插件 `ctx.llm` 模型调用的超时（默认 60 秒），让插件模型挂起的用例不必等满。在 `start_serve(env=...)` 里传入，见 `packages/ark-agent/tests/test_tasks_plan_serve.py`。
-- 环境变量 `ARK_CLOCK_BASE` 仅用于测试：设为 ISO 时间戳后，调度器与插件上下文的时钟从该时刻起按真实速度推进（而不是墙钟），让跨日/临界时刻场景不必等到真实午夜。生产不设置它；`start_serve(env=...)` 传入，见 `packages/ark-agent/tests/test_today_context_serve.py` 的午夜场景。调度时间计算的纯逻辑用注入时钟，见 `test_scheduling_logic.py`。
+- 环境变量 `ARK_CLOCK_BASE` 仅用于测试：设为 ISO 时间戳后，调度器与插件上下文的时钟从该时刻起按真实速度推进（而不是墙钟），让跨日/临界时刻场景不必等到真实午夜。生产不设置它；`start_serve(env=...)` 传入，遗留用法见 `packages/ark-agent/tests/test_reviews_serve.py`。新的同进程边界测试使用上述 `VirtualClock`。调度时间计算的纯逻辑用注入时钟，见 `test_scheduling_logic.py`。
 - `test_path_guard_all_tools.py` 对服务器发布的每个工具的每个路径参数（`path`、`src`、`dst`）尝试隐藏路径。新增带路径参数的工具会被自动覆盖；新增没有路径参数的工具要把名字加进该文件的 `NO_PATH_PARAMS`，否则测试失败。
 - 自带 Agent 自己的本地元工具（`ark_load_skill`、`ark_enable_toolset`）不走 MCP 发布，因此不在 `test_mcp_contract.py` 的枚举范围内；它们的契约与 schema 由 `packages/ark-agent/tests/test_toolsets.py` 覆盖。新增本地元工具时同步这两处：`ark_agent.confirmation.LOCAL_TOOLS` 与 `ark_agent.toolsets.META_TOOL_NAMES`。
 - 渐进披露与 Skill 驻留分两层测：`packages/ark-agent/tests/test_toolsets.py` 测纯规则（组归属、激活、可用性、摘要行），`test_toolsets_serve.py` 用真实 `ark serve` + `FakeModel` 测黑盒行为（阈值两侧的挂载、URL/斜杠预挂、`metadata.ark_toolsets` 联动、`ark_enable_toolset` 跨步刷新、执行期复核、Skill 正文驻留与去重）。这些用例通过 `[agent] tool_disclosure_threshold` 把阈值压小，不需要堆几十个工具。
@@ -84,7 +111,7 @@ ark-bili 这类采集扩展没有常驻服务，测试夹具在 `packages/ark-te
 
 ### 扩展故障矩阵与子进程替身
 
-`packages/ark-core/tests/test_extensions_faults.py` 是 Core 内置扩展的故障矩阵，`packages/ark-agent/tests/test_external_mcp_lifecycle_serve.py` 是外部 `mcp.json` 的生命周期与断管矩阵。两者都用 `start_ark` / `start_serve` 起真的服务，**替身子进程自己写 PID**，所以「是不是同一个进程」「进程确实退出了」是断言而不是猜测。
+`packages/ark-core/tests/test_extensions_faults.py` 是 Core 内置扩展的故障矩阵，`packages/ark-agent/tests/test_external_mcp_lifecycle_serve.py` 是外部 `mcp.json` 的生命周期与断管矩阵。两者分别用 `start_ark_subprocess` / `start_serve_subprocess` 起真实服务子进程，**替身子进程自己写 PID**，所以「是不是同一个进程」「进程确实退出了」是断言而不是猜测。
 
 - **假扩展模块放在知识库根目录**：`start_ark(files={"ark_article.py": ...})`。扩展子进程用 `python -m ark_article` 启动，工作目录是知识库，`-m` 先搜工作目录，所以这个文件会盖住已安装的包——不用 `PYTHONPATH`，也不影响其他测试。替身可以只是 `sys.exit(0)`（启动即退）或 `time.sleep(600)`（启动超时），也可以是真的 `MCPServer`（走到调用路径）。
 - **替身的开关要走扩展自己的环境变量前缀**：Core 只把 `ARK_BILI_*` / `ARK_ARTICLE_*` 交给对应子进程，所以替身读的每个开关都要带那个前缀，否则永远读不到。
@@ -175,13 +202,3 @@ python -m uv run --all-packages --group dev python evals/retrieval.py --vault <v
 ## 在 Windows 上被跳过的测试
 
 创建符号链接需要权限（WinError 1314），相关用例用 `pytest.skip` 跳过：`test_path_guard.py`、`test_path_guard_hidden.py`、`test_review_fixes_low.py`。它们只在 CI 的 ubuntu 和 macos 上真正执行（`.github/workflows/test.yml`）。Windows 文件系统不区分大小写，`readonly` 的大小写测试在这里无论修复与否都通过，同样依赖 macOS 的 CI。
-
-## 本机（Windows/GBK 开发机）已验证的基线失败
-
-以下用例在本机**未改动的干净基线上独立复跑同样失败**，属环境形态而非回归——全量中再次出现时按既有失败对号入座，不要追查到当前改动头上；判定方法就是回到干净基线 isolated 复跑同一用例。修它们属于环境适配工作，不阻塞任何 spec：
-
-- `packages/ark-article/tests/test_fetch.py::test_unreachable_site_fails_without_the_url_in_the_reason`——上游 502 与 locale 相关的断言形态。
-- `packages/ark-agent/tests/test_plugins_serve.py::test_plugin_security_and_current_markdown_validation`——421 vs 502 的状态码分歧。
-- `packages/ark-core/tests/test_inspect_cli.py::test_inspect_says_so_when_the_service_is_not_listening`——Windows `WSAEWOULDBLOCK` 连接拒绝形态。
-
-曾同列的 `test_the_service_stops_its_external_children`（tasklist 输出 GBK 解码崩溃）已由 `b6e8a8b` 以 `errors="replace"` 结构性修复（Spec 2），不再属于基线失败。

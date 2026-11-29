@@ -219,7 +219,7 @@ class ServerRuntime:
             # Recovery commits and removes old operation records. Only the vault owner can
             # tell that these records are from a previous process, not still-active work.
             self._assemble()
-            asyncio.run(self._serve())
+            asyncio.run(self._serve(uvicorn.Server(self._uvicorn_config())))
 
     # -- background lifecycle (in-process tests) -------------------------------
 
@@ -231,17 +231,21 @@ class ServerRuntime:
         lock = instance_lock(self.config.vault, self.config.port)
         lock.__enter__()
         self._lock = lock
+        self._ready.clear()
+        self._failure = None
         try:
             self._assemble()
+            # Install the shutdown handle before the background lifetime begins.
+            server = self._uvicorn = _ReadyServer(self._uvicorn_config(), self._ready)
+            self._thread = threading.Thread(
+                target=self._thread_main, args=(server,), name="ark-serve", daemon=True
+            )
+            self._thread.start()
         except BaseException:
+            self._thread = self._uvicorn = None
             self._release_lock()
             self._restore_environ()
             raise
-        self._ready.clear()
-        self._failure = None
-        self._uvicorn = None
-        self._thread = threading.Thread(target=self._thread_main, name="ark-serve", daemon=True)
-        self._thread.start()
 
     def wait_ready(self, timeout: float = 30.0) -> None:
         """Block until the sockets are listening; raise when startup failed or timed out."""
@@ -256,25 +260,23 @@ class ServerRuntime:
 
     def stop(self) -> None:
         """Shut down gracefully: full exit-stack teardown, then lock and port released."""
-        thread, self._thread = self._thread, None
-        stuck = False
-        if thread is not None:
-            if self._uvicorn is not None:
-                self._uvicorn.should_exit = True
-                thread.join(timeout=30)
-                if thread.is_alive():
-                    # A caller still holds an open streaming connection (an MCP client's GET
-                    # stream): uvicorn waits for it forever, so fall back to its hard exit,
-                    # which still runs the lifespan shutdown and the exit-stack teardown.
-                    self._uvicorn.force_exit = True
-                    thread.join(timeout=10)
-            stuck = thread.is_alive()
-        self._uvicorn = None
+        thread, server = self._thread, self._uvicorn
+        if thread is None:
+            return
+        assert server is not None
+        server.should_exit = True
+        thread.join(timeout=30)
+        if thread.is_alive():
+            # Stop waiting for long-lived connections. The runtime exit stack still unwinds.
+            server.force_exit = True
+            thread.join(timeout=10)
+        if thread.is_alive():
+            # The running thread still owns the lock and process environment.
+            raise RuntimeError("ark serve did not stop within 40s; its serving thread is still running")
+        self._thread = self._uvicorn = None
         history.forget_vault_operations(self.config.vault)
         self._release_lock()
         self._restore_environ()
-        if stuck:
-            raise RuntimeError("ark serve did not stop within 40s; its serving thread is still running")
 
     def restart(self) -> None:
         """Stop, then start again on the same vault - the real stop/start recovery path."""
@@ -338,32 +340,22 @@ class ServerRuntime:
             await self._plugin_host.start()
             self._plugin_host.report_startup()
 
-    async def _serve(self) -> None:
+    def _uvicorn_config(self) -> uvicorn.Config:
+        return uvicorn.Config(self._app, host=self.config.host, port=self.config.port, log_level="info")
+
+    async def _serve(self, server: uvicorn.Server) -> None:
         async with AsyncExitStack() as stack:
             await self._start_lifecycle(stack)
-            await uvicorn.Server(
-                uvicorn.Config(self._app, host=self.config.host, port=self.config.port, log_level="info")
-            ).serve()
+            if not server.should_exit:
+                await server.serve()
 
-    async def _serve_background(self) -> None:
-        async with AsyncExitStack() as stack:
-            await self._start_lifecycle(stack)
-            config = uvicorn.Config(self._app, host=self.config.host, port=self.config.port, log_level="info")
-            self._uvicorn = _ReadyServer(config, self._ready)
-            await self._uvicorn.serve()
-
-    def _thread_main(self) -> None:
-        loop = asyncio.new_event_loop()
+    def _thread_main(self, server: uvicorn.Server) -> None:
         try:
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(self._serve_background())
+            # Match the foreground runner: cancel pending tasks and join the executor
+            # before closing the loop and restoring the process environment.
+            asyncio.run(self._serve(server))
         except BaseException as e:  # startup failures surface through wait_ready()
             self._failure = e
-        finally:
-            try:
-                loop.close()
-            finally:
-                asyncio.set_event_loop(None)
 
     def _release_lock(self) -> None:
         lock, self._lock = self._lock, None

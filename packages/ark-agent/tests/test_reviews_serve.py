@@ -6,9 +6,9 @@ reviews are generated on demand via `POST /v1/plugins/tasks/reviews` with
 week and month cover the period that has just fully ended (the口径 the scheduled runs
 used, so a click after the boundary reproduces exactly what the automation wrote), and
 the year covers the current year as a regenerable snapshot. Every scenario runs a real
-`ark serve`; the clock is re-based per boot through the documented ARK_CLOCK_BASE seam
-(docs/testing.md), the completed times are hand-written fixture frontmatter, so the
-covered periods are exact.
+`ark serve`; the serving clock comes from `VirtualClock` or the legacy per-boot
+`ARK_CLOCK_BASE` seam (docs/testing.md). Completion times live in fixture frontmatter,
+so the covered periods are exact.
 """
 
 import json
@@ -24,6 +24,7 @@ import yaml
 from test_operation_isolation_serve import mcp
 from test_restart_catchup_serve import rebase_clock
 from test_tasks_create_serve import commits, touched_files
+from virtual_clock import VirtualClock, settle
 
 BASE_SUNDAY = datetime(2026, 11, 29, 23, 58, tzinfo=timezone.utc)  # the weekly fire used to be Monday 00:03Z
 MONDAY_AFTER = datetime(2026, 11, 30, 0, 5, tzinfo=timezone.utc)   # past that boundary...
@@ -209,14 +210,14 @@ def test_manual_generation_week_month_year_at_the_serving_clock(start_serve, sav
 def test_repeated_generation_overwrites_and_each_generation_is_one_undoable_snapshot(
     start_serve, save_manifest
 ):
-    server = start_serve(toml=TASKS_TOML, env=f"ARK_CLOCK_BASE={MONTH_EDGE.isoformat()}\n",
-                         files=ALL_FILES)
-    wait_for_scan_anchor(server)
+    clock = VirtualClock(MONTH_EDGE)
+    server = start_serve(toml=TASKS_TOML, files=ALL_FILES, clock=clock)
+    clock.wait_for_sleepers()
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         assert generate(http, "week").status_code == 200
         wait_for_review_row(server, W48)
         first_note = (server.vault / W48).read_text(encoding="utf-8")
-        time.sleep(2)
+        clock.advance(seconds=2)
 
         assert generate(http, "week").status_code == 200
         rows = wait_for_review_row(server, W48, count=2)
@@ -285,9 +286,9 @@ def test_invalid_period_refused_without_writes(start_serve, save_manifest):
 def test_automatic_scheduling_is_gone_and_disabling_revokes_the_route_keeps_files(
     start_serve, save_manifest
 ):
-    server = start_serve(toml=TASKS_TOML, env=f"ARK_CLOCK_BASE={BASE_SUNDAY.isoformat()}\n",
-                         files=ALL_FILES)
-    wait_for_scan_anchor(server)
+    clock = VirtualClock(BASE_SUNDAY)
+    server = start_serve(toml=TASKS_TOML, files=ALL_FILES, clock=clock)
+    clock.wait_for_sleepers()
     boot_subjects = subprocess.check_output(["git", "log", "--format=%s"],
                                             cwd=server.vault, text=True, encoding="utf-8")
     schedule_note = mcp(server, "read", {"path": SCHEDULER_NOTE})
@@ -298,7 +299,8 @@ def test_automatic_scheduling_is_gone_and_disabling_revokes_the_route_keeps_file
     # are gone, so no reviews-weekly/reviews-monthly anchor or catch-up ever runs
     rebase_clock(server, MONDAY_AFTER)
     server.restart()
-    time.sleep(30)
+    clock.wait_for_sleepers()
+    settle()
     nothing_generated = not (server.vault / W48).is_file()
     subjects_after_restart = subprocess.check_output(["git", "log", "--format=%s"],
                                                      cwd=server.vault, text=True, encoding="utf-8")

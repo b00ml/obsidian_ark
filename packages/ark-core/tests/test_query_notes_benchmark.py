@@ -13,6 +13,7 @@ server uses, the way `evals/retrieval.py` reaches the server for the offline ret
 
 import time
 
+from ark_core import notes
 from ark_core.config import ExcludeDirs
 from ark_core.index import Index, connect
 
@@ -34,23 +35,10 @@ def build_vault(vault) -> Index:
     return index
 
 
-def test_the_query_statement_on_3000_notes_stays_under_20ms(tmp_path):
-    """The design's promise: the query does not grow with the vault."""
-    index = build_vault(tmp_path / "vault")
-
+def assert_query_statement_stays_under_20ms(index):
+    statement, params = notes.build(**FILTERS)
     db = connect(index.vault)
     try:
-        # The statement `query_notes` issues for this filter set, observed the way
-        # `test_search.py` already inspects the derived database.
-        statement = (
-            "SELECT path, title, folder, summary, status, tags_json, order_pos, out_degree, "
-            "in_degree, content_hash, parse_error FROM notes_meta WHERE "
-            "(folder = ? OR instr(folder, ?) = 1) AND "
-            "EXISTS (SELECT 1 FROM json_each(notes_meta.tags_json) AS tag "
-            "WHERE LOWER(CAST(tag.value AS TEXT)) = ?) AND status = ? "
-            "ORDER BY order_pos IS NULL, order_pos ASC, path ASC LIMIT ?"
-        )
-        params = ["批量", "批量/", "甲", "draft", 50]
         rows = db.execute(statement, params).fetchall()
         samples = []
         for _ in range(15):
@@ -65,13 +53,14 @@ def test_the_query_statement_on_3000_notes_stays_under_20ms(tmp_path):
     assert median < 20, f"the 3000-note query statement took {median:.2f}ms: {samples}"
 
 
-def test_the_whole_tool_call_stays_interactive_on_3000_notes(tmp_path):
+def test_query_notes_stays_interactive_on_3000_notes(tmp_path):
     """The caller-visible path: a warm sync (walk + stamps) plus the statement.
 
     The budget here is loose on purpose — it rules out the query or the sync growing into a
     per-row Python pass, which is the failure this measurement exists to catch.
     """
     index = build_vault(tmp_path / "vault")
+    assert_query_statement_stays_under_20ms(index)
 
     index.notes_meta(**FILTERS)  # warm
     samples = []
