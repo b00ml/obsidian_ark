@@ -87,6 +87,7 @@ def test_killed_core_leaves_a_lock_that_the_next_serve_takes_over(ark_server_sub
     pid = _core_lock(ark_server_subprocess.vault)["pid"]
     # ark_server_subprocess's fixture teardown tolerates an already-dead process.
     os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)  # hard kill
+    ark_server_subprocess.proc.wait(timeout=10)  # Process termination precedes observing takeover.
     _wait_port_closed(ark_server_subprocess.port)
 
     proc = _start_serve(ark_server_subprocess.vault, tmp_path / "second.log")

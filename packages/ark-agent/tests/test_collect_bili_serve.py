@@ -113,14 +113,13 @@ def start_collect(start_serve, fake_model, upstream, *, transcriber=None, files=
 
 
 def wait_for_scheduler_anchor(server):
-    # The file can be visible before its startup snapshot lands in Git.
-    note = f"HEAD:{COLLECT_DIR}/scheduler.md"
+    path = server.vault / ".ark" / "schedules" / "collect.json"
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        if subprocess.run(["git", "cat-file", "-e", note], cwd=server.vault, capture_output=True).returncode == 0:
+        if path.is_file():
             return
         time.sleep(0.05)
-    raise AssertionError("Collect scheduler did not commit its startup cursor")
+    raise AssertionError("Collect scheduler did not persist its runtime cursor")
 
 
 def commit_count(server):

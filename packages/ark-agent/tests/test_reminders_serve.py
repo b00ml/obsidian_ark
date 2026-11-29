@@ -149,7 +149,7 @@ def test_a_real_due_delivers_once_and_the_confirmation_retires_it(start_serve, s
         assert touched_files(server, startup[0][0]) == ["Ark 工作区/tasks/context.md"]
 
         # the scan after the due moment delivers one reminder with the stable identity;
-        # the run's snapshot also carries its scheduler.md handled-through save (catch-up)
+        # the run commits user-visible context and notification changes only
         clock.wait_for_sleepers()  # let the serving loop arm its first cron sleep before advancing
         before_scan = len(commits(server, "plugin:tasks"))
         clock.advance(seconds=100)  # the first scan boundary past the due moment
@@ -160,7 +160,7 @@ def test_a_real_due_delivers_once_and_the_confirmation_retires_it(start_serve, s
         assert "到期任务" in records[0]["body"] and due.isoformat() in records[0]["body"]
         assert records[0]["path"] == "Ark 工作区/tasks/due-task.md"
         assert touched_files(server, generated[0][0]) == [
-            "Ark 工作区/tasks/context.md", NOTE, "Ark 工作区/tasks/scheduler.md"]
+            "Ark 工作区/tasks/context.md", NOTE]
 
         # without a confirm nothing is recorded as delivered: pending again on the next poll
         assert served(server, http)[0]["id"] == reminder_id
@@ -212,8 +212,7 @@ def test_a_real_due_delivers_once_and_the_confirmation_retires_it(start_serve, s
         "served_fields": {"id": reminder_id, "path": "Ark 工作区/tasks/due-task.md",
                           "body": f"任务「到期任务」已到截止时间（{due.isoformat()}）"},
         "body_has_title_and_offset": [True, True],
-        "generation_snapshot_files": ["Ark 工作区/tasks/context.md", NOTE,
-                                      "Ark 工作区/tasks/scheduler.md"],
+        "generation_snapshot_files": ["Ark 工作区/tasks/context.md", NOTE],
         "unconfirmed_stays_pending": True,
         "unauthenticated": [401, 401],
         "unknown_and_malformed_refused": [400, 400],

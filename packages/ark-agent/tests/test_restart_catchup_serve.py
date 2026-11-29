@@ -8,6 +8,7 @@ and the next boot's clock is placed so the scenario states which triggers were m
 Observations are the vault files, git history and the plugin status - never callbacks.
 """
 
+import json
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -89,8 +90,7 @@ def wait_for_markers(server, plugin, prefix, count, timeout):
 
 
 def wait_for_settled_runs(server, plugin, count, timeout):
-    """Poll git until `count` scheduled runs have committed, so the handled moment in
-    `scheduler.md` covers them; a marker seen on disk may still be an in-flight write."""
+    """Poll Git until `count` scheduled runs have committed; cursor persistence follows."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         runs = [subject for _, subject in commits(server, f"plugin:{plugin}")
@@ -103,7 +103,7 @@ def wait_for_settled_runs(server, plugin, count, timeout):
 
 def wait_for_scheduler_anchor(server, plugin, timeout=15):
     """Wait until this registration persisted its initial handled-through moment."""
-    path = server.vault / "Ark 工作区" / plugin / "scheduler.md"
+    path = server.vault / ".ark" / "schedules" / f"{plugin}.json"
     deadline = time.time() + timeout
     while not path.exists() and time.time() < deadline:
         time.sleep(0.05)
@@ -247,7 +247,8 @@ def test_a_killed_run_recovers_its_writes_and_the_interrupted_trigger_is_caught_
     caught = wait_for_markers(server, "sleeper", "run", 2, 30)  # one catch-up run after the start
     run_two = datetime.fromisoformat(
         (server.vault / "Ark 工作区/sleeper" / caught[1]).read_text(encoding="utf-8"))
-    schedule_note = mcp(server, "read", {"path": "Ark 工作区/sleeper/scheduler.md"})
+    runtime_state = json.loads((server.vault / ".ark" / "schedules" / "sleeper.json")
+                               .read_text(encoding="utf-8"))
 
     assert save_manifest({
         "recovered_snapshot_files": recovered,
@@ -255,14 +256,14 @@ def test_a_killed_run_recovers_its_writes_and_the_interrupted_trigger_is_caught_
         "catch_up_files": caught,
         "caught_up_before_the_next_boundary": run_two < base + timedelta(minutes=2),
         "interrupted_run_never_finished": marker_names(server, "sleeper", "done") == [],
-        "schedule_note_readable": not schedule_note.is_error and "run:" in schedule_note.content[0].text,
+        "runtime_cursor_persisted": "run" in runtime_state,
     }) == {
         "recovered_snapshot_files": [["Ark 工作区/sleeper/run-1.md"]],
         "recovered_snapshot_count": 1,
         "catch_up_files": ["run-1.md", "run-2.md"],
         "caught_up_before_the_next_boundary": True,
         "interrupted_run_never_finished": True,
-        "schedule_note_readable": True,
+        "runtime_cursor_persisted": True,
     }
 
 

@@ -45,7 +45,7 @@ def _state(vault) -> tuple:
         return subprocess.run(["git", *cmd], cwd=vault, capture_output=True, text=True, encoding="utf-8", check=True).stdout
 
     files = {name: (vault / name).read_bytes() for name in (".env", "ark.toml", "收件箱.md")}
-    return git("rev-parse", "HEAD"), git("status", "--porcelain", "-uall"), files
+    return git("status", "--porcelain=v2", "--branch", "-uall"), files
 
 
 def test_every_path_parameter_refuses_ark_own_files(ark_server):
@@ -61,12 +61,12 @@ def test_every_path_parameter_refuses_ark_own_files(ark_server):
     ]
     assert not unclassified, f"tools with no path parameter must be listed in NO_PATH_PARAMS: {unclassified}"
 
+    before = _state(vault)  # Every refused call must preserve this same HEAD, status and file content.
     leaks = []
     checked = 0
     for tool in tools:
         for param in sorted(PATH_PARAMS & tool.input_schema["properties"].keys()):
             for hidden in dict.fromkeys(HIDDEN_READS + HIDDEN_WRITES):
-                before = _state(vault)
                 result = ark_server.call(tool.name, **_fill(tool.input_schema, param, hidden))
                 checked += 1
                 text = str(result.content)

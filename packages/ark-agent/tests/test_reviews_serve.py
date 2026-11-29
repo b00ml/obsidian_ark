@@ -35,7 +35,6 @@ W48 = "Ark 工作区/tasks/reviews/2026-W48.md"
 MONTH11 = "Ark 工作区/tasks/reviews/2026-11.md"
 YEAR = "Ark 工作区/tasks/reviews/2026.md"
 HAND_PLACED = "Ark 工作区/tasks/reviews/hand-placed.md"
-SCHEDULER_NOTE = "Ark 工作区/tasks/scheduler.md"
 
 
 def note_text(id, title, status, due_at=None, completed_at=None, tags=None, body=None):
@@ -95,15 +94,12 @@ FILTERED_FILES = {
 
 
 def wait_for_scan_anchor(server, timeout=60):
-    """Boot is settled once the scan registration has anchored its handled moment; with
-    the throttled contract that is the boot's only progress commit."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        log = subprocess.check_output(["git", "log", "--format=%s"], cwd=server.vault, text=True, encoding="utf-8")
-        if "scheduled scan progress" in log:
-            return
-        time.sleep(1)
-    raise AssertionError(f"the scan anchor never settled: {log}")
+    deadline = time.monotonic() + timeout
+    cursor = server.vault / ".ark" / "schedules" / "tasks.json"
+    while not cursor.exists():
+        if time.monotonic() >= deadline:
+            raise AssertionError("Tasks scheduler did not persist its startup cursor")
+        time.sleep(0.05)
 
 
 def wait_for_review_row(server, path, count=1, timeout=90):
@@ -291,9 +287,9 @@ def test_automatic_scheduling_is_gone_and_disabling_revokes_the_route_keeps_file
     clock.wait_for_sleepers()
     boot_subjects = subprocess.check_output(["git", "log", "--format=%s"],
                                             cwd=server.vault, text=True, encoding="utf-8")
-    schedule_note = mcp(server, "read", {"path": SCHEDULER_NOTE})
-    keys_while_enabled = list(
-        yaml.safe_load(schedule_note.content[0].text.split("---", 2)[1]).keys())
+    runtime_state = json.loads((server.vault / ".ark" / "schedules" / "tasks.json")
+                               .read_text(encoding="utf-8"))
+    keys_while_enabled = list(runtime_state)
 
     # rebased past the old weekly fire: nothing generates any more - the registrations
     # are gone, so no reviews-weekly/reviews-monthly anchor or catch-up ever runs
@@ -330,7 +326,7 @@ def test_automatic_scheduling_is_gone_and_disabling_revokes_the_route_keeps_file
         "route_revoked": revoked.status_code,
         "review_file_kept_after_disable": kept_after_disable == kept_before_disable,
     }) == {
-        "anchors_are_scan_only": [1, False],
+        "anchors_are_scan_only": [0, False],
         "schedule_note_keys": ["scan"],
         "no_generation_after_the_old_fire_time": True,
         "no_reviews_subjects_after_restart": False,

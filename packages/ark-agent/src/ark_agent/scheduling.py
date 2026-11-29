@@ -135,8 +135,7 @@ class Scheduler:
 
     async def drain(self):
         """Stop every loop (no further triggers), let in-flight runs finish, then settle
-        every catch-up registration's progress at the exit moment (the third condition of
-        the throttled save contract): a graceful stop records the exit even over quiet
+        every catch-up registration's progress at the exit moment: a graceful stop records the exit even over quiet
         runs, so the next start replays nothing. A registration whose run failed does not
         settle - the failure left its window unrecorded on purpose (a run settles only
         after success), so recording the exit would move the handled moment past a trigger

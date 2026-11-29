@@ -12,7 +12,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ark_agent.plugins import should_settle
 from ark_agent.scheduling import Scheduler, missed_a_trigger, next_fire
 
 T0 = datetime(2026, 11, 17, 10, 0, 20, tzinfo=timezone.utc)  # 20s past a minute boundary
@@ -306,25 +305,7 @@ def test_a_broken_progress_store_is_survived_and_the_job_still_fires():
     asyncio.run(scenario())
 
 
-# --- the throttled progress contract (ticket ui-04): the handled-through moment is
-# --- recorded only when a run wrote, when the last record is an hour behind, at the
-# --- first record, and at a graceful stop ---
-
-
-def test_the_throttled_settle_decision_answers_the_three_contract_cases():
-    utc = timezone.utc
-    saved = datetime(2026, 11, 17, 10, 0, tzinfo=utc)
-
-    # a run that wrote settles inside its own snapshot, however fresh the last record is
-    assert should_settle(saved + timedelta(seconds=10), saved, True)
-    # an unknown cursor settles at the first chance: nothing recorded yet
-    assert should_settle(saved, None, False)
-    # the hour gap settles a quiet run exactly at the threshold, not a second before
-    assert should_settle(saved + timedelta(minutes=60), saved, False)
-    assert not should_settle(saved + timedelta(minutes=59, seconds=59), saved, False)
-    assert not should_settle(saved + timedelta(seconds=30), saved, False)
-    # the clock never judges backwards: a rebased-earlier clock simply does not settle
-    assert not should_settle(saved - timedelta(minutes=90), saved, False)
+# --- graceful shutdown persists every healthy catch-up cursor.
 
 
 def test_a_graceful_stop_settles_every_catch_up_progress_at_the_exit_moment():

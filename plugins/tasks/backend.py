@@ -691,7 +691,7 @@ async def setup(ctx):
 
     # registered last, so the catch-up run can never race the startup writes over
     # context.md; reminders default to catch-up, so downtime folds into exactly one scan
-    # whose handled-through progress lives in scheduler.md
+    # whose handled-through cursor is persisted by the host
     ctx.schedule("scan", "* * * * *", scan, catch_up=True)
 
     async def http_generate(request):

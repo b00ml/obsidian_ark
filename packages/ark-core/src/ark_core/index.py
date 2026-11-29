@@ -285,13 +285,15 @@ class Index:
             db.execute("DELETE FROM notes WHERE rowid = ?", (known[path][0],))
             db.execute("DELETE FROM notes_meta WHERE path = ?", (path,))
             db.execute("DELETE FROM edges WHERE source = ? OR target = ?", (path, path))
-        for path in changed:
-            self._put_edges(db, path, links.Index(sorted(seen)), texts[path])
         if added or removed:
             # A note appearing or vanishing changes what existing `[[links]]` resolve to - and a
             # note the valve just excluded vanishes in exactly this sense, taking every edge that
             # pointed at it with it.
             self._put_edges_all(db, seen, texts)
+        elif changed:
+            resolver = links.Index(sorted(seen))
+            for path in changed:
+                self._put_edges(db, path, resolver, texts[path])
         if changed or removed:
             self._put_degrees(db)
         db.commit()
@@ -318,9 +320,7 @@ class Index:
                 text = self._read(path)
             if text is None:
                 continue
-            for target in sorted(links.outgoing(link_index, path, text)):
-                if target != path:
-                    db.execute("INSERT INTO edges(source, target) VALUES (?, ?)", (path, target))
+            self._put_edges(db, path, link_index, text)
 
     @staticmethod
     def _put_meta(db: sqlite3.Connection, meta: notes.NoteMeta) -> None:

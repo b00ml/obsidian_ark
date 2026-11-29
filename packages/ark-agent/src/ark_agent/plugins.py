@@ -11,7 +11,7 @@ import sys
 import tomllib
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -34,7 +34,6 @@ CONTEXT_NOTE = "context.md"
 NOTIFICATIONS_NOTE = "notifications.md"
 SCHEDULE_NOTE = "scheduler.md"
 SETTING_TYPES = ("string", "number", "boolean")
-PROGRESS_INTERVAL = timedelta(minutes=60)
 
 
 def _tool_error_message(name, text):
@@ -58,17 +57,6 @@ def _tasks_keyword_preamble():
     data = json.dumps({"fold": folds, "whitespace": "".join(whitespace)}, separators=(",", ":"))
     return f"const KEYWORD_UNICODE = {data};\n".encode("utf-8")
 
-
-def should_settle(now, last_saved, produced_writes):
-    """The one throttled progress decision (ticket ui-04, revising the m2b-07 save
-    contract): a catch-up registration records its handled-through moment only when the
-    run actually wrote something, when nothing was ever recorded, or when the last record
-    is `PROGRESS_INTERVAL` or more behind. A quiet run inside the interval writes nothing,
-    so the ordinary minute scan costs no commits; the window since the last record is
-    re-run once, idempotently, after a restart, and a graceful exit settles regardless."""
-    if produced_writes or last_saved is None:
-        return True
-    return now - last_saved >= PROGRESS_INTERVAL
 
 
 @dataclass
@@ -394,82 +382,81 @@ class PluginLLM:
 
 
 class _ScheduleProgress:
-    """One registration's handled-through moment, kept in the plugin's own `scheduler.md`.
+    """One registration's durable handled-through moment under the Git-ignored `.ark/` tree.
 
-    The note's frontmatter maps the schedule id to the latest moment whose trigger the
-    plugin has handled, read and written through the serving clock. This is the
-    authoritative catch-up state: plain Markdown under the normal vault writes and undo
-    rules, never a private database - and a hand edit or deletion that loses it reads as a
-    fresh registration, which re-anchors instead of replaying history.
-
-    Saves are throttled (`should_settle`): a run records only when it wrote, when nothing
-    was ever recorded, or when the last record is an hour behind - the newest known save
-    is remembered in `last_saved`, seeded by a successful load from the stored moment.
+    A cursor is runtime bookkeeping, not a user note: it must survive a restart without
+    creating a vault snapshot. Existing `scheduler.md` values are imported once when no
+    runtime cursor exists; after import the Markdown file is never read or written again.
     """
 
     def __init__(self, ctx, id):
         self.ctx, self.id = ctx, id
-        self.vault = ctx.host.server.config.vault  # the vault root, for the write check and _path
-        self.last_saved = None  # the newest moment known to be recorded; None = nothing yet
+        self.vault = ctx.host.server.config.vault
 
-    def _path(self):
+    def _state_path(self):
+        return self.vault / ".ark" / "schedules" / f"{self.ctx.plugin.name}.json"
+
+    def _legacy_path(self):
         return resolve_in_vault(self.vault, f"{self.ctx.vault.root}/{SCHEDULE_NOTE}")
 
-    async def load(self):
-        """The stored handled-through moment, or None when this registration is fresh; a
-        moment read here seeds `last_saved`, so the throttle's hour clock starts at the
-        last durable save rather than at the boot."""
-        if not self._path().is_file():
-            return None
-        value = _frontmatter_props(await self.ctx.vault.read(SCHEDULE_NOTE)).get(self.id)
+    @staticmethod
+    def _moment(value):
         if isinstance(value, datetime):
-            if not value.tzinfo:
-                return None
-            self.last_saved = value
-            return value
-        if isinstance(value, str):
+            moment = value
+        elif isinstance(value, str):
             try:
-                stored = datetime.fromisoformat(value)
+                moment = datetime.fromisoformat(value)
             except ValueError:
                 return None
-            if not stored.tzinfo:
-                return None
-            self.last_saved = stored
-            return stored
+        else:
+            return None
+        return moment if moment.tzinfo and moment.utcoffset() is not None else None
+
+    async def load(self):
+        """Load runtime progress, or import this registration's old Markdown cursor."""
+        path = self._state_path()
+        if path.exists():
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                raise ValueError(f"invalid schedule state: {path}")
+            if self.id in state:
+                stored = self._moment(state[self.id])
+                if stored is None:
+                    raise ValueError(f"invalid schedule cursor for {self.id!r}: {path}")
+                return stored
+
+        # One-time migration preserves a pending catch-up window during upgrade. The old
+        # note remains user-owned/tracked as-is, but this process never updates it.
+        legacy = self._legacy_path()
+        if legacy.is_file():
+            value = _frontmatter_props(await self.ctx.vault.read(SCHEDULE_NOTE)).get(self.id)
+            stored = self._moment(value)
+            if stored is not None:
+                await self.save(stored)
+                return stored
         return None
 
-    async def settle(self, now):
-        """Record the handled-through moment when the throttle allows it, judged inside
-        the calling run's operation: a run that wrote settles into its own snapshot, a
-        quiet run past the hour gap (or without any record yet) opens a progress-only
-        one, and a quiet run inside the interval leaves no write at all."""
-        wrote = bool(history.operation_writes(self.vault))
-        if not should_settle(now, self.last_saved, wrote):
-            return
-        await self.save(now)
-
     async def save(self, moment):
-        """Record the handled-through moment inside the calling operation, or a fresh one.
-
-        A run's save joins that run's `plugin:<name>` operation, so the progress lands in
-        the same snapshot as the work it settles; the startup anchor opens its own. One
-        plugin's registrations share this one note, so the saves serialize through the
-        finish of their operation - concurrent saves from two operations would conflict
-        on the note (Core refuses a write another active operation holds).
-        """
-        async def write():
-            if self._path().is_file():
-                await self.ctx.vault.set_props(SCHEDULE_NOTE, {self.id: moment.isoformat()})
-            else:
-                body = yaml.safe_dump({self.id: moment.isoformat()}, sort_keys=False, allow_unicode=True)
-                await self.ctx.vault.write(SCHEDULE_NOTE, f"---\n{body}---\n", mode="overwrite")
-
-        async def serialized():
-            async with self.ctx.progress_lock:
-                await self.ctx._scoped(write, f"scheduled {self.id} progress")()
-
-        await serialized()
-        self.last_saved = moment
+        """Atomically replace this plugin's runtime cursor file, never a vault note."""
+        async with self.ctx.progress_lock:
+            path = self._state_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            state = {}
+            if path.exists():
+                state = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(state, dict):
+                    raise ValueError(f"invalid schedule state: {path}")
+            state[self.id] = moment.isoformat()
+            temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                with temporary.open("x", encoding="utf-8", newline="\n") as stream:
+                    json.dump(state, stream, ensure_ascii=False, sort_keys=True)
+                    stream.write("\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 class PluginContext:
@@ -478,7 +465,7 @@ class PluginContext:
         self.vault = PluginVault(host.server, plugin.name)
         self.llm = PluginLLM(host.server.config, host.usage_tracker, plugin.name)
         self.clock = host.scheduler.clock
-        # one plugin, one progress note: its saves (anchors and handled-through) go one at a time
+        # one plugin, one cursor file: its saves (anchors and handled-through) go one at a time
         self.progress_lock = asyncio.Lock()
 
     def _retain(self, disposer):
@@ -602,29 +589,29 @@ class PluginContext:
         next trigger still runs.
 
         With `catch_up` the job also survives downtime: the handled-through moment lives in
-        this plugin's `scheduler.md`, a fresh registration anchors it at registration time,
-        and after a restart one run merges every trigger missed since. Progress saves are
-        throttled (`should_settle`): a run records only when it wrote, when nothing was
-        ever recorded, or when the last record is an hour behind, and a graceful stop
-        settles the exit moment unless a run of this registration failed (a failed run
-        settles nothing, so the stop leaves the stored moment behind it rather than
-        jumping the cursor over the unhandled window) - the window since the last record,
-        never tick by tick, is re-run once and idempotently after a restart or hard kill;
-        external side effects are therefore at-least-once, never claimed exactly-once.
+        the Git-ignored `.ark/schedules/<plugin>.json` runtime state, with a one-time import
+        from existing `scheduler.md` notes. A fresh registration anchors at registration
+        time; after a restart one run merges every trigger missed since. Every successful
+        run persists its handled-through moment; a graceful stop also settles the exit
+        moment unless a run of this registration failed (a failed run settles nothing, so
+        the stored moment stays behind the unhandled window). A hard kill replays that
+        window once; external side effects are at-least-once, never claimed exactly-once.
         """
         if not callable(callback):
             raise ValueError("schedule callback must be callable")
         progress = _ScheduleProgress(self, id) if catch_up else None
 
-        async def managed():
-            result = callback()  # sync and coroutine callbacks register alike (ticket 06 contract)
-            if inspect.isawaitable(result):
-                await result
+        scoped_callback = self._scoped(callback, f"scheduled {id}")
+
+        async def run():
+            # Commit the plugin operation before advancing the external cursor. A crash
+            # between these two durable writes may replay idempotent work, never skip it.
+            await scoped_callback()
             if progress is not None:
-                await progress.settle(self.clock())  # throttled, judged inside this run's operation
+                await progress.save(self.clock())
 
         return self._retain(self.host.scheduler.register(
-            f"{self.plugin.name}:{id}", expression, self._scoped(managed, f"scheduled {id}"),
+            f"{self.plugin.name}:{id}", expression, run,
             timezone=timezone, progress=progress))
 
     async def context(self, content):

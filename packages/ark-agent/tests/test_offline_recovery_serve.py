@@ -10,6 +10,7 @@ service between display and confirmation is the crash boundary the contract allo
 redeliver the same identity.
 """
 
+import json
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
@@ -160,19 +161,12 @@ def test_downtime_across_periods_and_dues_catches_up_one_scan_per_valid_task(
         rebase_clock(server, next_boundary_plus(base, 4, seconds=10))
         server.restart()
 
-        # one merged catch-up: every still-valid due time reminds exactly once (the
-        # fold-into-one-run structure is pinned by the pure-logic window decision, the
-        # catcher probe and the throttle scenarios). The throttled contract (ticket
-        # ui-04) means a quiet catch-up run saves no progress: the cursor legitimately
-        # lags the window - the deliveries here are the user-visible behavior, and a
-        # later restart re-runs the still-fresh window once, idempotently. The scan-run
-        # count the per-run save contract made observable is gone.
+        # Only still-pending due reminders should be delivered after restart.
         records = wait_for_served(server, http, [ids["a-down"], ids["b-down"]], 60)
         catchup_ids = sorted(record["id"] for record in records)
-        schedule_note = mcp(server, "read", {"path": f"{TASKS_DIR}/scheduler.md"})
-        handled = None
-        if not schedule_note.is_error:
-            handled = datetime.fromisoformat(schedule_note.content[0].text.split('"')[1])
+        runtime_state = json.loads((server.vault / ".ark" / "schedules" / "tasks.json")
+                                   .read_text(encoding="utf-8"))
+        handled = datetime.fromisoformat(runtime_state["scan"])
 
     assert save_manifest({
         "confirmed_before_stop": ids["c-early"],
@@ -180,14 +174,14 @@ def test_downtime_across_periods_and_dues_catches_up_one_scan_per_valid_task(
         "confirmed_not_resent": ids["c-early"] not in catchup_ids,
         "completed_during_downtime_not_reminded": ids["d-done"] not in catchup_ids,
         "rescheduled_during_downtime_old_due_not_reminded": ids["e-moved"] not in catchup_ids,
-        "cursor_note_readable": handled is not None,
+        "runtime_cursor_persisted": handled is not None,
     }) == {
         "confirmed_before_stop": ids["c-early"],
         "catchup_delivered_each_valid_due_once": sorted([ids["a-down"], ids["b-down"]]),
         "confirmed_not_resent": True,
         "completed_during_downtime_not_reminded": True,
         "rescheduled_during_downtime_old_due_not_reminded": True,
-        "cursor_note_readable": True,
+        "runtime_cursor_persisted": True,
     }
 
 

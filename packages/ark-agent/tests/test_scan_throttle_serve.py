@@ -1,20 +1,8 @@
-"""The throttled scan progress through the real service: quiet minutes cost nothing.
+"""Scheduler cursor behavior through the real service: runtime bookkeeping must not enter
+vault Git history. Existing `scheduler.md` cursors are imported once and left untouched.
+The clock is re-based per boot through the production scheduler clock/sleep seam."""
 
-The m2b-07 save contract (every completed run records its handled-through moment) is
-revised by ticket ui-04 to three conditions: a run records when it actually wrote, when
-nothing was ever recorded, and when the last record is an hour or more behind - and a
-graceful stop settles the exit moment. The default fixture's restart is the real
-graceful stop path (in-process `ServerRuntime`), so every restart in these scenarios
-contributes exactly one pure `scheduler.md` progress commit: the unconditional exit
-settle of the dying service, taken with the clock it ran on. Every scenario here runs a
-real `ark serve` and counts commits in the vault git history, deliberately INCLUDING the
-pure `scheduler.md` progress commits that the shared `commits` helper filters out: those
-commits are exactly the noise the throttle removes. The clock is re-based per boot
-through the production scheduler clock/sleep seam (`start_serve(clock=...)`). The tasks startup sync
-runs before the scan is registered, so boot-time adoptions are the startup sync's own
-snapshot; the catch-up run over an already-current vault stays quiet like any run.
-"""
-
+import json
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
@@ -34,8 +22,7 @@ def note_text(id, title, status, due_at):
 
 
 def raw_commits(server):
-    """Every ark snapshot commit, newest first, INCLUDING pure scheduler.md progress
-    commits - the shared helper filters exactly those, and they are the measured noise."""
+    """Every Ark snapshot commit, including any accidental scheduler-only history."""
     out = subprocess.check_output(
         ["git", "-c", "core.quotepath=off", "log", "--format=%H%x09%s", "--name-only"],
         cwd=server.vault, text=True, encoding="utf-8")
@@ -109,17 +96,11 @@ def test_quiet_minutes_write_nothing_and_the_hour_gap_settles_exactly_once(
         "hour_gap_commits": after_gap,
         "context_unchanged": context_after == context_before,
     }) == {
-        # the arming round, the startup context sync, the registration anchor - then
-        # silence across two scan boundaries over an unchanged vault
-        "quiet_boot_commits": [["scheduled scan progress", [SCHEDULER]],
-                               ["tasks context", [CONTEXT]],
+        # only user-visible task context and notification data are Git snapshots
+        "quiet_boot_commits": [["tasks context", [CONTEXT]],
                                ["tasks notifications", [NOTIFICATIONS]]],
-        # the restart's graceful exit settles its own exit moment first (an unconditional
-        # pure-progress commit, taken with the dying process's clock); the catch-up run then
-        # settles once inside its own operation (the run's summary is the commit subject);
-        # the next boundaries add none
-        "hour_gap_commits": [["scheduled scan", [SCHEDULER]],
-                             ["scheduled scan progress", [SCHEDULER]]],
+        # runtime cursor updates never create Git commits
+        "hour_gap_commits": [],
         "context_unchanged": True,
     }
 
@@ -135,7 +116,7 @@ def test_a_writing_minute_settles_that_minute_and_quiet_neighbours_stay_silent(
     clock.advance(seconds=100)  # one quiet boundary over an unchanged vault
     settle()
     quiet = raw_commits(server)
-    assert [files for _, _, files in quiet] == [[SCHEDULER], [CONTEXT], [NOTIFICATIONS]]
+    assert [files for _, _, files in quiet] == [[CONTEXT], [NOTIFICATIONS]]
 
     # the hand edit is authoritative: the next scan adopts it and settles inside the
     # same snapshot; the boundaries after the writing minute write nothing
@@ -153,7 +134,7 @@ def test_a_writing_minute_settles_that_minute_and_quiet_neighbours_stay_silent(
         "commits_after_the_writing_minute": settled[1:],
         "context_shows_the_edit": "[doing] 早就逾期" in (server.vault / CONTEXT).read_text(encoding="utf-8"),
     }) == {
-        "adoption_commit": ["scheduled scan", [CONTEXT, SCHEDULER]],
+        "adoption_commit": ["scheduled scan", [CONTEXT]],
         "commits_after_the_writing_minute": [],
         "context_shows_the_edit": True,
     }
@@ -162,17 +143,10 @@ def test_a_writing_minute_settles_that_minute_and_quiet_neighbours_stay_silent(
 def test_a_vault_left_by_an_unthrottled_service_is_adopted_and_stays_quiet(
     start_serve, save_manifest
 ):
-    """The production incident's vault shape (2026-11-21): the running service predates the
-    throttle and saves every run, so it leaves a `scheduler.md` whose handled-through moment
-    is only a minute old next to keys of registrations that no longer exist (the on-demand
-    reviews), a context note that already matches what a quiet scan would publish, one task
-    without a due time and no notifications note. The throttled boot must adopt that stored
-    moment as its own `last_saved` - no anchor commit, no adoption write - and the quiet
-    boundaries over it must cost nothing; only when the adopted moment is an hour behind
-    does the next boot settle exactly once inside the catch-up run's own operation."""
+    """Import the previous service's cursor without rewriting its tracked note."""
     base = base_in_seconds()
     scheduler = ('---\n'
-                 f'scan: "{(base - timedelta(seconds=40)).isoformat()}"\n'
+                 f'scan: "{(base - timedelta(seconds=5)).isoformat()}"\n'
                  'reviews-monthly: "2026-11-19T19:14:38.843529+00:00"\n'
                  'reviews-weekly: "2026-11-19T19:14:38.845129+00:00"\n'
                  '---\n')
@@ -180,26 +154,15 @@ def test_a_vault_left_by_an_unthrottled_service_is_adopted_and_stays_quiet(
     server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n',
                          files={"Ark 工作区/tasks/undated.md": note_text("undated", "无截止", "todo", None),
                                 "Ark 工作区/tasks/context.md": "今日无到期或逾期的任务。",
-                                "Ark 工作区/tasks/scheduler.md": scheduler}, clock=clock)
+                                "Ark 工作区/tasks/scheduler.md": scheduler}, clock=clock, seed_commit=True)
     clock.wait_for_sleepers()
+    migrated_cursor = json.loads((server.vault / ".ark" / "schedules" / "tasks.json")
+                                 .read_text(encoding="utf-8"))["scan"]
     clock.advance(seconds=130)  # the first fire plus one more boundary over the adopted moment
     settle()
     quiet = raw_commits(server)
     scheduler_on_disk = (server.vault / SCHEDULER).read_text(encoding="utf-8")
 
-    # the predecessor's vault carries these notes in its git history (the fixture writes
-    # them after its initial commit, so track them here); the throttled boot itself added
-    # no commit, so this is purely the shape the old service left behind. Tolerated empty:
-    # a mutation that already tracked the note during the quiet phase still fails below,
-    # on the per-minute commits it added.
-    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
-    subprocess.run([*git, "add", "-A"], cwd=server.vault, check=True, capture_output=True)
-    subprocess.run([*git, "commit", "-q", "-m", "the predecessor's tracked vault"],
-                   cwd=server.vault, check=False, capture_output=True)
-
-    # an hour later by the clock, still nothing written: the restart re-adopts the stored
-    # moment, the catch-up run settles once (its cursor is an hour behind), and the quiet
-    # boundaries after it stay silent again
     rebase_clock(server, base + timedelta(minutes=70))
     server.restart()
     settle()  # allow the hour-gap catch-up to settle once
@@ -213,16 +176,16 @@ def test_a_vault_left_by_an_unthrottled_service_is_adopted_and_stays_quiet(
         "adoption_commits": quiet,
         "hour_gap_commits": after_gap,
         "scheduler_untouched_by_the_quiet_boot": scheduler_on_disk == scheduler,
-        "scheduler_moves_only_at_the_hour_gap": scheduler_after != scheduler,
+        "legacy_cursor_imported": migrated_cursor == (base - timedelta(seconds=5)).isoformat(),
+        "legacy_note_never_rewritten": scheduler_after == scheduler,
     }) == {
-        # no anchor (the stored moment is adopted, not re-anchored), no adoption write for
-        # the already-current context, no reminder arming write, no per-minute progress;
-        # the restart adds its graceful exit settle ahead of the catch-up run's own settle
+        # no content writes and no runtime-state snapshots; the legacy cursor is imported
+        # under .ark, then the later catch-up remains outside Git history
         "adoption_commits": [],
-        "hour_gap_commits": [["scheduled scan", [SCHEDULER]],
-                             ["scheduled scan progress", [SCHEDULER]]],
+        "hour_gap_commits": [],
         "scheduler_untouched_by_the_quiet_boot": True,
-        "scheduler_moves_only_at_the_hour_gap": True,
+        "legacy_cursor_imported": True,
+        "legacy_note_never_rewritten": True,
     }
 
 
@@ -266,11 +229,23 @@ def test_losing_the_window_restarts_into_one_merged_adoption_and_idempotent_rest
         "restart_after_writes_nothing": after_restart,
         "context_shows_the_edit": "[doing] 早就逾期" in (server.vault / CONTEXT).read_text(encoding="utf-8"),
     }) == {
-        # each restart lands its graceful exit settle (one pure progress commit, taken with
-        # the dying process's clock) behind the merged adoption; the catch-up runs over the
-        # still-fresh windows stay quiet, so no per-minute noise appears around them
+        # only the content adoption is committed; runtime cursor changes are invisible to Git
         "merged_adoption_commit": ["tasks context", [CONTEXT]],
-        "quiet_after_the_adoption": [["scheduled scan progress", [SCHEDULER]]],
-        "restart_after_writes_nothing": [["scheduled scan progress", [SCHEDULER]]],
+        "quiet_after_the_adoption": [],
+        "restart_after_writes_nothing": [],
         "context_shows_the_edit": True,
     }
+
+
+def test_schedule_progress_stays_out_of_vault_git_history(start_serve):
+    base = base_in_seconds()
+    clock = VirtualClock(base)
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks"]\n', clock=clock)
+    clock.wait_for_sleepers()
+    clock.advance(seconds=130)
+    settle()
+
+    progress_commits = [row for row in raw_commits(server)
+                        if row[1] == "scheduled scan progress" or row[2] == [SCHEDULER]]
+    assert progress_commits == []
+    assert not (server.vault / SCHEDULER).exists()
