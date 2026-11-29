@@ -54,6 +54,16 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 
 - 部署完成后按功能工单的验收清单逐项确认，结果（含截图）记入 tracker 对应票的 Comments；不符合预期的按缺陷流程处理，不记为通过。
 
+### 本次实机验收记录（2026-11-29，Spec 3a `ui-foundation-and-contract` @ `41b8d60`）
+
+- 部署链：六票 TDD 并行实现（`616ce6f`…`c108fb2`）→ 双轴 code-review（Standards 5 项 / Spec 4 项，9 项发现）修复收口 `41b8d60`；`deploy_local.py --vault ../accept-vault --restart` 一键部署，旧实例（pid 11348）停止，启动行哈希 `code 41b8d60` == HEAD 校验通过，`data.json` 保留。首次部署暴露新前提：`packages/ark-ui` 依赖未装时 esbuild 相对导入解析不到 `preact` 构建即失败——部署前先 `npm install --prefix packages/ark-ui`。
+- 产物核验：`dist/main.js` 内联唯一 preact 副本 + ActionConfirmBox/容灾轨迹；`dist/styles.css` 三段拼接（宿主样式 + tokens.css 4 个 `data-ark-theme` 预设块 + splitDiff.css）。
+- 服务端/自动化核验：全量后端 `pytest packages -n 4` = **1508 passed**（1 个登记在案的本机环境既有失败 `test_tasks_plan_serve::test_plan_without_agent_budget_refuses`，干净基线 `6109de6` 复现，为第 4 个；交接文档所列 3 个未复现）；ark-ui 94 / ark-obsidian 479 passed；ruff、子进程编码检查、`test_docs_clean` 绿；漂移杀死测试实证门禁（改快照字段名/枚举值 → 后端字节等价 + 前端契约门禁双双标红，恢复后全绿）。
+- 工装级（真实 Chromium，非实机）：harness 离线页（`packages/ark-ui/harness/`，生产 CSS 级联 + Obsidian core 模拟）29 张截图覆盖 深/浅 × 4 预设 × 宽/窄，修 5 处渲染缺陷；截图存 `notes-collect/s3a-harness/`（不入库）。
+- 用户实机确认：主题 4 预设即时生效并持久化、`host` 零覆写宿主外观、强调色板 + 取色器 + 清除回退干净；历史页红绿词级双栏 diff（中文局部仅高亮改动字词）、快速筛选/切换防竞态、筛选/勾选撤销/冲突清单/空态恢复行为保持；确认卡无损迁移（空白附言干净请求、已决态只显状态）；聊天/历史/记忆/设置四面板 4px 间距、无嵌套边框、次要操作 hover/focus 显隐；`tasks`/`collect` 视图零回归。
+- 已知偏离（如实记录）：FilterBar 未迁入历史页（原生 `select`+`onchange` 交互模型与分段按钮模型不匹配，强迁改变行为）；连接错误空态因出口按钮条件渲染未套 EmptyState；`ark.error` 读取层保留遗留形状防御降级（契约只认统一形状）。
+- 挂起：容灾切换（`ark.failover`）与统一错误提示的实机自然观察留待日常使用（自动化夹具与工装证据齐备）；改 ark-ui/ark-obsidian 样式后需重跑 `npm run harness` 刷新已提交的静态产物。
+
 ### 本次实机验收记录（2026-11-29，Spec 2 `agent-harness-v2` @ `09c1227`）
 
 - 部署链：`f164c8d`（Spec 2 全票合入）→ 验收期修复 `9590a1b`/`d231a93`/`09c1227`，每轮启动行哈希校验通过；**生命周期归面板自管**（用户从面板启动/停止，pid + 身份记录就位；部署脚本只负责部署重启，重启后用户从面板再启动一次即恢复管理——脚本启动的实例面板"停止服务"按安全设计不可停，见「已知陷阱」）。
