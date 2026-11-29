@@ -7,7 +7,7 @@ category, and what the caller sees carries no command line, absolute local path 
 
 The children are stand-ins written into the vault - the extension's working directory, which `-m`
 searches before site-packages - so a scenario can be shaped without an installed package.
-`start_ark` runs the real `ark serve`.
+`start_ark_subprocess` runs the real `ark serve`.
 """
 
 import time
@@ -75,16 +75,16 @@ def stand_in(tools: str, leak: str = "") -> str:
     return f'STD = {STAND_IN!r}\nexec(compile(STD, "stand_in", "exec"))' if False else STAND_IN
 
 
-def test_no_extensions_configured_publishes_only_core_tools(start_ark):
-    ark = start_ark()
+def test_no_extensions_configured_publishes_only_core_tools(start_ark_subprocess):
+    ark = start_ark_subprocess()
 
     names = {t.name for t in ark.tools()}
     assert {"read", "search", "write"} <= names
     assert "clash_tool" not in names
 
 
-def test_unknown_extension_name_is_reported_by_category_and_core_serves(start_ark):
-    ark = start_ark(core_toml='extensions = ["ark-nope"]\n')
+def test_unknown_extension_name_is_reported_by_category_and_core_serves(start_ark_subprocess):
+    ark = start_ark_subprocess(core_toml='extensions = ["ark-nope"]\n')
 
     assert "read" in {t.name for t in ark.tools()}
     log = ark.log.read_text(encoding="utf-8", errors="replace")
@@ -92,8 +92,8 @@ def test_unknown_extension_name_is_reported_by_category_and_core_serves(start_ar
     assert "ark-nope" in log
 
 
-def test_extension_that_hangs_on_start_times_out_and_core_serves(start_ark):
-    ark = start_ark(
+def test_extension_that_hangs_on_start_times_out_and_core_serves(start_ark_subprocess):
+    ark = start_ark_subprocess(
         core_toml='extensions = ["ark-article"]\nextension_start_timeout_seconds = 1\n',
         files={"ark_article.py": HANGS_ON_START},
     )
@@ -104,8 +104,8 @@ def test_extension_that_hangs_on_start_times_out_and_core_serves(start_ark):
     assert "timeout" in log.lower()
 
 
-def test_extension_that_exits_on_start_is_reported_and_core_serves(start_ark):
-    ark = start_ark(
+def test_extension_that_exits_on_start_is_reported_and_core_serves(start_ark_subprocess):
+    ark = start_ark_subprocess(
         core_toml='extensions = ["ark-article"]\n',
         files={"ark_article.py": EXITS_ON_START},
     )
@@ -116,9 +116,9 @@ def test_extension_that_exits_on_start_is_reported_and_core_serves(start_ark):
     assert "exited" in log.lower()
 
 
-def test_extension_tool_that_clashes_with_core_is_skipped_core_tool_still_serves(start_ark):
+def test_extension_tool_that_clashes_with_core_is_skipped_core_tool_still_serves(start_ark_subprocess):
     # `read` is Core's own name; an extension publishing it must not shadow or duplicate it.
-    ark = start_ark(
+    ark = start_ark_subprocess(
         core_toml='extensions = ["ark-article"]\n',
         env="ARK_ARTICLE_STAND_TOOLS=read,clash_tool\n",
         files={"ark_article.py": STAND_IN},
@@ -133,8 +133,8 @@ def test_extension_tool_that_clashes_with_core_is_skipped_core_tool_still_serves
     assert "read" in log and "clash" in log.lower()
 
 
-def test_extension_call_failure_is_a_tool_error_without_paths_command_or_credentials(start_ark):
-    ark = start_ark(
+def test_extension_call_failure_is_a_tool_error_without_paths_command_or_credentials(start_ark_subprocess):
+    ark = start_ark_subprocess(
         core_toml='extensions = ["ark-article"]\n',
         env=f"ARK_ARTICLE_STAND_TOOLS=leaky_tool\nARK_ARTICLE_STAND_LEAK={LEAK}\n",
         files={"ark_article.py": STAND_IN},
@@ -155,14 +155,14 @@ def test_extension_call_failure_is_a_tool_error_without_paths_command_or_credent
     assert "sk-extension-secret" in log or "private.md" in log
 
 
-def test_a_trusted_read_is_replayed_once_on_a_fresh_child(start_ark, tmp_path):
+def test_a_trusted_read_is_replayed_once_on_a_fresh_child(start_ark_subprocess, tmp_path):
     # `article_fetch` is declared `read` by Core's own registry, so a broken call is resent once:
     # a read cannot duplicate an effect. The stand-in dies on its first call only, so the replay
     # is the call that answers.
     pid_file = tmp_path / "stand-pids.txt"
     die_once = tmp_path / "die-once"
     die_once.write_text("article_fetch", encoding="utf-8")
-    ark = start_ark(
+    ark = start_ark_subprocess(
         core_toml='extensions = ["ark-article"]\n',
         env=(
             f"ARK_ARTICLE_STAND_TOOLS=article_fetch\n"
@@ -180,13 +180,13 @@ def test_a_trusted_read_is_replayed_once_on_a_fresh_child(start_ark, tmp_path):
     assert len(started) == 2, f"one replay on one fresh child: {started}"
 
 
-def test_a_trusted_stateful_tool_is_not_replayed(start_ark, tmp_path):
+def test_a_trusted_stateful_tool_is_not_replayed(start_ark_subprocess, tmp_path):
     # `bili_transcribe_start` starts a job on this machine and is declared `external_write`: the
     # connection comes back, but the call is not resent, and the caller is told to verify.
     pid_file = tmp_path / "stand-pids.txt"
     die = tmp_path / "die"
     die.write_text("bili_transcribe_start", encoding="utf-8")
-    ark = start_ark(
+    ark = start_ark_subprocess(
         core_toml='extensions = ["ark-bili"]\n',
         env=(
             f"ARK_BILI_STAND_TOOLS=bili_transcribe_start\n"
@@ -206,16 +206,16 @@ def test_a_trusted_stateful_tool_is_not_replayed(start_ark, tmp_path):
     assert len(started) == 2, f"the connection is restored, once: {started}"
 
 
-def test_extension_child_is_gone_after_the_service_stops(start_ark, tmp_path):
+def test_extension_child_is_gone_after_the_service_stops(start_ark_subprocess, tmp_path):
     pid_file = tmp_path / "stand-pids.txt"
-    ark = start_ark(
+    ark = start_ark_subprocess(
         core_toml='extensions = ["ark-article"]\n',
         env=f"ARK_ARTICLE_STAND_PID={pid_file.as_posix()}\n",
         files={"ark_article.py": STAND_IN},
     )
     # `stop()` is a no-op without a process handle, which would make this test pass by doing
     # nothing. Assert the handle is there, so the cleanup claim is really exercised.
-    assert ark.proc is not None, "start_ark must hand back the process this test means to stop"
+    assert ark.proc is not None, "start_ark_subprocess must hand back the process this test means to stop"
     assert "clash_tool" in {t.name for t in ark.tools()}
     pids = [int(line) for line in pid_file.read_text(encoding="utf-8").split()]
     assert pids, "the extension child should have recorded its pid"

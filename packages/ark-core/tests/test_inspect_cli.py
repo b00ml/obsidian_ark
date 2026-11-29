@@ -12,8 +12,8 @@ import pytest
 from ark_core import cli, inspect_cli
 
 
-def test_inspect_tools_lists_every_tool_with_its_contract(start_ark, capsys):
-    ark = start_ark()
+def test_inspect_tools_lists_every_tool_with_its_contract(start_ark_subprocess, capsys):
+    ark = start_ark_subprocess()
 
     inspect_cli.show_tools(ark.vault)
 
@@ -24,9 +24,9 @@ def test_inspect_tools_lists_every_tool_with_its_contract(start_ark, capsys):
     assert "vault_write" in out
 
 
-def test_inspect_call_prints_the_result_and_its_metadata_at_top_level(start_ark, capsys):
+def test_inspect_call_prints_the_result_and_its_metadata_at_top_level(start_ark_subprocess, capsys):
     """The `_meta` a host needs (`total_lines`, `shown_range`) is not nested under `ark`."""
-    ark = start_ark(files={"收件箱.md": "# 收件箱\n\n待整理。\n"})
+    ark = start_ark_subprocess(files={"收件箱.md": "# 收件箱\n\n待整理。\n"})
 
     inspect_cli.call_tool(ark.vault, "read", ["path=收件箱.md"])
 
@@ -36,9 +36,9 @@ def test_inspect_call_prints_the_result_and_its_metadata_at_top_level(start_ark,
     assert '"total_lines"' in out and '"shown_range"' in out
 
 
-def test_inspect_call_passes_a_json_argument_as_its_real_type(start_ark, capsys):
+def test_inspect_call_passes_a_json_argument_as_its_real_type(start_ark_subprocess, capsys):
     """`range=[2,3]` must arrive as a list, not the string "[2,3]"."""
-    ark = start_ark(files={"长笔记.md": "第一行\n第二行\n第三行\n"})
+    ark = start_ark_subprocess(files={"长笔记.md": "第一行\n第二行\n第三行\n"})
 
     inspect_cli.call_tool(ark.vault, "read", ["path=长笔记.md", "range=[2,3]"])
 

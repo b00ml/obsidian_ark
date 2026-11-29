@@ -67,12 +67,12 @@ def _stop(proc, vault) -> None:
         proc.kill()
 
 
-def test_second_serve_on_same_vault_is_refused_with_pid_and_port(ark_server):
-    first = _core_lock(ark_server.vault)
+def test_second_serve_on_same_vault_is_refused_with_pid_and_port(ark_server_subprocess):
+    first = _core_lock(ark_server_subprocess.vault)
 
     second = subprocess.run(
         [sys.executable, "-m", "ark_core", "serve"],
-        cwd=ark_server.vault,
+        cwd=ark_server_subprocess.vault,
         capture_output=True,
         text=True, encoding="utf-8",
         timeout=30,
@@ -80,22 +80,22 @@ def test_second_serve_on_same_vault_is_refused_with_pid_and_port(ark_server):
 
     assert second.returncode != 0
     assert f"pid {first['pid']}" in second.stderr
-    assert f"port {ark_server.port}" in second.stderr
+    assert f"port {ark_server_subprocess.port}" in second.stderr
 
 
-def test_killed_core_leaves_a_lock_that_the_next_serve_takes_over(ark_server, tmp_path):
-    pid = _core_lock(ark_server.vault)["pid"]
-    # ark_server's fixture teardown tolerates an already-dead process.
+def test_killed_core_leaves_a_lock_that_the_next_serve_takes_over(ark_server_subprocess, tmp_path):
+    pid = _core_lock(ark_server_subprocess.vault)["pid"]
+    # ark_server_subprocess's fixture teardown tolerates an already-dead process.
     os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)  # hard kill
-    _wait_port_closed(ark_server.port)
+    _wait_port_closed(ark_server_subprocess.port)
 
-    proc = _start_serve(ark_server.vault, tmp_path / "second.log")
+    proc = _start_serve(ark_server_subprocess.vault, tmp_path / "second.log")
     try:
-        _wait_until_listening(proc, ark_server.port)
-        assert _core_lock(ark_server.vault)["pid"] != pid
-        assert "第一行：目标" in ark_server.text("read", path="笔记/方舟计划.md")
+        _wait_until_listening(proc, ark_server_subprocess.port)
+        assert _core_lock(ark_server_subprocess.vault)["pid"] != pid
+        assert "第一行：目标" in ark_server_subprocess.text("read", path="笔记/方舟计划.md")
     finally:
-        _stop(proc, ark_server.vault)
+        _stop(proc, ark_server_subprocess.vault)
 
 
 def test_lock_is_released_on_normal_exit(tmp_path):
