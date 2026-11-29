@@ -178,13 +178,17 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
 
 
 def test_a_killed_run_recovers_its_writes_and_the_interrupted_trigger_is_caught_up_once(
-    start_serve, tmp_path, monkeypatch, save_manifest
+    start_serve_subprocess, tmp_path, monkeypatch, save_manifest
 ):
+    # The scenario turns on a REAL process dying mid-run: an in-process restart would stop
+    # gracefully, wait out the 45s in-flight hold, settle it and mark it handled - erasing
+    # the unhandled window this test recovers. The genuine OS process keeps the kill
+    # semantics (TerminateProcess on Windows), so the fixture stays on start_serve_subprocess.
     now = datetime.now(timezone.utc)
     base = next_boundary(now) - timedelta(seconds=5)  # the first fire lands about 5s after boot
     home_plugin(tmp_path, monkeypatch, "sleeper", SLEEPER_BACKEND)
-    server = start_serve(toml='\n[plugins]\nenabled = ["sleeper"]\n',
-                         env=f"ARK_CLOCK_BASE={base.isoformat()}\n")
+    server = start_serve_subprocess(toml='\n[plugins]\nenabled = ["sleeper"]\n',
+                                    env=f"ARK_CLOCK_BASE={base.isoformat()}\n")
 
     deadline = time.time() + 60
     while time.time() < deadline:  # the staged marker of the in-flight run, before its commit

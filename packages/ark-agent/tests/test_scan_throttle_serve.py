@@ -3,10 +3,12 @@
 The m2b-07 save contract (every completed run records its handled-through moment) is
 revised by ticket ui-04 to three conditions: a run records when it actually wrote, when
 nothing was ever recorded, and when the last record is an hour or more behind - and a
-graceful stop settles the exit moment (pinned as pure logic, since the fixture's
-terminate is a hard kill on Windows). Every scenario here runs a real `ark serve` and
-counts commits in the vault git history, deliberately INCLUDING the pure
-`scheduler.md` progress commits that the shared `commits` helper filters out: those
+graceful stop settles the exit moment. The default fixture's restart is the real
+graceful stop path (in-process `ServerRuntime`), so every restart in these scenarios
+contributes exactly one pure `scheduler.md` progress commit: the unconditional exit
+settle of the dying service, taken with the clock it ran on. Every scenario here runs a
+real `ark serve` and counts commits in the vault git history, deliberately INCLUDING the
+pure `scheduler.md` progress commits that the shared `commits` helper filters out: those
 commits are exactly the noise the throttle removes. The clock is re-based per boot
 through the documented ARK_CLOCK_BASE seam (docs/testing.md). The tasks startup sync
 runs before the scan is registered, so boot-time adoptions are the startup sync's own
@@ -107,9 +109,12 @@ def test_quiet_minutes_write_nothing_and_the_hour_gap_settles_exactly_once(
         "quiet_boot_commits": [["scheduled scan progress", [SCHEDULER]],
                                ["tasks context", [CONTEXT]],
                                ["tasks notifications", [NOTIFICATIONS]]],
-        # the catch-up run settles once inside its own operation (the run's summary is
-        # the commit subject); the next boundaries add none
-        "hour_gap_commits": [["scheduled scan", [SCHEDULER]]],
+        # the restart's graceful exit settles its own exit moment first (an unconditional
+        # pure-progress commit, taken with the dying process's clock); the catch-up run then
+        # settles once inside its own operation (the run's summary is the commit subject);
+        # the next boundaries add none
+        "hour_gap_commits": [["scheduled scan", [SCHEDULER]],
+                             ["scheduled scan progress", [SCHEDULER]]],
         "context_unchanged": True,
     }
 
@@ -198,9 +203,11 @@ def test_a_vault_left_by_an_unthrottled_service_is_adopted_and_stays_quiet(
         "scheduler_moves_only_at_the_hour_gap": scheduler_after != scheduler,
     }) == {
         # no anchor (the stored moment is adopted, not re-anchored), no adoption write for
-        # the already-current context, no reminder arming write, no per-minute progress
+        # the already-current context, no reminder arming write, no per-minute progress;
+        # the restart adds its graceful exit settle ahead of the catch-up run's own settle
         "adoption_commits": [],
-        "hour_gap_commits": [["scheduled scan", [SCHEDULER]]],
+        "hour_gap_commits": [["scheduled scan", [SCHEDULER]],
+                             ["scheduled scan progress", [SCHEDULER]]],
         "scheduler_untouched_by_the_quiet_boot": True,
         "scheduler_moves_only_at_the_hour_gap": True,
     }
@@ -243,8 +250,11 @@ def test_losing_the_window_restarts_into_one_merged_adoption_and_idempotent_rest
         "restart_after_writes_nothing": after_restart,
         "context_shows_the_edit": "[doing] 早就逾期" in (server.vault / CONTEXT).read_text(encoding="utf-8"),
     }) == {
+        # each restart lands its graceful exit settle (one pure progress commit, taken with
+        # the dying process's clock) behind the merged adoption; the catch-up runs over the
+        # still-fresh windows stay quiet, so no per-minute noise appears around them
         "merged_adoption_commit": ["tasks context", [CONTEXT]],
-        "quiet_after_the_adoption": [],
-        "restart_after_writes_nothing": [],
+        "quiet_after_the_adoption": [["scheduled scan progress", [SCHEDULER]]],
+        "restart_after_writes_nothing": [["scheduled scan progress", [SCHEDULER]]],
         "context_shows_the_edit": True,
     }

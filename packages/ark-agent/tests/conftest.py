@@ -1,10 +1,36 @@
-"""Test fixtures for ark-agent tests."""
+"""Test fixtures for ark-agent tests.
 
+The default `start_serve` runs the exact production assembly in this process: `ServerRuntime` -
+the class the `ark serve` CLI runs - starts a real uvicorn on a random port with the real `/mcp`
+and `/v1` routes, middlewares, extension children, external MCP servers and instance lock. A
+vault is never built from scratch per test either: each worker commits one template Git vault
+(`note.md`) once, and a test gets a `shutil.copytree` copy plus an in-process `init_vault`.
+
+Tests that need a genuine OS process boundary - the external MCP lifecycle (its children must
+outlive/track a real service process), vault-directory `.py` stand-in modules the child
+`python -m` finds via its working directory, or the CLI entry itself - use
+`start_serve_subprocess`, which spawns the real `python -m ark_core serve`.
+"""
+
+import asyncio
 import json
+import logging
+import os
+import shutil
+import socket
+import subprocess
+import sys
 import threading
+import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
+
+from ark_core.config import load_config
+from ark_core.init import init_vault
+from ark_core.server import ServerRuntime
 
 
 _COLLECT_CLOCK_PATCH = '''
@@ -34,12 +60,37 @@ scheduling.Scheduler = FastScheduler
 
 @pytest.fixture
 def collect_scheduler_tick(tmp_path, monkeypatch):
-    """Freeze the serve scheduler's clock unless a scenario explicitly advances it."""
+    """Freeze the serve scheduler's clock unless a scenario explicitly advances it.
+
+    A subprocess server loads the `sitecustomize.py` written beside the clock file (its
+    `PYTHONPATH`) at interpreter startup; an in-process server runs the scheduler that this
+    process has already imported, so the same `FastScheduler` is patched onto the exact
+    bindings the plugin host resolves (`ark_agent.plugins.Scheduler`, which imported the name
+    at module import, and `ark_agent.scheduling.Scheduler` itself). Ticket 03's virtual-clock
+    seam through `ServerRuntime` replaces both mechanisms.
+    """
     clock_file = tmp_path / "clock"
     clock_file.touch()
     (tmp_path / "sitecustomize.py").write_text(_COLLECT_CLOCK_PATCH, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setenv("COLLECT_TEST_CLOCK", str(clock_file))
+
+    from ark_agent import plugins, scheduling
+
+    def clock():
+        return datetime(2026, 11, 23, 9, tzinfo=timezone.utc) + timedelta(minutes=clock_file.stat().st_size)
+
+    async def sleep(delay):
+        target = clock() + timedelta(seconds=delay)
+        while clock() < target:
+            await asyncio.sleep(0.02)
+
+    class FastScheduler(scheduling.Scheduler):
+        def __init__(self):
+            super().__init__(clock=clock, sleep=sleep)
+
+    monkeypatch.setattr(scheduling, "Scheduler", FastScheduler)
+    monkeypatch.setattr(plugins, "Scheduler", FastScheduler, raising=False)
 
     def advance():
         with clock_file.open("ab") as stream:
@@ -382,6 +433,214 @@ def save_manifest(tmp_path):
     return save
 
 
+_template: Path | None = None
+_template_lock = threading.Lock()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _git(vault: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+        cwd=vault,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _build_template(root: Path) -> Path:
+    """One git-committed notes vault (`note.md`), built once and then only ever copied."""
+    vault = root / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# note\n", encoding="utf-8", newline="\n")
+    _git(vault, "init", "-q")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-q", "-m", "initial")
+    return vault
+
+
+@pytest.fixture(scope="session")
+def template_vault(tmp_path_factory):
+    """The worker's pre-built Git template vault: one `git init/add/commit`, then copies.
+
+    Every test gets a `shutil.copytree` of this directory (~10ms) instead of three git
+    subprocesses; the module cache also lets a direct `make_vault` call copy instead of
+    rebuilding when no fixture ran yet in this worker.
+    """
+    global _template
+    with _template_lock:
+        if _template is None:
+            _template = _build_template(tmp_path_factory.mktemp("template-vault"))
+    return _template
+
+
+def make_vault(root: Path) -> Path:
+    """A git-backed vault with one committed `note.md`, copied from the worker's template."""
+    global _template
+    vault = root / "vault"
+    with _template_lock:
+        if _template is None:
+            # No fixture ran yet in this worker (a direct call from a test): build the
+            # template now, so later calls in the same worker copy it too.
+            _template = _build_template(root.parent / "template-vault")
+        shutil.copytree(_template, vault)
+    return vault
+
+
+def _has_standin(files: dict[str, str] | None) -> bool:
+    """Whether `files` carries `.py` stand-in modules.
+
+    A stand-in only resolves when the vault is the serving process's working directory, which
+    a child `python -m` searches before site-packages. An in-process runtime cannot offer
+    that, so such a call transparently gets a real subprocess instead.
+    """
+    return bool(files) and any(rel.endswith(".py") for rel in files)
+
+
+def _read_token(vault: Path) -> str:
+    for line in (vault / ".env").read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        if key == "ARK_TOKEN":
+            return value
+    raise AssertionError(".env has no ARK_TOKEN")
+
+
+class _StdoutTee:
+    """The serving process's stdout is its service log; in-process, redirect it into the file.
+
+    `report_startup` prints the `plugins:` line to stdout and uvicorn's dictConfig binds its
+    own stream handlers to whatever `sys.stdout` is at startup, so a child's `ark-serve.log`
+    holds both. Installing this before the runtime starts and restoring it after the stop
+    gives the in-process assembly the same log surface for the same production code.
+    """
+
+    def __init__(self, log: Path):
+        self._stream = log.open("a", encoding="utf-8")
+        self._previous = sys.stdout
+        sys.stdout = self
+
+    def write(self, text: str) -> int:
+        self._stream.write(text)
+        self._stream.flush()
+        return len(text)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def isatty(self) -> bool:
+        # uvicorn's DefaultFormatter probes this to decide on colors; a redirected child
+        # stdout is not a tty either, so the log file stays free of ANSI escapes.
+        return False
+
+    def restore(self) -> None:
+        if self._previous is None:
+            return
+        if sys.stdout is self:
+            sys.stdout = self._previous
+        self._previous = None
+        self._stream.close()
+
+
+def _reanchor_scheduling_clock() -> None:
+    """Re-anchor the `ARK_CLOCK_BASE` seam for one server lifetime.
+
+    `ark_agent.scheduling.wall_clock` answers `ARK_CLOCK_BASE + (now - _BOOT)`, where `_BOOT`
+    is the moment the scheduler module loaded. A child process loads the module fresh at every
+    boot, so the clock starts at the base; this process imports it once for every in-process
+    server it will ever run, so without re-anchoring each start, a later server's clock would
+    begin minutes ahead of its base and every clock-based scenario would fire early.
+    (Ticket 03's advanceable virtual clock through `ServerRuntime` replaces this seam.)
+    """
+    from ark_agent import scheduling
+
+    scheduling._BOOT = datetime.now(timezone.utc)
+
+
+class _InprocessServe:
+    """One in-process `ark serve`: the production `ServerRuntime` plus the log plumbing.
+
+    The runtime owns the real assembly and lifecycle (instance lock, environment
+    snapshot/restore, `history` cleanup). The file handler on the root logger captures what a
+    child's stderr would (`ark.*` warnings); the stdout redirect captures what a child's
+    stdout would (`report_startup`, uvicorn's own lines).
+    """
+
+    def __init__(self, vault: Path, port: int, log: Path):
+        self.runtime: ServerRuntime | None = None
+        self._handler = logging.FileHandler(log, encoding="utf-8")
+        self._handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+        logging.getLogger("").addHandler(self._handler)
+        self._tee = _StdoutTee(log)
+        try:
+            # Re-read the config from disk, exactly as a restarting child process would.
+            self.runtime = ServerRuntime(load_config(vault / "ark.toml"))
+            _reanchor_scheduling_clock()
+            self.runtime.start()
+            self.runtime.wait_ready(30)
+        except BaseException:
+            # A failed start may still hold the lock/environment (wait_ready timeout keeps the
+            # thread serving), so stop the runtime before detaching the log plumbing.
+            if self.runtime is not None:
+                try:
+                    self.runtime.stop()
+                except Exception:
+                    pass  # a stuck runtime is reported by the original failure, not here
+            self.release()
+            raise
+
+    def stop(self) -> None:
+        """Graceful shutdown: full exit-stack teardown, then lock, port and environment."""
+        if self.runtime is None:
+            return  # already stopped and released (a restart that failed mid-way)
+        self.runtime.stop()
+
+    def release(self) -> None:
+        """Detach the log plumbing (idempotent; after stop, or a failed start)."""
+        self.runtime = None
+        if self._tee is not None:
+            self._tee.restore()
+            self._tee = None
+        if self._handler is not None:
+            logging.getLogger("").removeHandler(self._handler)
+            self._handler.close()
+            self._handler = None
+
+
+def _spawn_serve_child(vault: Path, port: int, log: Path) -> tuple[subprocess.Popen, object]:
+    logfile = log.open("ab")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "ark_core", "serve"], cwd=vault, stdout=logfile, stderr=subprocess.STDOUT
+    )
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            logfile.close()
+            raise RuntimeError(f"ark serve exited early:\n{log.read_text(errors='replace')}")
+        with socket.socket() as s:
+            s.settimeout(0.2)
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return proc, logfile
+        time.sleep(0.1)
+    proc.kill()
+    logfile.close()
+    raise RuntimeError("ark serve did not start listening in time")
+
+
+def _stop_serve_child(state: dict) -> None:
+    proc = state["proc"]
+    proc.terminate()
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
+    state["logfile"].close()
+
+
 class ServeHandle:
     def __init__(self, vault, port, token, log, restart=None, stop=None):
         self._restart = restart
@@ -394,7 +653,11 @@ class ServeHandle:
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def restart(self):
-        """Stop the running `ark serve` and start a new process on the same vault and port."""
+        """Stop the running `ark serve` and start it again on the same vault and port.
+
+        In-process this drives the real stop/start recovery path - incomplete-operation
+        recovery, session-store hydration, plugin stop/start - not a fresh interpreter.
+        """
         self._restart()
 
     def stop(self):
@@ -402,39 +665,21 @@ class ServeHandle:
         self._stop()
 
 
-@pytest.fixture
-def start_serve(tmp_path):
-    """Factory: run a real `ark serve` (with /v1) on a fresh git vault.
-
-    `toml` is appended after `[core]`; `env` is appended to `.env`; `files` maps vault-relative
-    paths to text written before the server starts (for example `mcp.json`).
-    """
-    import socket
-    import subprocess
-    import sys
-    import time
-
-    running = []
+def _serve_factory(tmp_path, running, *, subprocess_mode: bool):
+    """The shared `start_serve` body; `subprocess_mode` forces the real child process."""
 
     def start(toml: str = "", env: str = "", files: dict | None = None,
               seed_commit: bool = False) -> ServeHandle:
-        vault = tmp_path / "vault"
-        vault.mkdir()
-        git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
-        (vault / "note.md").write_text("# note\n", encoding="utf-8")
-        subprocess.run([*git, "init", "-q"], cwd=vault, check=True, capture_output=True)
-        subprocess.run([*git, "add", "-A"], cwd=vault, check=True, capture_output=True)
-        subprocess.run([*git, "commit", "-q", "-m", "initial"], cwd=vault, check=True, capture_output=True)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        vault = make_vault(tmp_path)
+        port = _free_port()
         (vault / "ark.toml").write_text(
             f'vault = "{vault.as_posix()}"\n\n[core]\nlisten = "127.0.0.1:{port}"\n{toml}',
             encoding="utf-8",
         )
-        subprocess.run([sys.executable, "-m", "ark_core", "init"], cwd=vault, check=True, capture_output=True)
-        with (vault / ".env").open("a", encoding="utf-8", newline="\n") as f:
-            f.write(env)
+        init_vault(vault)  # the same function `ark init` runs
+        if env:
+            with (vault / ".env").open("a", encoding="utf-8", newline="\n") as f:
+                f.write(env)
         for rel, text in (files or {}).items():
             path = vault / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -443,64 +688,118 @@ def start_serve(tmp_path):
             # Commit the seeded files *before* the service starts. Doing it afterwards races the
             # service's own startup writes - the second `git commit` in one worktree loses on
             # `index.lock` (exit 128), which shows up as a flake under parallel load.
-            subprocess.run([*git, "add", "-A"], cwd=vault, check=True, capture_output=True)
-            subprocess.run([*git, "commit", "-q", "-m", "seed"], cwd=vault, check=True, capture_output=True)
-        token = next(
-            line.partition("=")[2]
-            for line in (vault / ".env").read_text(encoding="utf-8").splitlines()
-            if line.startswith("ARK_TOKEN=")
-        )
+            _git(vault, "add", "-A")
+            _git(vault, "commit", "-q", "-m", "seed")
+        token = _read_token(vault)
         log = tmp_path / "ark-serve.log"
 
-        def spawn():
-            logfile = log.open("ab")
-            proc = subprocess.Popen(
-                [sys.executable, "-m", "ark_core", "serve"], cwd=vault, stdout=logfile, stderr=subprocess.STDOUT
-            )
-            running.append((proc, logfile))
-            deadline = time.time() + 90
-            while time.time() < deadline:
-                if proc.poll() is not None:
-                    raise RuntimeError(f"ark serve exited early:\n{log.read_text(errors='replace')}")
-                with socket.socket() as s:
-                    s.settimeout(0.2)
-                    if s.connect_ex(("127.0.0.1", port)) == 0:
-                        return
-                time.sleep(0.1)
-            raise RuntimeError("ark serve did not start listening in time")
+        if subprocess_mode or _has_standin(files):
+            state: dict = {}
+            state["proc"], state["logfile"] = _spawn_serve_child(vault, port, log)
 
-        def restart():
-            proc, logfile = running[-1]
-            proc.terminate()
+            def restart_child():
+                _stop_serve_child(state)
+                state["proc"], state["logfile"] = _spawn_serve_child(vault, port, log)
+
+            def stop_child():
+                if state.get("proc") is None:
+                    return
+                _stop_serve_child(state)
+                state["proc"] = None
+                if handle in running:
+                    running.remove(handle)
+
+            handle = ServeHandle(vault, port, token, log, restart_child, stop_child)
+            running.append(handle)
+            return handle
+
+        holder: dict = {"server": _InprocessServe(vault, port, log)}
+
+        def restart_runtime():
+            # The real stop/start recovery path: the full exit-stack teardown, then a fresh
+            # assembly that re-reads ark.toml (a restarted child sees config edits too).
+            old = holder["server"]
             try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            logfile.close()
-            spawn()
+                old.stop()
+            finally:
+                old.release()
+            holder["server"] = _InprocessServe(vault, port, log)
 
-        def stop():
-            proc, logfile = running[-1]
-            proc.terminate()
+        def stop_runtime():
+            server = holder.get("server")
+            if server is None:
+                return
+            holder["server"] = None
             try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=10)
-            logfile.close()
+                server.stop()
+            finally:
+                server.release()
+            if handle in running:
+                running.remove(handle)
 
-        spawn()
-        return ServeHandle(vault, port, token, log, restart, stop)
+        handle = ServeHandle(vault, port, token, log, restart_runtime, stop_runtime)
+        running.append(handle)
+        return handle
 
-    yield start
+    return start
 
-    for proc, logfile in running:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        logfile.close()
+
+@pytest.fixture
+def start_serve(tmp_path, template_vault):
+    """Factory: serve a fresh vault with the exact production assembly, in this process.
+
+    `ServerRuntime` - the class the `ark serve` CLI runs - starts a real uvicorn on a random
+    port with the real `/mcp` and `/v1` routes and middlewares, real extension children and
+    external MCP servers, the real instance lock and plugin host. Each test gets a
+    `shutil.copytree` of this worker's committed template vault plus an in-process
+    `init_vault`, so no two tests share a vault or a cold start. `toml` is appended after
+    `[core]`; `env` is appended to `.env`; `files` maps vault-relative paths to text written
+    before the server starts (for example `mcp.json`); `seed_commit` commits them first. The
+    runtime snapshots and restores `os.environ` around its lifetime, and stopping it drops
+    the vault's `history._operations` records, so sequential tests never leak state.
+
+    A `.py` entry in `files` is a stand-in module only a child `python -m` (working directory
+    = vault) can find, so such a call transparently runs the real `ark serve` child instead.
+
+    Servers are stopped after the test.
+    """
+    running: list[ServeHandle] = []
+
+    yield _serve_factory(tmp_path, running, subprocess_mode=False)
+
+    for handle in list(running):
+        handle.stop()
+
+
+@pytest.fixture
+def start_serve_subprocess(tmp_path, template_vault):
+    """Factory: like `start_serve`, but the server runs as a real `python -m ark_core serve` child.
+
+    For tests that need a genuine OS process boundary: an external MCP server whose children
+    must be tracked against a real service process, the CLI entry itself, or a stand-in
+    `.py` module resolved from the vault working directory. Same parameters as `start_serve`.
+    """
+    running: list[ServeHandle] = []
+
+    yield _serve_factory(tmp_path, running, subprocess_mode=True)
+
+    for handle in list(running):
+        handle.stop()
+
+
+@pytest.fixture(autouse=True)
+def isolated_process_env():
+    """Keep each test's process environment to itself.
+
+    An in-process server loads the vault's `.env` into `os.environ` (`setdefault`, no undo by
+    itself) and tests pass extra variables via `env=`; without a per-test snapshot one
+    test's `ARK_AGENT_PENDING_EXPIRY_SECONDS` would reach the next test's server. The runtime
+    restores the environment at every stop too; this is the belt around that braces.
+    """
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
 
 
 def work_commits(vault) -> int:

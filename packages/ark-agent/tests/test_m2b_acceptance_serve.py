@@ -248,10 +248,12 @@ def test_full_flow_board_reminders_catchup_today_then_disable(start_serve, fake_
     })
     # the throttled save contract (ticket ui-04) removed the per-minute handled-through
     # noise (about 1440 pure scheduler.md commits a day before it): across this whole
-    # scenario the only pure progress commit left is boot 1's registration anchor - the
-    # catch-up run settles inside its work snapshot and quiet minutes write nothing
+    # scenario the pure progress commits are boot 1's registration anchor plus each
+    # restart's graceful exit settle (the dying service records its exit moment even over
+    # quiet minutes) - the catch-up runs settle inside their work snapshots and the quiet
+    # minutes themselves write nothing
     noise = observed.pop("pure_progress_commits_of_the_minute_scan")
-    assert noise == 1, noise
+    assert noise == 3, noise
     assert observed == {
         "created_default_todo": ["todo", None],
         "create_snapshot_files": sorted([report["path"], f"{TASKS_DIR}/context.md"]),

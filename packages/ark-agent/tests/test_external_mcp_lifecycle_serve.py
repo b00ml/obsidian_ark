@@ -12,6 +12,10 @@ The behaviour that matters is identity and honesty:
 
 The stand-in server appends its pid to a file every time it starts, so "the same process answered
 both requests" is an assertion rather than a guess.
+
+Every scenario here asserts facts about real processes (child pids, a service whose stop must
+reap its children), so the whole file keeps the genuine `ark serve` child process
+(`start_serve_subprocess`) instead of the default in-process runtime.
 """
 
 import json
@@ -62,7 +66,7 @@ Stand("stand-in").run()
 '''
 
 
-def setup(start_serve, fake_model, tmp_path, *, servers=None):
+def setup(start_serve_subprocess, fake_model, tmp_path, *, servers=None):
     """Start `ark serve` with a stand-in external server named `ext`, plus any `servers` given.
 
     The stand-in's knobs reach it the way a real server's configuration would: declared in
@@ -87,7 +91,7 @@ def setup(start_serve, fake_model, tmp_path, *, servers=None):
         },
         **(servers or {}),
     }
-    server = start_serve(
+    server = start_serve_subprocess(
         toml=CORE_TOML.format(api_base=fake_model.api_base),
         env=ENV + (
             f"STAND_PID={pid_file.as_posix()}\n"
@@ -169,8 +173,8 @@ def alive(pid: int) -> bool:
     return str(pid) in out
 
 
-def test_the_same_child_process_survives_a_confirmation_pause(start_serve, fake_model, tmp_path):
-    server, pid_file, calls_file, _ = setup(start_serve, fake_model, tmp_path)
+def test_the_same_child_process_survives_a_confirmation_pause(start_serve_subprocess, fake_model, tmp_path):
+    server, pid_file, calls_file, _ = setup(start_serve_subprocess, fake_model, tmp_path)
     fake_model.script = [
         # The external write waits for the card; the read after it runs once the user approves.
         tool_call("mcp__ext__write_file", "w1", path="a"),
@@ -194,8 +198,8 @@ def test_the_same_child_process_survives_a_confirmation_pause(start_serve, fake_
         assert f"pid={started[0]}" in result["result"], result
 
 
-def test_later_turns_reuse_the_same_child_process(start_serve, fake_model, tmp_path):
-    server, pid_file, calls_file, _ = setup(start_serve, fake_model, tmp_path)
+def test_later_turns_reuse_the_same_child_process(start_serve_subprocess, fake_model, tmp_path):
+    server, pid_file, calls_file, _ = setup(start_serve_subprocess, fake_model, tmp_path)
     # Three separate turns, each one calling the tool and then answering.
     fake_model.script = [
         entry
@@ -210,9 +214,9 @@ def test_later_turns_reuse_the_same_child_process(start_serve, fake_model, tmp_p
     assert len(pids(pid_file)) == 1, f"one connection for the service, not one per turn: {pids(pid_file)}"
 
 
-def test_a_server_that_cannot_start_is_visible_to_the_model_and_to_models(start_serve, fake_model, tmp_path):
+def test_a_server_that_cannot_start_is_visible_to_the_model_and_to_models(start_serve_subprocess, fake_model, tmp_path):
     server, pid_file, _, _ = setup(
-        start_serve, fake_model, tmp_path, servers={"broken": {"command": "definitely-not-a-command"}}
+        start_serve_subprocess, fake_model, tmp_path, servers={"broken": {"command": "definitely-not-a-command"}}
     )
     fake_model.script = [{"content": "answered without it"}]
 
@@ -229,11 +233,11 @@ def test_a_server_that_cannot_start_is_visible_to_the_model_and_to_models(start_
     assert len(pids(pid_file)) == 1
 
 
-def test_an_unstartable_server_does_not_hide_a_working_one(start_serve, fake_model, tmp_path):
+def test_an_unstartable_server_does_not_hide_a_working_one(start_serve_subprocess, fake_model, tmp_path):
     # One broken entry and one working one: the model is told about the broken one and the working
     # server's tools still run.
     server, pid_file, calls_file, _ = setup(
-        start_serve, fake_model, tmp_path, servers={"broken": {"command": "definitely-not-a-command"}}
+        start_serve_subprocess, fake_model, tmp_path, servers={"broken": {"command": "definitely-not-a-command"}}
     )
     fake_model.script = [tool_call("mcp__ext__read_file", "r1", path="a"), {"content": "ok"}]
 
@@ -246,11 +250,11 @@ def test_an_unstartable_server_does_not_hide_a_working_one(start_serve, fake_mod
     assert list(diagnostics["external_mcp_errors"]) == ["broken"]
 
 
-def test_a_broken_call_is_reconnected_but_never_replayed(start_serve, fake_model, tmp_path):
+def test_a_broken_call_is_reconnected_but_never_replayed(start_serve_subprocess, fake_model, tmp_path):
     # A user-configured server's tools are never trusted: `ark_agent.confirmation` treats every one
     # of them as `external_write`, so an unknown outcome is never re-sent, however harmless the name
     # looks. `read_file` here is the name that would tempt a replay.
-    server, pid_file, calls_file, die = setup(start_serve, fake_model, tmp_path)
+    server, pid_file, calls_file, die = setup(start_serve_subprocess, fake_model, tmp_path)
     die.write_text("read_file", encoding="utf-8")
     fake_model.script = [tool_call("mcp__ext__read_file", "r1", path="a"), {"content": "ok"}]
 
@@ -267,8 +271,8 @@ def test_a_broken_call_is_reconnected_but_never_replayed(start_serve, fake_model
     assert "read_file ok" not in shown, "no result may be invented for a call that was not replayed"
 
 
-def test_a_broken_write_is_never_replayed_and_says_so(start_serve, fake_model, tmp_path):
-    server, pid_file, calls_file, die = setup(start_serve, fake_model, tmp_path)
+def test_a_broken_write_is_never_replayed_and_says_so(start_serve_subprocess, fake_model, tmp_path):
+    server, pid_file, calls_file, die = setup(start_serve_subprocess, fake_model, tmp_path)
     die.write_text("write_file", encoding="utf-8")
     fake_model.script = [tool_call("mcp__ext__write_file", "w1", path="a"), {"content": "ok"}]
 
@@ -288,8 +292,8 @@ def test_a_broken_write_is_never_replayed_and_says_so(start_serve, fake_model, t
     assert "write_file ok" not in shown, "a success must never be invented"
 
 
-def test_each_break_gets_one_reconnect_not_a_storm(start_serve, fake_model, tmp_path):
-    server, pid_file, calls_file, die = setup(start_serve, fake_model, tmp_path)
+def test_each_break_gets_one_reconnect_not_a_storm(start_serve_subprocess, fake_model, tmp_path):
+    server, pid_file, calls_file, die = setup(start_serve_subprocess, fake_model, tmp_path)
     die.write_text("read_file", encoding="utf-8")
     fake_model.script = [
         tool_call("mcp__ext__read_file", "r1", path="a"),
@@ -305,8 +309,8 @@ def test_each_break_gets_one_reconnect_not_a_storm(start_serve, fake_model, tmp_
     assert calls(calls_file) == ["read_file", "read_file"], "each call reaches exactly one child, once"
 
 
-def test_the_service_stops_its_external_children(start_serve, fake_model, tmp_path):
-    server, pid_file, _, _ = setup(start_serve, fake_model, tmp_path)
+def test_the_service_stops_its_external_children(start_serve_subprocess, fake_model, tmp_path):
+    server, pid_file, _, _ = setup(start_serve_subprocess, fake_model, tmp_path)
     fake_model.script = [tool_call("mcp__ext__read_file", "r", path="a"), {"content": "ok"}]
     turn(server)
     started = pids(pid_file)
@@ -314,7 +318,7 @@ def test_the_service_stops_its_external_children(start_serve, fake_model, tmp_pa
     # nothing. Assert it is there, and that the children really were alive first.
     assert started, "the external child should have recorded its pid"
     assert all(alive(pid) for pid in started)
-    assert getattr(server, "_stop", None) is not None, "start_serve must hand back a stoppable handle"
+    assert getattr(server, "_stop", None) is not None, "start_serve_subprocess must hand back a stoppable handle"
 
     server.stop()
 
@@ -326,14 +330,14 @@ def test_the_service_stops_its_external_children(start_serve, fake_model, tmp_pa
     raise AssertionError(f"external MCP children outlived the service: {started}")
 
 
-def test_a_broken_extension_is_visible_outside_the_log(start_serve, fake_model):
+def test_a_broken_extension_is_visible_outside_the_log(start_serve_subprocess, fake_model):
     """A host has to be able to tell why a collect tool is missing, not only read the log.
 
     `Extensions.failures()` recorded the category, but nothing served it, so an extension that
     never started only reached the service log. `/v1/models` now carries the same category, which
     is how the panel and an operator both find out.
     """
-    server = start_serve(
+    server = start_serve_subprocess(
         toml='extensions = ["ark-nope"]\n' + CORE_TOML.format(api_base=fake_model.api_base),
         env=ENV)
 
