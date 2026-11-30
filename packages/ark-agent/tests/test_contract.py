@@ -191,6 +191,7 @@ def test_every_v1_route_documents_a_response_contract(v1_app_client: TestClient)
     documented = {
         "GET /v1/models",
         "POST /v1/models/check",
+        "POST /v1/creation/inline",
         "POST /v1/sessions/{session_id}/steer",
         "POST /v1/sessions/{session_id}/end",
         "GET /v1/sessions",
@@ -219,8 +220,36 @@ def test_every_v1_route_documents_a_response_contract(v1_app_client: TestClient)
         "TurnFeedbackListResponse",
         "ModelsResponse",
         "ModelCheckResponse",
+        "InlineRewriteRequest",
+        "InlineRewriteResponse",
+        "InlineRewriteUsage",
     ):
         assert name in components, f"response model missing from components: {name}"
+
+
+def test_the_inline_rewrite_contract_pins_its_actions_enums_and_response_fields():
+    """微伴写's wire shape, read off the exported snapshot: the four actions, and a response
+    that always names the serving model so a fallback is never guessed."""
+    from ark_agent.contract_snapshot import build_snapshot
+
+    schemas = build_snapshot()["openapi"]["components"]["schemas"]
+    request = schemas["InlineRewriteRequest"]
+    assert set(request["required"]) == {"text", "action"}
+    assert set(request["properties"]) == {
+        "text",
+        "action",
+        "instruction",
+        "context_before",
+        "context_after",
+        "note_path",
+    }
+    # `action` is a $ref to the shared action enum; the enum itself names the four presets.
+    assert schemas["InlineRewriteAction"]["enum"] == ["concise", "polish", "expand", "custom"]
+
+    response = schemas["InlineRewriteResponse"]
+    assert set(response["required"]) == {"model", "rewritten"}
+    assert set(response["properties"]) == {"rewritten", "model", "fallback_from", "usage"}
+    assert set(schemas["InlineRewriteUsage"]["properties"]) == {"prompt", "completion", "total"}
 
 
 def test_snapshot_export_merges_openapi_with_all_ten_sse_events():

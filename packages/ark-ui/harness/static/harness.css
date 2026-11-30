@@ -2140,6 +2140,219 @@ button.ark-attachment-remove:hover {
   background: transparent;
 }
 
+/* Accent palette swatches (settings > 强调色): one-click restrained colours from
+   `ACCENT_PALETTE`, ahead of the custom picker. `button.<class>` restatement per the
+   Obsidian button-rule hygiene — the panel reset above would otherwise paint them grey. */
+.ark-accent-swatches {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-right: var(--ark-space-1);
+}
+
+button.ark-accent-swatch {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-swatch-color);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+button.ark-accent-swatch:hover {
+  border-color: var(--ark-text-muted);
+}
+
+/* The active colour is marked by the ring, mirroring `aria-pressed` — no status colour,
+   the swatch itself is the colour. */
+button.ark-accent-swatch[aria-pressed='true'] {
+  border-color: var(--ark-text);
+  outline: 1px solid var(--ark-text);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------ InlineRewriteDialog (微伴写) -- */
+
+/* The 快捷润色 dialog. A compact document, not a card in a card: one head line, the three
+   presets, the instruction box, the word-level preview and one footer row. Everything sits on
+   the 4px grid and takes its colour from tokens, so light/dark and every preset work. */
+.ark-inline-rewrite {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+  min-width: 0;
+  padding: var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius);
+  background: var(--ark-bg-raised);
+  font-size: var(--ark-text-sm);
+  color: var(--ark-text);
+}
+
+.ark-inline-rewrite-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ark-space-2);
+  min-width: 0;
+}
+
+.ark-inline-rewrite-title {
+  font-weight: 600;
+  color: var(--ark-text);
+}
+
+/* Which model answered is a footnote in mono, the same weight the panel gives every wire
+   identifier — it matters when the fast tier fell back, not while reading the suggestion. */
+.ark-inline-rewrite-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ark-font-mono);
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-faint);
+}
+
+.ark-inline-rewrite-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  min-width: 0;
+}
+
+/* Every control here is restated as `button.<class>`, and this block sits at the END of the
+   file on purpose: Obsidian's own `button:not(.clickable-icon)` rule out-specifies a bare class,
+   and the panel-wide reset (`button` inside our views, same specificity as `button.<class>`)
+   comes earlier — so anything here would otherwise be flattened back to "no fill, muted text".
+   The harness caught both halves for real: a bare preset rule measured 30px (the host's
+   `--input-height`), and after the restatement itself the fills were still transparent until
+   the block moved below the reset (DESIGN.md §4). */
+button.ark-inline-rewrite-preset {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+button.ark-inline-rewrite-preset:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* The running ask is marked by weight and text colour, not by a second border: the pressed
+   pill is already a state, so it does not also need a fill (90:10, DESIGN.md §2). */
+button.ark-inline-rewrite-preset[aria-pressed='true'] {
+  border-color: var(--ark-text-muted);
+  color: var(--ark-text);
+  font-weight: 600;
+}
+
+.ark-inline-rewrite-instruction {
+  height: 28px;
+  min-width: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+  font-family: inherit;
+  font-size: var(--ark-text-sm);
+}
+
+/* Loading and the empty-instruction prompt are the same quiet line: neither is an error. */
+.ark-inline-rewrite-state {
+  padding: var(--ark-space-2) 0;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+}
+
+.ark-inline-rewrite-error {
+  padding: var(--ark-space-2);
+  border-radius: var(--ark-radius-sm);
+  background: color-mix(in srgb, var(--ark-danger) 8%, transparent);
+  color: var(--ark-danger);
+  font-size: var(--ark-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ark-inline-rewrite-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+}
+
+/* Cancel sits alone on the left; the two ways to keep the suggestion sit together on the
+   right, primary last, so the reading order matches the decision order. */
+button.ark-inline-rewrite-cancel {
+  height: 28px;
+  margin-right: auto;
+  padding: 0 var(--ark-space-1);
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+button.ark-inline-rewrite-cancel:hover {
+  color: var(--ark-text);
+}
+
+button.ark-inline-rewrite-insert,
+button.ark-inline-rewrite-apply {
+  height: 28px;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+  cursor: pointer;
+}
+
+button.ark-inline-rewrite-insert:hover:not(:disabled) {
+  background: var(--ark-bg-sunken);
+}
+
+/* The one emphasised action on the surface. */
+button.ark-inline-rewrite-apply {
+  border-color: var(--ark-accent);
+  background: var(--ark-accent);
+  color: var(--ark-accent-text);
+}
+
+button.ark-inline-rewrite-apply:hover:not(:disabled) {
+  background: var(--ark-accent);
+  color: var(--ark-accent-text);
+  filter: brightness(1.06);
+}
+
+button.ark-inline-rewrite-insert:disabled,
+button.ark-inline-rewrite-apply:disabled {
+  border-color: var(--ark-border-soft);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-faint);
+  cursor: default;
+  filter: none;
+}
+
 /* ==== appended from ../src/tokens.css ==== */
 /*
  * ark-ui — shared design tokens for both Ark shells (Obsidian plugin + future standalone /app).

@@ -47,6 +47,22 @@ export {
   type EmptyStateProps,
 } from './components/EmptyState';
 
+// InlineRewriteDialog (Spec 3b ticket 04): the 微伴写 fast-track rewrite. Its `request` prop is
+// the host's own `/v1/creation/inline` call, so this primitive stays free of server knowledge.
+export {
+  INLINE_REWRITE_ACTIONS,
+  INLINE_REWRITE_APPLY_LABEL,
+  INLINE_REWRITE_CANCEL_LABEL,
+  INLINE_REWRITE_CUSTOM_PLACEHOLDER,
+  INLINE_REWRITE_INSERT_LABEL,
+  INLINE_REWRITE_TITLE,
+  InlineRewriteDialog,
+  type InlineRewriteAction,
+  type InlineRewriteAsk,
+  type InlineRewriteDialogProps,
+  type InlineRewriteResult,
+} from './components/InlineRewriteDialog';
+
 // SplitDiffView (ticket 03): side-by-side diff with CJK+Latin word-level highlights and the
 // shared request-generation race guard. New primitives keep appending dedicated blocks here.
 export {

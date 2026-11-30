@@ -17,6 +17,7 @@ import {
   ActionConfirmBox,
   EmptyState,
   FilterBar,
+  InlineRewriteDialog,
   SplitDiffView,
   StatusBadge,
   THEME_PRESETS,
@@ -25,6 +26,7 @@ import {
   type ActionConfirmAction,
   type ActionConfirmState,
   type ArkThemePreset,
+  type InlineRewriteAsk,
 } from '../src/index';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
@@ -124,6 +126,35 @@ const FILTER_SEGMENTS = [
   { value: 'pending', label: '待复核', count: 3 },
   { value: 'failed', label: '失败', count: 1 },
 ];
+
+/** The passage the 快捷润色 demo rewrites, and the suggestion a fake model hands back. */
+const INLINE_SELECTION =
+  '深度工作的敌人不是外部的干扰，而是内部的随意。每天早上我会先查看邮件，然后再决定今天要做什么。';
+const INLINE_SUGGESTION = '深度工作的敌人是内部随意，而非外部干扰。每天早上先写下今天最重要的三件事，再开始工作。';
+
+/** A local fake model call: the harness must never touch a server (DESIGN.md §6 is offline). */
+async function fakeInlineRequest(ask: InlineRewriteAsk): Promise<{ rewritten: string; model: string }> {
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  if (ask.signal.aborted) throw new DOMException('aborted', 'AbortError');
+  return { rewritten: INLINE_SUGGESTION, model: 'openai/fake-fast' };
+}
+
+/** The 微伴写 dialog over a local fake model: applying reports what the host would do. */
+function InlineRewriteDemo() {
+  const [applied, setApplied] = useState('（尚未应用）');
+  return (
+    <div>
+      <InlineRewriteDialog
+        text={INLINE_SELECTION}
+        request={fakeInlineRequest}
+        onReplace={() => setApplied('已替换原文（宿主调编辑器 replaceRange，走原生撤销栈）')}
+        onInsertBelow={() => setApplied('已在下方插入（原文保留，空行分隔，便于对照）')}
+        onCancel={() => setApplied('已取消：在途请求已中止，未改动任何文字')}
+      />
+      <div class="ark-inline-rewrite-state">{applied}</div>
+    </div>
+  );
+}
 
 /* ------------------------------------------------------------------- demos -- */
 
@@ -324,6 +355,11 @@ function App() {
               actionLabel="清除筛选"
               onAction={() => {}}
             />
+          </div>
+
+          <div class="harness-section-title">InlineRewriteDialog · 快捷润色（三档 + 自定义指令 + 词级对照预览 + 替换原文 / 在下方插入）</div>
+          <div class="ark-chat-view harness-panel-pad">
+            <InlineRewriteDemo />
           </div>
 
           <div class="harness-section-title">次要操作 hover 显隐（宿主会话行模式：悬停 / focus-within 出现）</div>

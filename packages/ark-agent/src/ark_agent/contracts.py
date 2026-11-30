@@ -29,7 +29,7 @@ import json
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def blank_string_is_none(value: str | None) -> str | None:
@@ -204,6 +204,60 @@ class ModelCheckRequest(BaseModel):
     tier: ModelTier | None = None
 
 
+class InlineRewriteAction(StrEnum):
+    """The rewrite a `快捷润色` request asks for (`/v1/creation/inline`).
+
+    The three presets are fixed asks the dialog offers as buttons; `custom` carries the
+    user's own one-line instruction and is meaningless without one, which the request model
+    below refuses before any model call.
+    """
+
+    CONCISE = "concise"
+    POLISH = "polish"
+    EXPAND = "expand"
+    CUSTOM = "custom"
+
+
+class InlineRewriteRequest(BaseModel):
+    """Body of POST /v1/creation/inline: one selected passage and how to rewrite it.
+
+    `text` is the passage itself — the only thing being rewritten; `context_before` /
+    `context_after` are reference only, so the model can match tone without touching them.
+    Both contexts are capped by the route (see `ark_agent.inline`) rather than silently
+    truncated here: this model accepts what the caller meant and the route decides what the
+    prompt can carry. `note_path` is a hint for the prompt, never a file the route reads.
+
+    Two refusals happen at validation, i.e. before the route body runs and therefore before
+    any model call: a blank `text`, and `action="custom"` with no `instruction`. Both are
+    422s, which is what the panel shows as an unusable request rather than a failed rewrite.
+    """
+
+    text: str
+    action: InlineRewriteAction
+    instruction: str | None = None
+    context_before: str | None = None
+    context_after: str | None = None
+    note_path: str | None = None
+
+    @field_validator("instruction", "context_before", "context_after", "note_path")
+    @classmethod
+    def blank_is_none(cls, value: str | None) -> str | None:
+        return blank_string_is_none(value)
+
+    @field_validator("text")
+    @classmethod
+    def text_must_say_something(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("text must not be empty")
+        return value
+
+    @model_validator(mode="after")
+    def custom_needs_an_instruction(self) -> "InlineRewriteRequest":
+        if self.action == InlineRewriteAction.CUSTOM and not self.instruction:
+            raise ValueError("action 'custom' requires a non-empty instruction")
+        return self
+
+
 # ---------------------------------------------------------------------- /v1 REST responses
 
 
@@ -216,6 +270,33 @@ class ModelCheckResponse(BaseModel):
     category: ProbeCategory
     message: str
     hint: str
+
+
+class InlineRewriteUsage(BaseModel):
+    """What one rewrite cost, as upstream reported it.
+
+    `total` is the number the spend is actually metered under, so a panel never has to
+    re-derive it from the two halves (and can never derive it differently).
+    """
+
+    prompt: int = 0
+    completion: int = 0
+    total: int = 0
+
+
+class InlineRewriteResponse(BaseModel):
+    """POST /v1/creation/inline: the suggestion, and what served it.
+
+    `model` is the model that actually answered (the fast tier, or the conversation model
+    when the fast tier is unconfigured); `fallback_from` names the tier that was asked for
+    and could not serve, so "this came from the chat model" is never guessed from the model
+    name. `usage` is omitted when upstream reported none.
+    """
+
+    rewritten: str
+    model: str
+    fallback_from: ModelTier | None = None
+    usage: InlineRewriteUsage | None = None
 
 
 class Model(BaseModel):
