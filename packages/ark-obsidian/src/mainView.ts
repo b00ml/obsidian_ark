@@ -34,12 +34,17 @@ export class ArkMainView extends ItemView {
       getSettings,
       () => this.switchTab('settings'),
       (sessionId) => plugin.rememberSession(sessionId),
+      // The workbench focus reports this note's unresolved remark count, read from the same
+      // cache the 批注 tab's badge paints from, so the two can never disagree.
+      () => plugin.annotationCounts.countFor(this.app.workspace.getActiveFile()?.path ?? null),
     );
     this.history = new HistoryView(leaf, getClient, getSettings);
     this.memory = new MemoryView(leaf, getClient, getSettings);
     this.annotations = new AnnotationsView(
       { workspace: this.app.workspace },
       getSettings,
+      undefined,
+      plugin.annotationCounts,
     );
   }
 
@@ -72,12 +77,15 @@ export class ArkMainView extends ItemView {
     });
     // The `批注` tab follows whichever note is in front, in Obsidian's own events rather than by
     // polling: opening another note (or renaming this one) reloads that note's review remarks.
+    // The tallies are refreshed even when another tab is showing, because the next chat request
+    // reports this note's open-remark count whether or not the writer ever opened `批注`.
     this.annotationEvents = [
       this.app.workspace.on('file-open', () => void this.reloadAnnotationsIfVisible()),
       this.app.workspace.on('active-leaf-change', () => void this.reloadAnnotationsIfVisible()),
       this.app.vault.on('rename', () => void this.reloadAnnotationsIfVisible()),
     ];
     this.render();
+    void this.annotations.refreshCounts();
     void this.plugin.pluginViews.refresh();
   }
 
@@ -94,7 +102,23 @@ export class ArkMainView extends ItemView {
   /** Only the visible tab reloads: an annotation request per note switch is already enough. */
   private async reloadAnnotationsIfVisible(): Promise<void> {
     if (this.currentTab === 'annotations') await this.annotations.onActiveNoteChanged();
-    else this.renderNav(this.containerEl.children[1]);
+    else {
+      // The list is not on screen, but the tally the next request carries still has to be this
+      // note's — the badge is painted from the same cache.
+      void this.annotations.refreshCounts();
+      this.renderNav(this.containerEl.children[1]);
+    }
+  }
+
+  /**
+   * Reload the `批注` tab's list because something changed it — a remark was just stored from
+   * the selection bar, or an agent turn resolved some. Unlike the note-switch path this runs
+   * even when another tab is showing: the badge has to be right when the writer switches back.
+   */
+  reloadAnnotations(): void {
+    void this.annotations.onActiveNoteChanged().then(() => {
+      if (this.currentTab !== 'annotations') this.renderNav(this.containerEl.children[1]);
+    });
   }
 
   switchTab(tab: TabId): void {

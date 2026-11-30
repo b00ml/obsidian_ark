@@ -22,6 +22,9 @@ describe('settings', () => {
       lastSessionId: '',
       themePreset: 'host',
       accentColor: '',
+      // 划词浮条: on by default, because the bar is the only discovery path for its four
+      // actions (the right-click menu and Mod+Shift+M stay available either way).
+      selectionBar: true,
     });
   });
 
@@ -35,6 +38,16 @@ describe('settings', () => {
       themePreset: 'paper',
       accentColor: '#8b7cf6',
     });
+  });
+
+  it('defaults the selection bar on, including for a data.json written before it existed', () => {
+    // An older data.json simply has no key; it must read as "on", not as "off".
+    const saved = (data: Record<string, unknown>) => data as Partial<ArkSettings>;
+    expect(mergeSettings({ token: 'abc' }).selectionBar).toBe(true);
+    expect(mergeSettings(saved({ selectionBar: false })).selectionBar).toBe(false);
+    // Anything hand-edited into the file that is not `false` cannot silently remove the bar.
+    expect(mergeSettings(saved({ selectionBar: 'false' })).selectionBar).toBe(true);
+    expect(mergeSettings(saved({ selectionBar: 0 })).selectionBar).toBe(true);
   });
 
   it('falls back to host / no accent for saved theme values of the wrong shape', () => {

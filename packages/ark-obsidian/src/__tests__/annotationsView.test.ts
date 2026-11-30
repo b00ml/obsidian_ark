@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnnotationsView } from '../annotationsView';
+import { AnnotationOpenCounts } from '../annotationsCache';
 import { DEFAULT_SETTINGS } from '../settings';
 
 /**
@@ -65,6 +66,8 @@ let calls: FetchCall[];
 let container: HTMLElement;
 let getActiveFile: () => { path: string } | null;
 let promptAnswer: string | null;
+/** The plugin's live tally cache: the badge and the chat request both read this one object. */
+let counts: AnnotationOpenCounts;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -81,6 +84,7 @@ function makeView(): AnnotationsView {
     { workspace: { getActiveFile: () => getActiveFile() } } as never,
     () => ({ ...DEFAULT_SETTINGS, serverUrl: 'http://127.0.0.1:8650', token: 'tok' }),
     (_initial, done) => done(promptAnswer),
+    counts,
   );
   view.host = container;
   return view;
@@ -92,6 +96,7 @@ beforeEach(() => {
   calls = [];
   promptAnswer = '整页想法。';
   getActiveFile = () => ({ path: NOTE });
+  counts = new AnnotationOpenCounts();
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), init });
     if (init?.method === 'POST') {
@@ -194,5 +199,30 @@ describe('AnnotationsView', () => {
     await view.onOpen();
 
     expect(view.openCount()).toBe(1);
+    // The same answer feeds the plugin-wide cache, which is what the next chat request reads:
+    // one number, two surfaces, no way for them to disagree.
+    expect(counts.countFor(NOTE)).toBe(1);
+  });
+
+  it('counts a remark stored from the selection bar before the list has reloaded', async () => {
+    const view = makeView();
+    await view.onOpen();
+    expect(view.openCount()).toBe(1);
+
+    // The selection bar stores its remark through the same cache and then asks for the reload.
+    counts.increment(NOTE);
+    expect(view.openCount()).toBe(2);
+  });
+
+  it('drops the tally when no note is open, so switching notes leaves no stale count', async () => {
+    const view = makeView();
+    await view.onOpen();
+    expect(counts.countFor(NOTE)).toBe(1);
+
+    getActiveFile = () => null;
+    await view.onActiveNoteChanged();
+
+    expect(view.openCount()).toBe(0);
+    expect(counts.countFor(NOTE)).toBe(0);
   });
 });

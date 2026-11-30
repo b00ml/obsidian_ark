@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ArkMainView } from '../mainView';
+import { AnnotationOpenCounts } from '../annotationsCache';
 import { PluginViews } from '../pluginViews';
 import { DEFAULT_SETTINGS } from '../settings';
 import { Setting } from './fixtures/obsidian';
@@ -171,8 +172,41 @@ it('offers a 批注 tab that loads the active note’s annotations', async () =>
   await vi.waitFor(() => expect(view.containerEl.querySelector('.ark-annotation-row')).not.toBeNull());
 
   const annotationCalls = calls.filter((url) => url.includes('/v1/annotations'));
-  expect(annotationCalls).toHaveLength(1);
+  // One from the panel's own `onOpen`, one from the priming `onOpen` did before the tab was
+  // ever clicked: the tally has to be known without visiting the tab.
+  expect(annotationCalls.length).toBeGreaterThanOrEqual(1);
   expect(decodeURIComponent(annotationCalls[0])).toContain('path=笔记/长文.md');
   expect(view.containerEl.querySelector('.ark-annotation-comment')?.textContent).toBe('整页想法。');
+  await view.onClose();
+});
+
+it('learns the open-remark count without the 批注 tab ever being opened', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () =>
+    new Response(JSON.stringify({
+      note_path: '笔记/长文.md',
+      content_hash: 'abc',
+      annotations: [],
+      open_counts: { '笔记/长文.md': 4 },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  ));
+  const workspace = {
+    on: vi.fn(), offref: vi.fn(),
+    getActiveFile: () => ({ path: '笔记/长文.md' }),
+  };
+  const counts = new AnnotationOpenCounts();
+  const view = new ArkMainView({ app: { workspace, vault: { on: vi.fn(), getName: () => 'test' } } } as never, {
+    settings: { ...DEFAULT_SETTINGS, serverUrl: 'http://127.0.0.1:8650', token: 'tok' },
+    pluginViews: new PluginViews(() => DEFAULT_SETTINGS, vi.fn(), async () => new Response('', { status: 503 })),
+    annotationCounts: counts,
+    mcp: vi.fn(), rememberSession: vi.fn(),
+  } as never);
+  document.body.append(view.containerEl);
+  await view.onOpen();
+
+  // The 批注 tab was never selected: the chat request still reports this note's count, and the
+  // badge agrees with it, because both read this one cache.
+  await vi.waitFor(() => expect(counts.countFor('笔记/长文.md')).toBe(4));
+  const badge = view.containerEl.querySelector('.ark-nav-badge');
+  expect(badge?.textContent).toBe('4');
   await view.onClose();
 });

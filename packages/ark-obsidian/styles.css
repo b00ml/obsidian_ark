@@ -2430,3 +2430,139 @@ button.ark-inline-rewrite-apply:disabled {
   cursor: default;
   filter: none;
 }
+
+/* ------------------------------------------------------------ 选区轻浮条 -- */
+
+/* The bar is a child of `document.body`, not of an Ark view, so it carries its own surface: no
+   `.ark-chat-view button` reset reaches it, and Obsidian's `button:not(.clickable-icon)` rule
+   out-specifies a bare class. Hence `button.<class>` for every control (DESIGN.md §4), with an
+   explicit background/border/color because nothing else paints it.
+
+   It is `position: fixed` and placed from the selection's `getBoundingClientRect()` viewport
+   coordinates, mounted on the body so a transformed ancestor cannot hijack it
+   (docs/testing.md jsdom blind spot 2). */
+.ark-selection-bar {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: var(--layer-popover, 30);
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+  min-height: 40px;
+  padding: var(--ark-space-1);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius);
+  background: var(--ark-bg-raised);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+  font-family: var(--ark-font);
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text);
+  white-space: nowrap;
+}
+
+/* One row, four actions: height and padding stay on the 4px grid. */
+button.ark-selection-action,
+button.ark-selection-tag {
+  flex: none;
+  height: 28px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-selection-action:hover,
+button.ark-selection-tag:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* `删减` is the one-click intent, so it reads as the row's emphasised action without becoming a
+   second accent: the danger colour as text, filled only on hover. */
+button.ark-selection-action[data-action='delete'] {
+  color: var(--ark-danger);
+}
+
+button.ark-selection-action[data-action='delete']:hover {
+  border-color: var(--ark-danger);
+  background: color-mix(in srgb, var(--ark-danger) 10%, transparent);
+}
+
+/* The comment state: one textarea and its save button, still one surface. */
+.ark-selection-bar[data-shape='composer'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--ark-space-2);
+  min-height: 60px;
+  width: 320px;
+  white-space: normal;
+}
+
+.ark-selection-comment {
+  box-sizing: border-box;
+  min-width: 0;
+  height: 48px;
+  max-height: 120px;
+  padding: var(--ark-space-1) var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg);
+  color: var(--ark-text);
+  font-family: var(--ark-font);
+  font-size: var(--ark-text-sm);
+  line-height: var(--ark-leading);
+  resize: vertical;
+}
+
+button.ark-selection-save,
+button.ark-selection-cancel {
+  flex: none;
+  height: 28px;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+  cursor: pointer;
+}
+
+button.ark-selection-save:hover {
+  border-color: var(--ark-accent);
+  color: var(--ark-accent);
+}
+
+button.ark-selection-cancel {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ark-text-muted);
+}
+
+button.ark-selection-cancel:hover {
+  color: var(--ark-text);
+}
+
+/* The rewrite dialog: a fixed panel hosting the shared `InlineRewriteDialog`, whose own
+   stylesheet ships from `ark-ui`. Positioning and width only — never a second visual language. */
+.ark-selection-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: var(--layer-popover, 30);
+  top: 80px;
+  left: 50%;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+  transform: translateX(-50%);
+  border-radius: var(--ark-radius-lg);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 16%);
+  font-family: var(--ark-font);
+}

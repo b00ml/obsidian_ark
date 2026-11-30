@@ -51,6 +51,7 @@ export {
 // The tag vocabulary is exported so a host maps stored tags and intent styles through one source.
 export {
   ANNOTATION_TAGS,
+  ANNOTATION_TAG_LABELS,
   AnnotationsPanel,
   type AnnotationAnchorView,
   type AnnotationListScope,

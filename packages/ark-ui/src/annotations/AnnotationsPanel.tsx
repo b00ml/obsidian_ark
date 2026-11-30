@@ -20,7 +20,12 @@ import { StatusBadge } from '../components/StatusBadge';
 export const ANNOTATION_TAGS = ['delete', 'rewrite', 'expand', 'verify', 'idea'] as const;
 export type AnnotationTag = (typeof ANNOTATION_TAGS)[number];
 
-const TAG_LABELS: Record<AnnotationTag, string> = {
+/**
+ * The one label table for the five intents. Exported because a host renders the same
+ * vocabulary outside the panel — the selection bar's `加批注` picker — and two label tables
+ * would eventually disagree about what `delete` is called.
+ */
+export const ANNOTATION_TAG_LABELS: Record<AnnotationTag, string> = {
   delete: '删减',
   rewrite: '改文案',
   expand: '补充',
@@ -89,7 +94,7 @@ export interface AnnotationsPanelProps {
 }
 
 function tagLabel(tag: AnnotationTag): string {
-  return TAG_LABELS[tag] ?? tag;
+  return ANNOTATION_TAG_LABELS[tag] ?? tag;
 }
 
 /** The heading breadcrumb of a selection anchor; a page remark has none. */
