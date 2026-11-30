@@ -174,6 +174,45 @@ export function toAnnotationView(record: AnnotationRecord): AnnotationView {
   return view;
 }
 
+/** The body of `POST /v1/annotations/migrate`: the host renamed a note, follow it. */
+export interface MigrateAnnotationsInput {
+  fromPath: string;
+  toPath: string;
+}
+
+/** What the migrate route answers: the paths as sent, and how many remarks came along. */
+export interface MigrateAnnotationsResult {
+  from_path: string;
+  to_path: string;
+  moved: number;
+}
+
+/**
+ * Carry a note's annotations to the path the host just renamed it to.
+ *
+ * Called from the `vault.on('rename')` hook, after Obsidian has already moved the file. It
+ * creates no Git commit (ADR 0005): renaming a note is the user's own action, not an Ark
+ * operation, so the vault's history stays exactly as long as it was.
+ */
+export async function migrateAnnotations(
+  baseUrl: string,
+  token: string,
+  input: MigrateAnnotationsInput,
+): Promise<MigrateAnnotationsResult> {
+  const res = await fetch(`${base(baseUrl)}/v1/annotations/migrate`, {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify({ from_path: input.fromPath, to_path: input.toPath }),
+  });
+  if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
+  const body = (await res.json()) as Partial<MigrateAnnotationsResult>;
+  return {
+    from_path: body.from_path ?? input.fromPath,
+    to_path: body.to_path ?? input.toPath,
+    moved: body.moved ?? 0,
+  };
+}
+
 /** The number a tab badge shows: how many remarks on this note still wait for a revision. */
 export function openCount(counts: Record<string, number>, path: string | null): number {
   return path === null ? 0 : counts[path] ?? 0;

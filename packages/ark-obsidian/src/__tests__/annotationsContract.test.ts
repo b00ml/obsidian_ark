@@ -78,6 +78,22 @@ describe('annotation contract gate: routes and payloads', () => {
     expect(Object.keys(operations).sort()).toEqual(['get', 'post']);
   });
 
+  it('declares the host-rename migration route and the two paths it carries', () => {
+    const operations = snapshot.openapi.paths['/v1/annotations/migrate'] as
+      | Record<string, unknown>
+      | undefined;
+    expect(operations, 'the snapshot lost POST /v1/annotations/migrate').toBeDefined();
+    expect(Object.keys(operations ?? {})).toEqual(['post']);
+
+    const request = SCHEMAS['AnnotationMigrateRequest'];
+    expect(Object.keys(request?.properties ?? {}).sort()).toEqual(['from_path', 'to_path']);
+    expect([...(request?.required ?? [])].sort()).toEqual(['from_path', 'to_path']);
+
+    const answer = SCHEMAS['AnnotationMigrateResponse'];
+    expect(Object.keys(answer?.properties ?? {}).sort()).toEqual(['from_path', 'moved', 'to_path']);
+    expect([...(answer?.required ?? [])].sort()).toEqual(['from_path', 'moved', 'to_path']);
+  });
+
   it('keeps the list response fields this shell consumes', () => {
     const schema = SCHEMAS['AnnotationListResponse'];
     expect(schema, 'the snapshot lost AnnotationListResponse').toBeDefined();

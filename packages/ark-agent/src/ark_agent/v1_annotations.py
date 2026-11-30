@@ -12,7 +12,8 @@ Three boundaries matter here and are enforced at the route, not left to callers:
 - an unknown note is a 404 that names it, never an empty list — "no annotations" and "no such
   note" are different answers, and a host that conflates them offers an action that cannot work;
 - nothing here commits. Every write is a workspace write to the managed area, because a human's
-  review remarks must not manufacture Git commits (ADR 0005).
+  review remarks must not manufacture Git commits (ADR 0005). That includes the migrate route,
+  whose one exception upstream is that it must accept a path the host has already renamed.
 
 The export route and the panel's `复制` share one template: `ark_core.annotations.export_markdown`
 is the only place that text is assembled, so a host cannot grow a second dialect of it.
@@ -35,6 +36,8 @@ from ark_agent.contracts import (
     AnnotationFilter,
     AnnotationItem,
     AnnotationListResponse,
+    AnnotationMigrateRequest,
+    AnnotationMigrateResponse,
     AnnotationUpdateRequest,
 )
 from ark_core import annotations
@@ -51,6 +54,21 @@ def _note_rel(config: Config, path: str) -> str:
         raise HTTPException(status_code=400, detail=str(e)) from e
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"note not found: {path}")
+    return target.relative_to(config.vault.resolve()).as_posix()
+
+
+def _stored_rel(config: Config, path: str) -> str:
+    """A path the migrate route records, without requiring either note to exist yet.
+
+    The host renames the file *before* it can tell the server, so `from_path` is normally
+    already gone and `to_path` already present; requiring either to exist would make the hook
+    unusable. The path guard still applies: this route must never be a way to read or write
+    outside the vault, or into Ark's own `ark/` area.
+    """
+    try:
+        target = resolve_in_vault(config.vault, path)
+    except PathGuardError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     return target.relative_to(config.vault.resolve()).as_posix()
 
 
@@ -79,8 +97,14 @@ def _stored_envelopes(config: Config) -> list[dict[str, Any]]:
     return found
 
 
-def _item(stored: dict, note_path: str, text: str | None) -> dict:
-    """One stored annotation plus the facts that depend on the note as it is right now."""
+def _item(stored: dict, note_path: str, text: str | None, current_hash: str | None = None) -> dict:
+    """One stored annotation plus the facts that depend on the note as it is right now.
+
+    `line_range` and `drifted` are the elastic anchor's answer, computed here because only the
+    server holds the note: a drifted remark still gets a range — its section's heading, or the
+    top of the document — so `定位` always has somewhere to go, and `drifted` is what tells the
+    panel not to draw it over the user's text.
+    """
     item: dict[str, Any] = {
         "id": stored.get("id", ""),
         "note_path": note_path,
@@ -95,11 +119,13 @@ def _item(stored: dict, note_path: str, text: str | None) -> dict:
     for optional in ("resolved_at", "resolved_commit", "agent_note"):
         if stored.get(optional) is not None:
             item[optional] = stored[optional]
-    line_range = annotations.line_range(text, item["anchor"]) if text is not None else None
-    item["line_range"] = line_range
-    # Ticket 03 owns the elastic relocation and the `原文已变动` heading fallback; until then a
-    # passage the note no longer contains reads as drifted rather than silently pointing nowhere.
-    item["drifted"] = item["anchor"] is not None and line_range is None
+    placed = (
+        annotations.locate(text, item["anchor"], current_hash=current_hash)
+        if text is not None
+        else None
+    )
+    item["line_range"] = [placed.start_line, placed.end_line] if placed is not None else None
+    item["drifted"] = placed.drifted if placed is not None else False
     return item
 
 
@@ -113,13 +139,15 @@ def _item_order(item: dict) -> tuple:
 
 
 def _items_of(config: Config, note_path: str, status: AnnotationFilter) -> list[dict]:
-    """One note's remarks in order, narrowed to `status`."""
+    """One note's remarks in order, narrowed to `status`, placed against the note as it is now."""
     try:
         stored = annotations.load(config.vault, note_path)["annotations"]
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     text = _note_text(config, note_path)
-    items = [_item(entry, note_path, text) for entry in stored]
+    # One hash per note, not per annotation: relocation compares against the same bytes each time.
+    note_hash = content_hash(config.vault, note_path) if text is not None else None
+    items = [_item(entry, note_path, text, note_hash) for entry in stored]
     if status is not AnnotationFilter.ALL:
         items = [item for item in items if item["status"] == status.value]
     return sorted(items, key=_item_order)
@@ -176,12 +204,15 @@ def attach_annotation_routes(router: APIRouter, config: Config) -> None:
             if not stored_note or (note_path is not None and stored_note != note_path):
                 continue
             text = _note_text(config, stored_note)
+            # One hash per note, not per annotation: relocation compares against the same bytes
+            # for every remark on a note, and rehashing per row would read the file N times.
+            note_hash = content_hash(config.vault, stored_note) if text is not None else None
             for stored in envelope["annotations"]:
                 if not isinstance(stored, dict):
                     continue
                 if status is not AnnotationFilter.ALL and stored.get("status", "open") != status.value:
                     continue
-                selected.append(_item(stored, stored_note, text))
+                selected.append(_item(stored, stored_note, text, note_hash))
         # Stable and meaningful: the note first, then the position in it, then creation order.
         selected.sort(key=lambda item: (item["note_path"], *_item_order(item)))
         return AnnotationListResponse(
@@ -212,6 +243,31 @@ def attach_annotation_routes(router: APIRouter, config: Config) -> None:
         except ValueError as e:
             raise _translate(e) from e
         return _item(created, note_path, _note_text(config, note_path))
+
+    @router.post("/annotations/migrate", response_model=AnnotationMigrateResponse)
+    async def migrate_annotations(body: AnnotationMigrateRequest) -> dict:
+        """Carry a note's annotations to the path the host just renamed it to.
+
+        This is the `vault.on('rename')` hook's route: Obsidian's file tree renames a note and
+        the panel only then tells the server, so the two writes cannot share a transaction. The
+        call is therefore commit-free on purpose — a human renaming a file is not an Ark
+        operation (ADR 0005) — and it is safe to call when the note had no annotations at all.
+
+        Afterwards the new path lists the remarks and the old path lists nothing. A destination
+        that already has its own annotation file is a 409: two notes' review records must never
+        merge, and silently dropping either would lose work.
+        """
+        from_path = _stored_rel(config, body.from_path)
+        to_path = _stored_rel(config, body.to_path)
+        try:
+            plan = annotations.migrate(config.vault, from_path, to_path)
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+        return {
+            "from_path": from_path,
+            "to_path": to_path,
+            "moved": len(plan.payload["annotations"]) if plan.payload else 0,
+        }
 
     @router.patch("/annotations/{annotation_id}", response_model=AnnotationItem)
     async def update_annotation(annotation_id: str, body: AnnotationUpdateRequest) -> dict:

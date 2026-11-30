@@ -2,6 +2,7 @@ import { ItemView, setIcon, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { applyTheme as applyThemeToElement } from '../../ark-ui/src/index';
 import type ArkPlugin from './main';
 import { AnnotationEditorSync } from './annotationEditorHost';
+import { renameMigration } from './annotationLocate';
 import { AnnotationsView } from './annotationsView';
 import { ChatView } from './chatView';
 import { HistoryView } from './historyView';
@@ -118,11 +119,32 @@ export class ArkMainView extends ItemView {
     this.annotationEvents = [
       this.app.workspace.on('file-open', () => void this.reloadAnnotationsIfVisible()),
       this.app.workspace.on('active-leaf-change', () => void this.reloadAnnotationsIfVisible()),
-      this.app.vault.on('rename', () => void this.reloadAnnotationsIfVisible()),
+      this.app.vault.on('rename', (file, oldPath) => void this.carryAnnotations(file, oldPath)),
     ];
     this.render();
     void this.annotations.refreshCounts();
     void this.plugin.pluginViews.refresh();
+  }
+
+  /**
+   * Obsidian moved a note in its own file tree: make its annotations follow.
+   *
+   * The rename has already happened by the time this runs, so the server is told the two paths
+   * rather than asked to derive one. Only a moved `.md` file matters — folders, attachments and
+   * case-only renames carry no annotations (`renameMigration` decides, and returns null for
+   * those) — and the tab reloads afterwards so a badge or a list never keeps the old path.
+   */
+  private async carryAnnotations(
+    file: { path: string; extension?: string | null },
+    oldPath: string,
+  ): Promise<void> {
+    const rename = renameMigration(file, oldPath);
+    if (rename === null) {
+      void this.reloadAnnotationsIfVisible();
+      return;
+    }
+    await this.annotations.migrate(rename.fromPath, rename.toPath);
+    void this.reloadAnnotationsIfVisible();
   }
 
   async onClose(): Promise<void> {

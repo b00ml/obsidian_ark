@@ -21,6 +21,23 @@ NOTE = "# 长文\n\n第一段，用来做引言。\n\n## 小节\n\n需要删减�
 NOTE_PATH = "笔记/长文.md"
 
 
+def _git_log(vault) -> str:
+    """The vault's committed history, so "this call made no commit" is an observation."""
+    return subprocess.run(
+        ["git", "log", "--format=%H %s"],
+        cwd=vault,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout
+
+
+def _annotation_rel(note_path: str) -> str:
+    """Where a note's annotation file lives; hashing is the storage module's one rule."""
+    return f"ark/annotations/{hashlib.sha256(note_path.encode('utf-8')).hexdigest()[:16]}.json"
+
+
 def tool(server, name: str, arguments: dict, timeout: float = 60):
     """One tool call over the real `/mcp` transport, with the service's own token."""
 
@@ -94,6 +111,159 @@ def test_a_created_annotation_is_read_back_with_its_range_and_the_note_hash(anno
     assert item["line_range"] == [7, 7]
     assert item["drifted"] is False
     assert listed["open_counts"] == {NOTE_PATH: 1}
+
+
+# ------------------------------------------------------- elastic anchoring (ticket 03)
+
+
+def test_an_edit_elsewhere_reports_the_passage_where_it_is_now_and_does_not_drift(annotated):
+    """The user typed above the sentence: the range follows it, and nothing is marked drifted."""
+    server, created = annotated
+    _seed_note(server, "# 长文\n\n新加的一行。\n\n" + NOTE.split("\n", 2)[2])
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        listed = _list(http, path=NOTE_PATH)
+
+    (item,) = listed["annotations"]
+    assert item["id"] == created["id"]
+    assert item["line_range"] == [9, 9]
+    assert item["drifted"] is False
+
+
+def test_a_deleted_passage_drifts_to_its_heading_rather_than_pointing_nowhere(annotated):
+    """The sentence is gone: `定位` still has a place to go — its section — and says why."""
+    server, created = annotated
+    _seed_note(server, NOTE.replace("需要删减的句子。", "换成了完全不同的一句。"))
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        listed = _list(http, path=NOTE_PATH)
+
+    (item,) = listed["annotations"]
+    assert item["id"] == created["id"]
+    assert item["line_range"] == [5, 5]  # the `## 小节` heading line
+    assert item["drifted"] is True
+
+
+def test_a_deleted_passage_in_a_deleted_section_drifts_to_the_top(annotated):
+    """No passage and no section: the document start, still honestly marked as drifted."""
+    server, _ = annotated
+    _seed_note(
+        server,
+        NOTE.replace("需要删减的句子。", "换掉了。").replace("## 小节", "（这一节被删了）"),
+    )
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        listed = _list(http, path=NOTE_PATH)
+
+    (item,) = listed["annotations"]
+    assert item["line_range"] == [1, 1]
+    assert item["drifted"] is True
+
+
+# ------------------------------------------------------- migration (ticket 03)
+
+
+def test_renaming_a_note_carries_its_annotations_and_commits_nothing(annotated):
+    """The real host flow: Obsidian renames the file, *then* tells the server.
+
+    Afterwards the new path lists the remark and the old path lists nothing. The call is a
+    workspace write by design (ADR 0005): a human renaming a note is not an Ark operation, so
+    the vault's history is exactly as long as it was.
+    """
+    server, created = annotated
+    log_before = _git_log(server.vault)
+    # The host's own rename, before our hook can run — this is why the route takes two paths
+    # instead of deriving one: `from_path` is already gone by the time it is called.
+    (server.vault / "归档").mkdir(parents=True, exist_ok=True)
+    (server.vault / NOTE_PATH).replace(server.vault / "归档/长文.md")
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        answered = http.post(
+            "/v1/annotations/migrate",
+            json={"from_path": NOTE_PATH, "to_path": "归档/长文.md"},
+        )
+        moved = _list(http, path="归档/长文.md", status="all")
+        old = http.get("/v1/annotations", params={"path": NOTE_PATH})
+
+    assert answered.status_code == 200, answered.text
+    assert answered.json() == {"from_path": NOTE_PATH, "to_path": "归档/长文.md", "moved": 1}
+    assert [item["id"] for item in moved["annotations"]] == [created["id"]]
+    assert moved["annotations"][0]["note_path"] == "归档/长文.md"
+    # The old path holds nothing: its note is gone, and its annotation file went with it.
+    assert old.status_code == 404
+    assert not (server.vault / _annotation_rel(NOTE_PATH)).exists()
+    assert _git_log(server.vault) == log_before
+
+
+def test_migrating_with_the_old_note_still_in_place_leaves_nothing_under_the_old_path(annotated):
+    """The other half of "the old path returns empty": the note there simply has no remarks."""
+    server, created = annotated
+    _seed_note(server, NOTE, "归档/长文.md")
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        answered = http.post(
+            "/v1/annotations/migrate",
+            json={"from_path": NOTE_PATH, "to_path": "归档/长文.md"},
+        )
+        old = _list(http, path=NOTE_PATH, status="all")
+        moved = _list(http, path="归档/长文.md", status="all")
+
+    assert answered.status_code == 200, answered.text
+    assert old["annotations"] == []
+    assert old["open_counts"] == {}
+    assert [item["id"] for item in moved["annotations"]] == [created["id"]]
+
+
+def test_migrating_a_note_that_has_no_annotations_is_a_no_op_not_an_error(annotated):
+    """A host may call the hook after every rename without first asking whether it needs to."""
+    server, _ = annotated
+    _seed_note(server, "# 短文\n\n另一句。\n", "笔记/短文.md")
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        answered = http.post(
+            "/v1/annotations/migrate",
+            json={"from_path": "笔记/短文.md", "to_path": "归档/短文.md"},
+        )
+
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["moved"] == 0
+
+
+def test_migrating_onto_a_path_that_already_has_annotations_is_refused(annotated):
+    """Two notes' review records never merge; the refusal names the conflict."""
+    server, created = annotated
+    _seed_note(server, "# 短文\n\n另一句。\n", "笔记/短文.md")
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        _create(http, path="笔记/短文.md", scope="page", tag="idea", anchor=None, comment="短文的想法。")
+        answered = http.post(
+            "/v1/annotations/migrate",
+            json={"from_path": NOTE_PATH, "to_path": "笔记/短文.md"},
+        )
+        kept = _list(http, path=NOTE_PATH, status="all")
+
+    assert answered.status_code == 409
+    assert "annotations already exist" in answered.json()["detail"]
+    assert [item["id"] for item in kept["annotations"]] == [created["id"]]
+
+
+def test_migrating_out_of_the_vault_or_into_arks_own_area_is_refused(annotated):
+    server, _ = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        outside = http.post(
+            "/v1/annotations/migrate",
+            json={"from_path": NOTE_PATH, "to_path": "../外面.md"},
+        )
+        ark_file = http.post(
+            "/v1/annotations/migrate",
+            json={"from_path": NOTE_PATH, "to_path": "ark/annotations/x.json"},
+        )
+        blank = http.post(
+            "/v1/annotations/migrate", json={"from_path": NOTE_PATH, "to_path": "   "}
+        )
+
+    assert outside.status_code == 400
+    assert ark_file.status_code == 400
+    assert blank.status_code == 422
 
 
 def test_a_page_annotation_carries_a_comment_and_no_range(annotated):
@@ -278,6 +448,27 @@ def test_editing_a_comment_and_its_tag_is_read_back_from_the_next_listing(annota
     assert (item["comment"], item["tag"]) == ("换个说法：这句要更短。", "rewrite")
     # An edit is a hand edit: the note itself never changes.
     assert (server.vault / NOTE_PATH).read_text(encoding="utf-8") == NOTE
+
+
+def test_an_edit_answers_with_the_same_live_anchor_the_list_reports(annotated):
+    """`PATCH` renders through the same anchor rule as `GET`: drift is never edit-dependent.
+
+    A single row's answer and a listing of the same row must not disagree about where it is —
+    the panel keeps whichever it received last, so two rules would make the highlight flicker.
+    """
+    server, created = annotated
+    _seed_note(server, NOTE.replace("需要删减的句子。", "换掉了。"))
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        edited = _patch(http, created["id"], comment="原文被删了，改成补一句。", tag="expand")
+        listed = _list(http, path=NOTE_PATH)
+
+    assert edited.status_code == 200, edited.text
+    row = edited.json()
+    assert (row["line_range"], row["drifted"]) == ([5, 5], True)
+    assert (listed["annotations"][0]["line_range"], listed["annotations"][0]["drifted"]) == (
+        [5, 5],
+        True,
+    )
 
 
 def test_settling_a_remark_stamps_the_time_and_reopening_clears_it(annotated):

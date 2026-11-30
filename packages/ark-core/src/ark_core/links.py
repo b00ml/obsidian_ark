@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ark_core import contract, notes
+from ark_core import annotations, contract, notes
 from ark_core.config import Config
 from ark_core.history import commit_paths
 from ark_core.paths import PathGuardError, resolve_for_write, resolve_in_vault
@@ -248,7 +248,11 @@ def register(mcp: MCPServer, config: Config) -> None:
 
     @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
     def move(src: str, dst: str, host: str = "unknown") -> str:
-        """Move or rename a note and re-point every link to it. One git commit, so one undo restores everything."""
+        """Move or rename a note and re-point every link to it. One git commit, so one undo restores everything.
+
+        The note's review annotations move with it, in the same commit: an undo puts the note,
+        its backlinks and its annotations back together.
+        """
         try:
             src_path = resolve_for_write(config.vault, src, config.readonly)
             dst_path = resolve_for_write(config.vault, dst, config.readonly)
@@ -280,6 +284,12 @@ def register(mcp: MCPServer, config: Config) -> None:
                 continue
             rewritten[note] = updated
 
+        # The annotation file rides the same commit as the note and its backlinks (see `apply`).
+        try:
+            migration = annotations.plan_migration(config.vault, src_rel, dst_rel)
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+
         def apply() -> None:
             # Move first: if it cannot happen, no backlink has been rewritten yet.
             dst_path.parent.mkdir(parents=True, exist_ok=True)
@@ -288,9 +298,18 @@ def register(mcp: MCPServer, config: Config) -> None:
                 # The moved note's own links are rewritten too, and it now lives at dst.
                 where = dst_path if note == src_rel else root / note
                 where.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+            # The review record follows the note it reviews. Inside `apply` on purpose: the
+            # annotation file joins this commit's file set, so one undo restores the note's
+            # location, its backlinks *and* its annotations — never a half-migrated orphan.
+            migration.apply(config.vault)
 
-        commit_paths(config, host, "move", f"{src_rel} -> {dst_rel}", sorted({src_rel, dst_rel, *rewritten}), apply)
+        commit_paths(
+            config, host, "move", f"{src_rel} -> {dst_rel}",
+            sorted({src_rel, dst_rel, *rewritten, *migration.touched}), apply,
+        )
         summary = f"moved {src_rel} -> {dst_rel}; updated links in {len(rewritten)} notes"
+        if migration.touched:
+            summary += "; carried its annotations"
         if readonly_skipped:
             summary += f"; left unchanged, read-only: {', '.join(readonly_skipped)}"
         return summary
