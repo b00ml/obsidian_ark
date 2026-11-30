@@ -142,6 +142,11 @@ export interface AnnotationsPanelProps {
   annotations: readonly AnnotationView[];
   /** `page` = the current note only, `all` = every note; a vault-wide list names each path. */
   scope?: AnnotationListScope;
+  /**
+   * The one remark the host wants the reader to see right now (an editor underline was clicked).
+   * Highlighting is the panel's job because the panel is what draws rows; scrolling is the host's.
+   */
+  highlightedId?: string | null;
   /** The status the list is narrowed to; undefined hides the filter row entirely. */
   statusFilter?: AnnotationStatusFilter;
   /** Per-note open count, for the two scope tallies (`当前页 N` / `全部笔记 M`). */
@@ -205,6 +210,7 @@ function applied(annotation: AnnotationView, edit: AnnotationEdit): AnnotationVi
 export function AnnotationsPanel({
   annotations,
   scope = 'page',
+  highlightedId = null,
   statusFilter,
   openCounts,
   resolvedCount = 0,
@@ -379,6 +385,7 @@ export function AnnotationsPanel({
               key={annotation.id}
               annotation={annotation}
               scope={scope}
+              highlighted={annotation.id === highlightedId}
               editing={editingId === annotation.id}
               onStartEdit={() => setEditingId(annotation.id)}
               onCancelEdit={() => setEditingId(null)}
@@ -416,6 +423,7 @@ function totalOpen(counts: Record<string, number> | undefined): number {
 function AnnotationRow({
   annotation,
   scope,
+  highlighted,
   editing,
   onStartEdit,
   onCancelEdit,
@@ -426,6 +434,7 @@ function AnnotationRow({
 }: {
   annotation: AnnotationView;
   scope: AnnotationListScope;
+  highlighted: boolean;
   editing: boolean;
   onStartEdit: () => void;
   onCancelEdit: () => void;
@@ -447,7 +456,16 @@ function AnnotationRow({
   };
 
   return (
-    <li class="ark-annotation-row" data-status={annotation.status} data-tag={annotation.tag}>
+    <li
+      class={['ark-annotation-row', highlighted ? 'ark-annotation-row-active' : ''].filter(Boolean).join(' ')}
+      data-status={annotation.status}
+      data-tag={annotation.tag}
+      /* The host scrolls this row into view after an editor underline is clicked, so the row has
+         to be findable by the annotation it draws — the id, never its position in the list. */
+      data-annotation-id={annotation.id}
+      /* A programmatic scroll must not trap the next Tab press; the row is a landmark, not a stop. */
+      tabIndex={highlighted ? -1 : undefined}
+    >
       <div class="ark-annotation-meta">
         <StatusBadge tone={TAG_TONES[annotation.tag] ?? 'neutral'} label={tagLabel(annotation.tag)} />
         {heading !== null && <span class="ark-annotation-heading">{heading}</span>}

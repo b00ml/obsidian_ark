@@ -1,6 +1,7 @@
 import { ItemView, setIcon, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { applyTheme as applyThemeToElement } from '../../ark-ui/src/index';
 import type ArkPlugin from './main';
+import { AnnotationEditorSync } from './annotationEditorHost';
 import { AnnotationsView } from './annotationsView';
 import { ChatView } from './chatView';
 import { HistoryView } from './historyView';
@@ -20,6 +21,10 @@ export class ArkMainView extends ItemView {
   private disposePluginView?: () => void;
   private unsubscribePlugins?: () => void;
   private annotationEvents: EventRef[] = [];
+  /** Stand-in for a plugin built without an editor layer (a test double, a future shell). */
+  private fallbackEditorSync: AnnotationEditorSync | null = null;
+  /** What `onOpen` wired the underline click into; cleared by `onClose`. */
+  private openedEditorSync: AnnotationEditorSync | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -46,6 +51,13 @@ export class ArkMainView extends ItemView {
       undefined,
       plugin.annotationCounts,
     );
+    // A card's `定位` and the editor underlines are two halves of one loop: the card asks the
+    // editor to select the passage, the underline asks the panel to show the card. Both go through
+    // the plugin's one `AnnotationEditorSync`, so neither half needs its own copy of the rules.
+    this.annotations.onLocate = (annotation) => this.editorSync().locate(annotation);
+    // The tab's list is what drives the editor underlines: one load per note, read by both.
+    this.annotations.onLoaded = (notePath, annotations) =>
+      this.editorSync().adopt(notePath, annotations);
   }
 
   get chatView(): ChatView {
@@ -64,9 +76,33 @@ export class ArkMainView extends ItemView {
     return 'sparkles';
   }
 
+  /**
+   * The editor side of the annotation loop.
+   *
+   * Normally the plugin's one instance, shared with the registered CM6 extension. A view built
+   * against a plugin that has none (a test double, or a shell assembling only some tabs) gets its
+   * own, so the loop is still whole rather than half-wired. `saveSettings()` rebuilds nothing here:
+   * the sync reads settings through a getter, so there is no stale copy to replace.
+   */
+  private editorSync(): AnnotationEditorSync {
+    const provided = this.plugin.annotations;
+    if (provided) return provided;
+    this.fallbackEditorSync ??= new AnnotationEditorSync(
+      { workspace: this.app.workspace, vault: this.app.vault },
+      () => this.plugin.settings,
+    );
+    return this.fallbackEditorSync;
+  }
+
   async onOpen(): Promise<void> {
     // Plugin views offer item cards to the composer; the chat shell keeps them until the next send.
     this.plugin.pluginViews.onAttachToChat = (item) => this.chat.attachToChat(item);
+    // An underline clicked in the editor lands here: switch to 批注 and show that card. Registered
+    // only while this view is open, so a closed Ark panel cannot swallow the click.
+    this.openedEditorSync = this.editorSync();
+    this.openedEditorSync.onSelectAnnotation = (annotationId) => {
+      void this.revealAnnotation(annotationId);
+    };
     this.unsubscribePlugins = this.plugin.pluginViews.subscribe(() => {
       if (this.currentTab.startsWith('plugin:')) {
         if (!this.plugin.pluginViews.views.some(v => v.id === this.currentTab)) this.currentTab = 'chat';
@@ -93,10 +129,28 @@ export class ArkMainView extends ItemView {
     await this.chat.onClose();
     for (const ref of this.annotationEvents) this.app.workspace.offref(ref);
     this.annotationEvents = [];
+    // Clear only what onOpen installed: a plugin-owned sync keeps its own no-op default, and a
+    // closed panel must not swallow a click it can no longer act on.
+    if (this.openedEditorSync !== null) {
+      this.openedEditorSync.onSelectAnnotation = () => {};
+      this.openedEditorSync = null;
+    }
     this.disposePluginView?.();
     this.disposePluginView = undefined;
     this.unsubscribePlugins?.();
     this.unsubscribePlugins = undefined;
+  }
+
+  /**
+   * An underline was clicked: show the `批注` tab and bring that remark's card into view.
+   *
+   * The tab is switched even when the remark is not in the current list — the panel then simply
+   * has no row to highlight, which is the honest outcome for a remark resolved between the click
+   * and the load. Nothing here writes.
+   */
+  private async revealAnnotation(annotationId: string): Promise<void> {
+    this.switchTab('annotations');
+    await this.annotations.highlight(annotationId);
   }
 
   /** Only the visible tab reloads: an annotation request per note switch is already enough. */

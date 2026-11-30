@@ -573,6 +573,23 @@ function App() {
             <AnnotationsPanelDemo />
           </div>
 
+          {/* The state the editor sets: an underline was clicked, so this is the card to read.
+              It has to be visibly one of a list, not a card among cards (DESIGN.md §1). */}
+          <div class="harness-section-title">AnnotationsPanel · 从编辑器下划线跳来的高亮行</div>
+          <div class="ark-annotations-view">
+            <AnnotationsPanel
+              annotations={ANNOTATIONS}
+              scope="page"
+              highlightedId="a-20261130-bbb222"
+              activeNotePath="阅读笔记/深度工作.md"
+              onAddPage={() => {}}
+              onLocate={() => {}}
+              onToggleStatus={() => {}}
+              onDelete={() => {}}
+              onEmptyAction={() => {}}
+            />
+          </div>
+
           <div class="harness-section-title">AnnotationsPanel · 空态（唯一的空列表形态：一句说明 + 一个出口）</div>
           <div class="ark-annotations-view">
             <AnnotationsPanel
