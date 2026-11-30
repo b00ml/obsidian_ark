@@ -450,6 +450,27 @@ def test_editing_a_comment_and_its_tag_is_read_back_from_the_next_listing(annota
     assert (server.vault / NOTE_PATH).read_text(encoding="utf-8") == NOTE
 
 
+def test_an_edit_answers_with_the_same_live_anchor_the_list_reports(annotated):
+    """`PATCH` renders through the same anchor rule as `GET`: drift is never edit-dependent.
+
+    A single row's answer and a listing of the same row must not disagree about where it is —
+    the panel keeps whichever it received last, so two rules would make the highlight flicker.
+    """
+    server, created = annotated
+    _seed_note(server, NOTE.replace("需要删减的句子。", "换掉了。"))
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        edited = _patch(http, created["id"], comment="原文被删了，改成补一句。", tag="expand")
+        listed = _list(http, path=NOTE_PATH)
+
+    assert edited.status_code == 200, edited.text
+    row = edited.json()
+    assert (row["line_range"], row["drifted"]) == ([5, 5], True)
+    assert (listed["annotations"][0]["line_range"], listed["annotations"][0]["drifted"]) == (
+        [5, 5],
+        True,
+    )
+
+
 def test_settling_a_remark_stamps_the_time_and_reopening_clears_it(annotated):
     server, created = annotated
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
