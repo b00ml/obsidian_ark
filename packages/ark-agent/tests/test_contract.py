@@ -201,6 +201,10 @@ def test_every_v1_route_documents_a_response_contract(v1_app_client: TestClient)
         "GET /v1/turns/feedback",
         "GET /v1/annotations",
         "POST /v1/annotations",
+        "PATCH /v1/annotations/{annotation_id}",
+        "DELETE /v1/annotations/{annotation_id}",
+        "POST /v1/annotations/clear-resolved",
+        "GET /v1/annotations/export",
     }
     for key in documented:
         assert key in operations, f"route missing from OpenAPI: {key}"
@@ -226,6 +230,13 @@ def test_every_v1_route_documents_a_response_contract(v1_app_client: TestClient)
         "AnnotationItem",
         "AnnotationListResponse",
         "AnnotationAnchor",
+        "AnnotationFilter",
+        "AnnotationUpdateRequest",
+        "AnnotationDeleteRequest",
+        "AnnotationDeleteResponse",
+        "AnnotationClearResolvedRequest",
+        "AnnotationClearResolvedResponse",
+        "AnnotationExportResponse",
         "InlineRewriteRequest",
         "InlineRewriteResponse",
         "InlineRewriteUsage",

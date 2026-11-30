@@ -1767,6 +1767,7 @@ button.ark-session-main {
 
 .ark-annotation-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--ark-space-2);
   min-height: 28px;
@@ -1774,9 +1775,12 @@ button.ark-session-main {
 
 .ark-annotation-bar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--ark-space-1);
   margin-left: auto;
+  min-width: 0;
+  justify-content: flex-end;
 }
 
 button.ark-annotation-add {
@@ -2123,6 +2127,225 @@ button.ark-pending-action-approve:hover {
   background: var(--ark-accent);
   box-shadow: none;
   color: var(--ark-accent-text);
+}
+
+/* ------------------------------------------- AnnotationsPanel 管理面 (ticket 02) -- */
+
+/*
+ * The bar's controls, the inline editor and the prune confirmation. They live here — after the
+ * reset block above — for the reason that block documents: a bare `.ark-annotation-*` class is
+ * out-specified by Obsidian's own `button:not(.clickable-icon)` (which pins height to
+ * --input-height and paints the grey fill), and by the equal-specificity descendant reset earlier
+ * in this file. Every rule below is `button.<class>` so it wins on both counts.
+ */
+
+button.ark-annotation-copy,
+button.ark-annotation-undo,
+button.ark-annotation-clear,
+button.ark-annotation-confirm-yes,
+button.ark-annotation-confirm-no {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-copy:hover,
+button.ark-annotation-undo:hover:not(:disabled),
+button.ark-annotation-clear:hover:not(:disabled) {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* A disabled action states why it cannot run instead of disappearing: the two filters and the
+   prune sit in a fixed place, so the row never reflows as the list changes. */
+button.ark-annotation-undo:disabled,
+button.ark-annotation-clear:disabled {
+  color: var(--ark-text-faint);
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Enabled but destructive: muted until the pointer is on it, then the danger colour. It must not
+   look like the disabled state, which is why the resting colour stays muted rather than faint. */
+button.ark-annotation-clear:hover:not(:disabled) {
+  color: var(--ark-danger);
+}
+
+/* The prune's second confirmation: a question and its two answers, inline in the bar. A modal
+   for two words would interrupt a review pass for a decision this small. */
+.ark-annotation-confirm-text {
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  white-space: nowrap;
+}
+
+button.ark-annotation-confirm-yes {
+  border-color: var(--ark-border);
+  color: var(--ark-danger);
+}
+
+button.ark-annotation-confirm-yes:hover {
+  border-color: var(--ark-danger);
+  background: color-mix(in srgb, var(--ark-danger) 10%, transparent);
+  color: var(--ark-danger);
+}
+
+/* The two filter groups sit in one row on a wide panel and wrap as a block on a narrow one —
+   stacking them would read as two filters for the same list. The row owns no border: the list
+   below it is where the grouping already is. */
+.ark-annotation-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-1);
+  min-width: 0;
+}
+
+/* The inline editor. A textarea and a tag row, not a card: the row it belongs to already holds
+   the grouping, and a bordered box here would be a card inside a row (DESIGN.md §1). */
+.ark-annotation-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+  min-width: 0;
+}
+
+textarea.ark-annotation-edit-text {
+  /* `width: 100%` + padding + border must not add up to more than the column: Obsidian sets
+     `box-sizing: border-box` globally, but the harness and the standalone shell do not, and a
+     measured 320px box in a 302px sidebar column scrolls the whole panel sideways. */
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 56px;
+  padding: var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text);
+  font-family: inherit;
+  font-size: var(--ark-text-base);
+  line-height: 1.6;
+  resize: vertical;
+}
+
+textarea.ark-annotation-edit-text:focus {
+  border-color: var(--ark-accent);
+  outline: none;
+}
+
+.ark-annotation-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ark-space-1);
+}
+
+button.ark-annotation-tag {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-tag:hover {
+  border-color: var(--ark-text-faint);
+  color: var(--ark-text);
+}
+
+button.ark-annotation-tag[aria-pressed='true'],
+button.ark-annotation-tag[aria-pressed='true']:hover {
+  border-color: color-mix(in srgb, var(--ark-accent) 35%, var(--ark-border));
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg-raised));
+  color: var(--ark-text);
+}
+
+.ark-annotation-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+}
+
+button.ark-annotation-edit-save {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid color-mix(in srgb, var(--ark-accent) 35%, var(--ark-border));
+  border-radius: var(--ark-radius-sm);
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg-raised));
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-edit-save:hover:not(:disabled) {
+  border-color: var(--ark-accent);
+}
+
+button.ark-annotation-edit-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.ark-annotation-edit-cancel {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-edit-cancel:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* The row's own `编辑` joins the other secondary actions, so it shares their resting look and
+   the hover-reveal the row already owns. */
+button.ark-annotation-edit {
+  flex: none;
+  height: 20px;
+  min-height: 0;
+  padding: 0 var(--ark-space-1);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-edit:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
 }
 
 /* --------------------------------------------------- references & attachments -- */

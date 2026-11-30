@@ -1,25 +1,42 @@
 /**
- * The `批注` tab: the active note's review remarks, mounted from the shared `AnnotationsPanel`.
+ * The `批注` tab: the note's review remarks, mounted from the shared `AnnotationsPanel`.
  *
  * This shell owns exactly what the shared primitive cannot: which note is active, the HTTP
- * transport, and the prompt a whole-page remark is typed into. Everything visual is
- * `packages/ark-ui` (DESIGN.md §5: 禁止就地手搓).
+ * transport, the prompt a whole-page remark is typed into, and the replay of the panel's undo
+ * steps against the server. Everything visual is `packages/ark-ui` (DESIGN.md §5: 禁止就地手搓).
  *
  * No annotation write here creates a Git commit: `/v1/annotations` writes the managed-area file
  * directly, per ADR 0005. This tab also never touches the note's own bytes.
+ *
+ * The undo stack itself lives in the panel (it is UI bookkeeping); this shell only knows how to
+ * turn one recorded step back into transport calls, which is the half the panel must not own.
  */
 
 import { Modal, Notice } from 'obsidian';
-import type { AnnotationView } from '../../ark-ui/src/index';
+import type {
+  AnnotationEdit,
+  AnnotationStatusFilter,
+  AnnotationUndoStep,
+  AnnotationView,
+} from '../../ark-ui/src/index';
 import {
+  clearResolved,
+  copyText,
   createAnnotation,
+  deleteAnnotation,
+  exportAnnotations,
   fetchAnnotations,
+  toAnchorInput,
   toAnnotationView,
+  updateAnnotation,
   type AnnotationAnchor,
   type AnnotationListPayload,
   type AnnotationTag,
 } from './annotationsClient';
-import { mountAnnotationsPanel } from './primitiveMount';
+import {
+  annotationsPanelMount,
+  renderAnnotationsPanel,
+} from './primitiveMount';
 import type { ArkSettings } from './settings';
 import { connectionProblem } from './settings';
 
@@ -83,6 +100,14 @@ export class AnnotationsView {
    * view and highlight it. Null means "nothing to jump to" — the tab renders plainly.
    */
   private highlightId: string | null = null;
+  /** The note `highlightId` belongs to, so a note switch drops a highlight that would be stale. */
+  private highlightNote: string | null = null;
+  /** One jump is owed to the user; cleared once the row is actually scrolled to. */
+  private pendingReveal = false;
+
+  /** Which dimension the list is narrowed by; both are the panel's, persisted here per view. */
+  scope: 'page' | 'all' = 'page';
+  statusFilter: AnnotationStatusFilter = 'open';
 
   private annotations: AnnotationView[] = [];
   private openCounts: Record<string, number> = {};
@@ -130,17 +155,40 @@ export class AnnotationsView {
     await this.refresh();
   }
 
-  /** Show a new tab for a remark whose underline was clicked in the editor. */
+  /**
+   * Show a new tab for a remark whose underline was clicked in the editor.
+   *
+   * `open` is forced: an underline is only ever painted for an open remark, and the editor's click
+   * is a request to read *this* one. Naming an id the current filter hides would scroll to nothing.
+   */
   async highlight(annotationId: string): Promise<void> {
     this.highlightId = annotationId;
+    this.highlightNote = this.activePath;
+    this.pendingReveal = true;
+    if (this.scope !== 'page') this.scope = 'page';
+    if (this.statusFilter === 'resolved') this.statusFilter = 'open';
     await this.refresh();
-    this.revealHighlighted();
+  }
+
+  /** Narrow the list to one note or the whole vault; a vault-wide list is a read, not a reload. */
+  async setScope(scope: 'page' | 'all'): Promise<void> {
+    if (this.scope === scope) return;
+    this.scope = scope;
+    await this.refresh();
+  }
+
+  /** Narrow the list by status; the open counts stay whatever they were. */
+  async setStatusFilter(status: AnnotationStatusFilter): Promise<void> {
+    if (this.statusFilter === status) return;
+    this.statusFilter = status;
+    await this.refresh();
   }
 
   async refresh(): Promise<void> {
     this.problem = '';
     this.notePath = this.activePath;
-    if (this.notePath === null) {
+    const wantsNote = this.scope === 'page';
+    if (this.notePath === null && wantsNote) {
       this.annotations = [];
       this.openCounts = {};
       this.render();
@@ -149,43 +197,61 @@ export class AnnotationsView {
     }
     const settings = this.getSettings();
     try {
+      const query: Parameters<typeof fetchAnnotations>[2] = { status: this.statusFilter };
+      if (this.notePath !== null) query.path = wantsNote ? this.notePath : undefined;
       const payload: AnnotationListPayload = await fetchAnnotations(
         settings.serverUrl,
         settings.token,
-        { path: this.notePath, status: 'open' },
+        query,
       );
       this.annotations = payload.annotations.map(toAnnotationView);
-      // The badge counts every open remark on this note; the response carries the tallies, so
-      // the tab needs no second request just to paint its badge.
+      // The badge counts every open remark in scope; the response carries the tallies, so the
+      // tab needs no second request just to paint its badge.
       this.openCounts = payload.open_counts;
     } catch (error) {
       this.annotations = [];
       this.problem = connectionProblem(error, settings);
     }
     this.render();
+    this.afterLoad();
+    // Hand the list to the editor layer only when this list *is* the editor's question: one note's
+    // open remarks. A vault-wide or settled list answers a different question, and adopting it
+    // would paint another note's line numbers on this note (or drop lines the user still sees).
+    if (this.scope === 'page' && this.statusFilter === 'open') {
+      this.onLoaded(this.notePath, this.annotations);
+    }
+  }
+
+  /** Post-render bookkeeping: drop a highlight that belongs to another note, then reveal. */
+  private afterLoad(): void {
+    if (this.highlightNote !== null && this.highlightNote !== this.notePath) {
+      // The marked remark belongs to the note we just left; its row is not on screen any more.
+      this.highlightId = null;
+      this.highlightNote = null;
+      this.pendingReveal = false;
+    }
     this.revealHighlighted();
-    // Hand the list to the editor layer: the underlines and the badge must describe the same
-    // remarks, and a second request could answer differently (a write landed in between).
-    this.onLoaded(this.notePath, this.annotations);
   }
 
   /**
    * Bring the highlighted row into view (and give it focus, so a screen reader reads it).
    *
-   * Deliberately a no-op when the tab is not mounted or the remark is no longer in the list: the
-   * id may have been resolved or deleted between the click and the load, and scrolling to a row
-   * that does not exist is not an error worth reporting.
+   * Runs once per explicit jump (`pendingReveal`), not on every repaint: a write elsewhere in the
+   * panel must not yank the list back to a row the user has since scrolled away from. A no-op when
+   * the tab is unmounted or the remark is gone — the id may have been resolved or deleted between
+   * the click and the load, and that is not an error worth reporting.
    */
   private revealHighlighted(): void {
     const id = this.highlightId;
-    if (id === null) return;
+    if (id === null || !this.pendingReveal) return;
     const row = this.rowFor(id);
     if (row === null) {
-      // Keep the id: a later render (the load that is still in flight) may carry the row.
+      // Keep the pending reveal: the load that carries this row may still be in flight.
       return;
     }
     row.scrollIntoView({ block: 'nearest' });
     row.focus({ preventScroll: true });
+    this.pendingReveal = false;
   }
 
   /** The rendered row for one annotation, or null when this tab is not showing it. */
@@ -215,18 +281,22 @@ export class AnnotationsView {
     });
   }
 
-  /** Store one remark on this note and reload the list; a failure is shown, never swallowed. */
+  /**
+   * Store one remark on this note and reload the list; a failure is shown, never swallowed.
+   *
+   * Returns the created annotation so the panel can make the create undoable.
+   */
   async create(body: {
     scope: 'page' | 'selection';
     tag: AnnotationTag;
     comment?: string;
     anchor?: AnnotationAnchor | null;
-  }): Promise<void> {
+  }): Promise<AnnotationView | null> {
     if (this.notePath === null) {
       new Notice('没有打开的笔记。');
-      return;
+      return null;
     }
-    if (this.busy) return;
+    if (this.busy) return null;
     this.busy = true;
     this.problem = '';
     const settings = this.getSettings();
@@ -238,37 +308,208 @@ export class AnnotationsView {
       };
       if (body.anchor !== undefined && body.anchor !== null) input.anchor = body.anchor;
       if (body.comment !== undefined) input.comment = body.comment;
-      await createAnnotation(settings.serverUrl, settings.token, input);
+      const created = await createAnnotation(settings.serverUrl, settings.token, input);
       await this.refresh();
+      return toAnnotationView(created);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.problem = `保存失败：${message}`;
-      new Notice(this.problem);
-      this.render();
+      this.fail('保存失败', error);
+      return null;
     } finally {
       this.busy = false;
     }
   }
 
+  /** `标为已解决` / `重新打开`: flip the status through `PATCH`, then reload. */
+  async toggleStatus(annotation: AnnotationView): Promise<void> {
+    await this.mutate(
+      (settings) =>
+        updateAnnotation(settings.serverUrl, settings.token, annotation.id, {
+          path: annotation.note_path,
+          status: annotation.status === 'resolved' ? 'open' : 'resolved',
+        }),
+      '状态更新失败',
+    );
+  }
+
+  /** `编辑`: rewrite the words and/or the intent of one remark. */
+  async edit(annotation: AnnotationView, edit: AnnotationEdit): Promise<void> {
+    await this.mutate(
+      (settings) =>
+        updateAnnotation(settings.serverUrl, settings.token, annotation.id, {
+          path: annotation.note_path,
+          comment: edit.comment,
+          tag: edit.tag,
+        }),
+      '编辑失败',
+    );
+  }
+
+  /** `删除`: drop one remark; the note's file goes with its last one, by the server's own rule. */
+  async remove(annotation: AnnotationView): Promise<void> {
+    await this.mutate(
+      (settings) =>
+        deleteAnnotation(settings.serverUrl, settings.token, annotation.id, annotation.note_path),
+      '删除失败',
+    );
+  }
+
+  /** `清理已解决`: prune every settled remark on the note in front. */
+  async clearResolvedHere(): Promise<void> {
+    if (this.notePath === null) {
+      new Notice('没有打开的笔记。');
+      return;
+    }
+    const note = this.notePath;
+    await this.mutate(
+      async (settings) => {
+        const answer = await clearResolved(settings.serverUrl, settings.token, note);
+        new Notice(`清理了 ${answer.removed} 条已解决批注。`);
+        return answer;
+      },
+      '清理失败',
+    );
+  }
+
+  /**
+   * `复制`: fetch the canonical export for the note in front and put it on the clipboard.
+   *
+   * The text comes from the server, so this shell never assembles a second template of the same
+   * instructions. It always exports the *open* remarks — copying a settled list to hand to an
+   * external AI would ask it to redo work that is already done.
+   */
+  async copyExport(): Promise<void> {
+    if (this.notePath === null) {
+      new Notice('没有打开的笔记。');
+      return;
+    }
+    const settings = this.getSettings();
+    try {
+      const payload = await exportAnnotations(settings.serverUrl, settings.token, {
+        path: this.notePath,
+        status: 'open',
+      });
+      await copyText(payload.markdown);
+      new Notice(`已复制 ${payload.count} 条未解决批注。`);
+    } catch (error) {
+      this.fail('复制失败', error);
+    }
+  }
+
+  /**
+   * `↩ 撤销`: replay one recorded panel step backwards, through the same transport the forward
+   * action used. Nothing here creates a Git commit, which is why the stack can exist at all.
+   *
+   * The panel has already popped the step, so a failure only reports itself — it never leaves the
+   * stack claiming a state the disk does not have.
+   */
+  async undo(step: AnnotationUndoStep): Promise<void> {
+    const settings = this.getSettings();
+    try {
+      switch (step.kind) {
+        case 'create':
+          await deleteAnnotation(
+            settings.serverUrl,
+            settings.token,
+            step.annotation.id,
+            step.annotation.note_path,
+          );
+          break;
+        case 'delete':
+          await this.recreate(settings, step.annotation);
+          break;
+        case 'update':
+          await updateAnnotation(settings.serverUrl, settings.token, step.before.id, {
+            path: step.before.note_path,
+            comment: step.before.comment,
+            tag: step.before.tag,
+            status: step.before.status,
+          });
+          break;
+      }
+      await this.refresh();
+    } catch (error) {
+      this.fail('撤销失败', error);
+    }
+  }
+
+  /** Put a deleted remark back: its content as it was, under a fresh id (ids are not content). */
+  private async recreate(
+    settings: ArkSettings,
+    annotation: AnnotationView,
+  ): Promise<void> {
+    await createAnnotation(settings.serverUrl, settings.token, {
+      path: annotation.note_path,
+      scope: annotation.scope,
+      tag: annotation.tag,
+      anchor: toAnchorInput(annotation.anchor),
+      comment: annotation.comment,
+    });
+  }
+
+  /** One mutating call with the shared busy/progress/error handling and a reload after it. */
+  private async mutate(
+    run: (settings: ArkSettings) => Promise<unknown>,
+    label: string,
+  ): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.problem = '';
+    try {
+      await run(this.getSettings());
+      await this.refresh();
+    } catch (error) {
+      this.fail(label, error);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private fail(label: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.problem = `${label}：${message}`;
+    new Notice(this.problem);
+    this.render();
+  }
+
   private render(): void {
     const root = this.host;
     if (root === null) return;
-    root.empty();
     root.addClass('ark-annotations-view');
-    if (this.problem !== '') {
-      root.createEl('p', { text: this.problem, cls: 'mod-warning' });
+    // The panel owns hook state — its undo stack above all — so its mount node survives every
+    // rebuild. Everything else here is chrome this view throws away and redraws.
+    const panel = annotationsPanelMount(root);
+    for (const child of [...root.children]) if (child !== panel) child.remove();
+
+    const message = this.problem !== ''
+      ? this.problem
+      : this.notePath === null && this.scope === 'page'
+        ? '还没有打开的笔记。'
+        : null;
+    if (message !== null) {
+      panel.remove();
+      const para = root.createEl('p', { text: message });
+      para.addClass(this.problem !== '' ? 'mod-warning' : 'ark-annotations-idle');
       return;
     }
-    if (this.notePath === null) {
-      root.createEl('p', { text: '还没有打开的笔记。', cls: 'ark-annotations-idle' });
-      return;
-    }
-    mountAnnotationsPanel(root, {
+    if (panel.parentElement !== root) root.appendChild(panel);
+
+    renderAnnotationsPanel(panel, {
       annotations: this.annotations,
-      scope: 'page',
+      scope: this.scope,
       highlightedId: this.highlightId,
       activeNotePath: this.notePath,
+      statusFilter: this.statusFilter,
+      openCounts: this.openCounts,
+      resolvedCount: this.resolvedCount(),
       onAddPage: () => this.addPageAnnotation(),
+      onScopeChange: (scope) => void this.setScope(scope),
+      onStatusFilterChange: (status) => void this.setStatusFilter(status),
+      onToggleStatus: (annotation) => void this.toggleStatus(annotation),
+      onEdit: (annotation, edit) => void this.edit(annotation, edit),
+      onDelete: (annotation) => void this.remove(annotation),
+      onCopy: () => void this.copyExport(),
+      onClearResolved: () => void this.clearResolvedHere(),
+      onUndo: (step) => void this.undo(step),
       onEmptyAction: () => this.addPageAnnotation(),
       onLocate: (annotation) => this.locate(annotation),
     });
@@ -281,5 +522,10 @@ export class AnnotationsView {
   private locate(annotation: AnnotationView): void {
     if (this.onLocate(annotation)) return;
     new Notice(annotation.drifted === true ? '原文已变动，编辑器里找不到这段。' : '在编辑器里找不到这段原文。');
+  }
+
+  /** How many settled remarks a `清理已解决` would prune right now. */
+  private resolvedCount(): number {
+    return this.annotations.filter((annotation) => annotation.status === 'resolved').length;
   }
 }

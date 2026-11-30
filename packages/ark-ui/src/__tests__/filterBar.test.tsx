@@ -129,4 +129,46 @@ describe('FilterBar', () => {
     expect(noSearch.container.querySelector('input')).toBeNull();
     expect(segmentButtons(noSearch.container)).toHaveLength(3);
   });
+
+  it('renders a second independent group with its own name, value and handler', () => {
+    const onScopeChange = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    render(
+      <FilterBar
+        label="按状态筛选"
+        segments={[
+          { value: 'open', label: '未解决' },
+          { value: 'resolved', label: '已解决' },
+        ]}
+        activeSegment="open"
+        onSegmentChange={() => {}}
+        secondary={{
+          label: '按范围筛选',
+          segments: [
+            { value: 'page', label: '当前页', count: 2 },
+            { value: 'all', label: '全部笔记', count: 5 },
+          ],
+          activeSegment: 'page',
+          onSegmentChange: onScopeChange,
+        }}
+      />,
+      container,
+    );
+
+    const groups = [...container.querySelectorAll('[role="group"]')];
+    expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual([
+      '按状态筛选',
+      '按范围筛选',
+    ]);
+    const scopeButtons = [...groups[1].querySelectorAll('button')];
+    expect(scopeButtons.map((button) => button.textContent)).toEqual(['当前页2', '全部笔记5']);
+    expect(scopeButtons.map((button) => button.getAttribute('aria-pressed'))).toEqual([
+      'true',
+      'false',
+    ]);
+
+    scopeButtons[1].click();
+    expect(onScopeChange).toHaveBeenCalledWith('all');
+  });
 });
