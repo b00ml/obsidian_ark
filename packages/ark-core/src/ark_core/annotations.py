@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ark_core import editing
+from ark_core.history import content_hash
 
 VERSION = 1
 ANNOTATIONS_DIR = "ark/annotations"
@@ -396,6 +397,85 @@ def update(
     return current
 
 
+def set_states(
+    vault: Path,
+    note_path: str,
+    resolutions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Settle or keep several remarks in one write; answer with what changed and what was skipped.
+
+    This is the Agent's batch close-out: one revise turn resolves the remarks it applied and keeps
+    the ones it could not, writing the reason into `agent_note`. One envelope write for the whole
+    batch is what lets the caller put the annotation file into a single commit beside the note.
+
+    A resolution names an id and the status it should end in. `agent_note` is optional text for a
+    kept item ("查证不到出处，先保留"), and an explicitly blank one clears a stale note rather than
+    storing whitespace. An unknown id is reported in `skipped` and never raises: a remark may have
+    been deleted between the read and this write, and failing the batch would then also refuse the
+    remarks that are still there. Nothing is dropped from the file either way — only a status and a
+    note change.
+    """
+    rel = normalize_note_path(note_path)
+    entries = load(vault, rel)["annotations"]
+    by_id = {entry.get("id"): entry for entry in entries}
+    updated: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    changed = False
+    now = _now()
+
+    for resolution in resolutions:
+        if not isinstance(resolution, dict):
+            skipped.append({"id": "", "reason": "a resolution must be an object"})
+            continue
+        annotation_id = resolution.get("id")
+        entry = by_id.get(annotation_id) if isinstance(annotation_id, str) else None
+        if entry is None:
+            skipped.append(
+                {"id": str(annotation_id or ""), "reason": "no annotation with that id in this note"}
+            )
+            continue
+        status = resolution.get("status")
+        if status not in STATUSES:
+            skipped.append(
+                {
+                    "id": str(annotation_id),
+                    "reason": f"status must be one of {', '.join(STATUSES)}, got {status!r}",
+                }
+            )
+            continue
+        if "agent_note" in resolution:
+            note = resolution.get("agent_note")
+            if note is not None and not isinstance(note, str):
+                skipped.append({"id": str(annotation_id), "reason": "agent_note must be text or null"})
+                continue
+            text = (note or "").strip()
+            if entry.get("agent_note") != (text or None):
+                if text:
+                    entry["agent_note"] = text
+                else:
+                    entry.pop("agent_note", None)
+                changed = True
+        if entry.get("status") != status:
+            entry["status"] = status
+            if status == "resolved":
+                entry["resolved_at"] = now
+            else:
+                entry.pop("resolved_at", None)
+                entry.pop("resolved_commit", None)
+            changed = True
+        entry["updated_at"] = now
+        updated.append(dict(entry))
+
+    if changed:
+        save(vault, rel, entries)
+    return {
+        "note_path": rel,
+        "updated": updated,
+        "skipped": skipped,
+        "open_remaining": sum(1 for entry in entries if entry.get("status") == "open"),
+    }
+
+
 def remove(vault: Path, note_path: str, annotation_id: str) -> None:
     """Drop one annotation; the file itself goes when it was the last one.
 
@@ -699,6 +779,93 @@ def locate(text: str, anchor: Any, *, current_hash: str | None = None) -> Placem
             line = min((index + 1 for index in near), key=lambda n: (abs(n - hint[0]), n))
             return Placement(line, line, True)
     return Placement(1, 1, True)
+
+
+# ------------------------------------------------------------------ description
+
+#: The fields every annotation answer carries, in this order: the stored ones first, then the
+#: three facts computed against the note as it is now. One list, because `GET /v1/annotations` and
+#: the Agent's own `ark_annotations_list` must answer the same shape — a second order would let a
+#: host and the revising model disagree about which item they are looking at.
+DESCRIBED_FIELDS = (
+    "id",
+    "note_path",
+    "scope",
+    "tag",
+    "status",
+    "anchor",
+    "comment",
+    "created_at",
+    "updated_at",
+)
+
+
+def describe_entry(
+    entry: dict[str, Any],
+    note_path: str,
+    text: str | None,
+    current_hash: str | None = None,
+) -> dict[str, Any]:
+    """One stored annotation plus the facts that depend on the note as it is right now.
+
+    `line_range` and `drifted` are the elastic anchor's answer, computed here because only the
+    server holds the note: a drifted remark still gets a range — its section's heading, or the top
+    of the document — so a caller always has somewhere to look, and `drifted` is what says the
+    passage itself is gone.
+    """
+    described: dict[str, Any] = {
+        "id": entry.get("id", ""),
+        "note_path": note_path,
+        "scope": entry.get("scope", "page"),
+        "tag": entry.get("tag", "idea"),
+        "status": entry.get("status", "open"),
+        "anchor": entry.get("anchor"),
+        "comment": entry.get("comment", ""),
+        "created_at": entry.get("created_at", ""),
+        "updated_at": entry.get("updated_at", ""),
+    }
+    for optional in OPTIONAL_FIELDS:
+        if entry.get(optional) is not None:
+            described[optional] = entry[optional]
+    placed = locate(text, described["anchor"], current_hash=current_hash) if text is not None else None
+    described["line_range"] = [placed.start_line, placed.end_line] if placed is not None else None
+    described["drifted"] = placed.drifted if placed is not None else False
+    return described
+
+
+def describe_order(item: dict[str, Any]) -> tuple:
+    """Where a remark sits in its note: first the passage, then creation order.
+
+    A page remark has no position, so it sorts before the passages it is about — the whole-note
+    instruction reads first, then the line-by-line ones, which is how the export numbers them too.
+    """
+    return (item["line_range"][0] if item["line_range"] else -1, item["created_at"])
+
+
+def describe_note(vault: Path, note_path: str, *, status: str = "open") -> list[dict[str, Any]]:
+    """One note's remarks, in note order, narrowed to `status` and placed against the note now.
+
+    The one reader both the HTTP route and the Agent's `ark_annotations_list` call, so the panel
+    and the revising model are never looking at two different orders or two different ranges.
+    """
+    rel = normalize_note_path(note_path)
+    entries = load(vault, rel)["annotations"]
+    selected = entries if status == "all" else [e for e in entries if e.get("status", "open") == status]
+    if not selected:
+        return []
+    text = _note_text_of(vault, rel)
+    # One hash per note, not per annotation: relocation compares against the same bytes each time.
+    note_hash = content_hash(vault, rel) if text is not None else None
+    items = [describe_entry(entry, rel, text, note_hash) for entry in selected]
+    return sorted(items, key=describe_order)
+
+
+def _note_text_of(vault: Path, note_path: str) -> str | None:
+    """The note's text, or None when it cannot be read (an annotation file may outlive its note)."""
+    try:
+        return (vault / note_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def line_range(

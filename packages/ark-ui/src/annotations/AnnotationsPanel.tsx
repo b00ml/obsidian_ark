@@ -167,6 +167,10 @@ export interface AnnotationsPanelProps {
   onToggleStatus?: (annotation: AnnotationView) => void;
   onEdit?: (annotation: AnnotationView, edit: AnnotationEdit) => void;
   onDelete?: (annotation: AnnotationView) => void;
+  /** `一键交给 Agent 改稿`: hand every open remark on this note to a revision turn. */
+  onReviseAll?: () => void;
+  /** `单条让 Agent 改`: hand one remark to a revision turn. */
+  onReviseOne?: (annotation: AnnotationView) => void;
   /** `复制`: the host fetches the canonical export and copies it. */
   onCopy?: () => void;
   /** `清理已解决`, after the panel's own second confirmation. */
@@ -254,6 +258,8 @@ export function AnnotationsPanel({
   onToggleStatus,
   onEdit,
   onDelete,
+  onReviseAll,
+  onReviseOne,
   onCopy,
   onClearResolved,
   onUndo,
@@ -318,6 +324,22 @@ export function AnnotationsPanel({
         <button type="button" class="ark-annotation-add" onClick={addPage}>
           + 整页
         </button>
+        {onReviseAll !== undefined && (
+          /* The surface's primary action: everything open on this note, revised in one turn. */
+          <button
+            type="button"
+            class="ark-annotation-revise-all"
+            onClick={onReviseAll}
+            disabled={openHere(openCounts, activeNotePath) === 0}
+            title={
+              openHere(openCounts, activeNotePath) === 0
+                ? '这篇笔记没有未解决的批注'
+                : '把所有未解决的批注交给 Agent 改稿'
+            }
+          >
+            一键交给 Agent 改稿
+          </button>
+        )}
         {onCopy !== undefined && (
           <button type="button" class="ark-annotation-copy" onClick={onCopy}>
             复制
@@ -424,6 +446,7 @@ export function AnnotationsPanel({
               onSaveEdit={(edit) => saveEdit(annotation, edit)}
               onLocate={onLocate}
               onToggleStatus={onToggleStatus === undefined ? undefined : () => toggleStatus(annotation)}
+              onRevise={onReviseOne === undefined ? undefined : () => onReviseOne(annotation)}
               onDelete={
                 onDelete === undefined
                   ? undefined
@@ -462,6 +485,7 @@ function AnnotationRow({
   onSaveEdit,
   onLocate,
   onToggleStatus,
+  onRevise,
   onDelete,
 }: {
   annotation: AnnotationView;
@@ -473,6 +497,7 @@ function AnnotationRow({
   onSaveEdit: (edit: AnnotationEdit) => void;
   onLocate?: (annotation: AnnotationView) => void;
   onToggleStatus?: () => void;
+  onRevise?: () => void;
   onDelete?: () => void;
 }): JSX.Element {
   const heading = headingOf(annotation);
@@ -573,6 +598,16 @@ function AnnotationRow({
           <button type="button" class="ark-annotation-edit" onClick={startEdit}>
             编辑
           </button>
+          {onRevise !== undefined && !resolved && (
+            <button
+              type="button"
+              class="ark-annotation-revise"
+              onClick={onRevise}
+              title="只把这一条批注交给 Agent 改"
+            >
+              单条让 Agent 改
+            </button>
+          )}
           {onToggleStatus !== undefined && (
             <button
               type="button"

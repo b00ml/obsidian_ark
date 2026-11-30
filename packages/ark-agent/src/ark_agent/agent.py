@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 import litellm
 from mcp.server.mcpserver.exceptions import ToolError
@@ -27,7 +27,13 @@ from ark_agent.checkpoint import (
     written_paths,
 )
 from ark_agent import compaction
-from ark_agent.confirmation import LOCAL_TOOLS, needs_confirmation, PendingAction, side_effect_of
+from ark_agent import annotations_tools
+from ark_agent.confirmation import (
+    LOCAL_TOOLS,
+    needs_confirmation,
+    PendingAction,
+    side_effect_of,
+)
 from ark_agent.failover import StepExhausted, StepFailover, candidates_for
 from ark_agent.guard import DEFAULT_EMPTY_SEARCH_THRESHOLD, LoopGuard, reuse_message
 from ark_agent.history_repair import repair as repair_history
@@ -94,6 +100,47 @@ def reject_receipt(reason: str | None) -> str:
 def approval_note(reason: str) -> str:
     """The suffix appended to an approved call's receipt when the user attached a note."""
     return f"\n\n[用户批准附言]：{reason}"
+
+
+class _LocalRef:
+    """One of this process's own tools, shaped like an MCP `Tool` so `read_published` reads it.
+
+    `read_published` takes `name`/`input_schema`/`meta` off whatever it is handed, and Core's
+    `Tool` is that shape. Declaring the three members here keeps the local publisher on exactly
+    the same code path as every other registry — no second interpretation of `_meta.ark`.
+    """
+
+    __slots__ = ("name", "description", "input_schema", "meta")
+
+    def __init__(self, published: dict) -> None:
+        self.name = published["name"]
+        self.description = published["description"]
+        self.input_schema = published["input_schema"]
+        self.meta = published["meta"]
+
+
+def _local_refs(published: list[dict]) -> list[Any]:
+    """This process's own published tools as `read_published` inputs (see `_LocalRef`)."""
+    return [_LocalRef(item) for item in published]
+
+
+def pending_groups_of(workbench: dict | None) -> list[str]:
+    """Groups a workbench focus says are worth mounting before the first model request.
+
+    Today one fact: an open-note count above zero means there are review remarks waiting on the
+    note in front, so the turn is a revision and its toolset must be there from step 1. The count
+    is checked for `> 0` rather than "present": a note with no remarks is the ordinary turn this
+    toolset must cost nothing on. Any other group may declare its own signal here later.
+    """
+    if not isinstance(workbench, dict):
+        return []
+    note = workbench.get("active_note")
+    if not isinstance(note, dict):
+        return []
+    count = note.get("open_annotations_count")
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        return [annotations_tools.GROUP]
+    return []
 
 
 # How a tool call ended. "ok" and "failed" are proved; "not_run" means no call was made at all;
@@ -515,6 +562,35 @@ class Agent:
         else:
             receipt = "已清空当前任务计划。"
         return ToolOutcome(receipt, OK, event=event)
+
+    async def _run_annotations_tool(
+        self, state: TurnState, tool_name: str, arguments: dict
+    ) -> ToolOutcome:
+        """Run one of this process's annotation tools; both settle synchronously.
+
+        Neither goes through MCP: `ark_core` publishes no annotation tool at all (ADR 0005), so a
+        call is answered here, in this process. The read is a plain vault read; the write goes
+        through `history.commit_paths`.
+
+        The write is wrapped in `history.operation_scope` by hand, and that is the whole point of
+        this method being `async def` with the turn's state: Core's server binds the scope around
+        every in-process MCP call, and a local tool has no such dispatch. Without it the resolve
+        would commit on its own, and one `undo` would restore the note's text while leaving the
+        remarks settled — the exact half-done state the feature exists to prevent. Inside the
+        scope, the note's new text and the annotation file's new statuses become one snapshot.
+        """
+        if tool_name == annotations_tools.LIST_TOOL:
+            text, ok = annotations_tools.read(self.vault, arguments)
+        else:
+            with history.operation_scope(self.vault, state.op_id, host=HOST, session=self.session_id):
+                text, ok = annotations_tools.resolve(
+                    self.vault,
+                    str(arguments.get("path") or ""),
+                    arguments.get("resolutions"),
+                    config=self.config,
+                    host=HOST,
+                )
+        return ToolOutcome(text, OK if ok else FAILED)
 
     def _refresh_tool_groups(self) -> None:
         """Re-render the `tool_groups` section from what is currently mounted."""
@@ -1165,7 +1241,8 @@ class Agent:
             self._register_published(inprocess_tools.tools)
             # A link or a video id in the first message pre-mounts the group that can open it, so
             # the common "here is a URL" turn does not spend a step asking for the group first.
-            self._premount_from_signals()
+            # The workbench focus is the second signal (review remarks waiting on the open note).
+            self._premount_from_signals(state)
 
             # The standing layer is assembled server-side before the first model request, and
             # refreshed before each step so a checkpoint/undo inside the turn cannot leave a rev behind.
@@ -1478,12 +1555,21 @@ class Agent:
         external `mcp.json` server declares its own, which is never trusted: those tools are
         `external_write` under `mcp:<server>` (`ark_agent.toolsets.read_published`).
 
+        This process's own annotation tools are registered the same way, from their own
+        declaration: they are a *publisher* like any other, so membership, side effect, the group's
+        one summary line and its pre-mount keywords all come from `_meta.ark` rather than from a
+        table kept here. Their group is on-demand (`toolsets.ON_DEMAND_GROUPS`), so this costs no
+        schema on an ordinary turn.
+
         Whatever was already requested this session is re-applied here: a slash Skill is mounted
         before the tools are listed, and a group activated in an earlier turn must still be mounted
         in this one, or the Skill body in the system area would reference tools that are not offered.
         """
         self.disclosure = ToolDisclosure(self._disclosure_threshold())
         self.disclosure.register(read_published(inprocess_tools, prefix="mcp__ark-core__"))
+        # No prefix: these are this process's own names, the ones the model calls and the ones
+        # `confirmation.AGENT_TOOLS` declares. Only Core's tools carry `mcp__ark-core__`.
+        self.disclosure.register(read_published(_local_refs(annotations_tools.published()), prefix=""))
         for server_name in self.external_mcp.servers:
             self.disclosure.register(
                 read_published(
@@ -1494,19 +1580,34 @@ class Agent:
             )
         self.disclosure.activate(self.requested_groups)
 
-    def _premount_from_signals(self) -> None:
-        """Mount the groups this turn's own message points at, then re-render the summary.
+    def _premount_from_signals(self, state: TurnState) -> None:
+        """Mount the groups this turn's own message or workbench focus points at.
+
+        Two signals, both deterministic and neither a model call: what the user wrote (a URL, a
+        declared feature word, a declared regex) and what the host reported about the workbench
+        (`active_note.open_annotations_count > 0` — there are review remarks waiting on the note in
+        front, so a revision is what this turn is probably about). The workbench signal is a count
+        the host already keeps for its own badge, so asking for the toolset costs nothing extra.
 
         Runs once the published surface is known: the groups are named by the registry, never by a
         list kept here, so a signal can only mount a group that really exists this turn. Every turn
         gets the same treatment — a link pasted into the second message deserves the same head start
         as one pasted into the first.
+
+        The two signals differ in lifetime on purpose. A message signal is remembered for the
+        session (`requested_groups`), like a Skill's declared groups: the user's words stay in the
+        conversation, so a later turn may still be about them. The workbench signal is remembered
+        for this turn only — the focus itself is burn-after-read (`TurnState.workbench`), and a
+        session that once revised a note must not keep paying for that toolset on every ordinary
+        turn afterwards.
         """
-        self.disclosure.activate_for(self._current_user)
-        self.requested_groups = list(dict.fromkeys([
-            *self.requested_groups,
-            *(group for group in self.disclosure.mounted_groups() if group != contract.CORE),
-        ]))
+        message_groups = self.disclosure.activate_for(self._current_user)
+        # The workbench focus is burn-after-read, and so is the group it mounts: deliberately *not*
+        # added to `requested_groups`, which outlives the turn. A session that revised a note once
+        # must not keep paying for that toolset on every ordinary turn afterwards; the next revise
+        # turn re-mounts it from the same two signals.
+        self.disclosure.activate(pending_groups_of(state.workbench))
+        self.requested_groups = list(dict.fromkeys([*self.requested_groups, *message_groups]))
         self._refresh_tool_groups()
 
     def _sync_system_message(self, conversation: list[dict]) -> None:
@@ -1836,6 +1937,12 @@ class Agent:
             return self._run_enable_toolset(arguments)
         if tool_name == "ark_plan":
             return self._run_plan(arguments)
+        # The annotation toolset: also this process's own, but *not* meta tools — they read and
+        # write the vault, so their side effect decides what a timeout would mean. `resolve` runs
+        # through Core's `commit_paths`, which is what puts it in the turn's operation; a read has
+        # nothing to time out over, and is answered here rather than over MCP (ADR 0005).
+        if tool_name in annotations_tools.NAMES:
+            return await self._run_annotations_tool(state, tool_name, arguments)
 
         side_effect = side_effect_of(tool_name, state.contracts.get(tool_name))
         try:
@@ -2012,6 +2119,24 @@ class Agent:
                         "name": name,
                         "description": tool.description or "",
                         "parameters": tool.input_schema,
+                    },
+                }
+            )
+
+        # This process's own annotation tools. They are published like any registry's tool and
+        # filtered by the same `visible` set, so an ordinary turn (their group is on-demand and
+        # nothing activated it) spends zero schemas on them; a revision turn carries both.
+        for local in _local_refs(annotations_tools.published()):
+            name = local.name
+            if visible is not None and name not in visible:
+                continue
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": local.description,
+                        "parameters": local.input_schema,
                     },
                 }
             )

@@ -21,6 +21,8 @@ from typing import Any
 
 from ark_core import contract
 
+from ark_agent import annotations_tools
+
 DEFAULT_EXPIRY_SECONDS = 15 * 60
 
 # The agent's own built-in tools. They are published by this process, not by an MCP server, so
@@ -35,6 +37,18 @@ LOCAL_TOOLS = {
     "ark_plan": contract.contract(contract.READ, contract.CORE),
 }
 
+# The agent's other in-process tools: published by this process like the meta tools, but *not*
+# always mounted (they belong to a lazy on-demand group) and deliberately absent from
+# `LOCAL_TOOLS`, because that table is what `_parallel_batch` treats as "answers this step, so
+# never concurrent". `ark_annotations_list` is a plain `read` and must be able to run beside
+# `outline`; declaring it a meta tool would serialize it for no reason.
+INPROCESS_TOOLS = {
+    published["name"]: published["meta"] for published in annotations_tools.published()
+}
+
+#: Every tool this process answers itself, with its trusted contract.
+AGENT_TOOLS = {**LOCAL_TOOLS, **INPROCESS_TOOLS}
+
 
 def pending_expiry_seconds() -> float:
     """Pending-action lifetime; ARK_AGENT_PENDING_EXPIRY_SECONDS shortens it for tests."""
@@ -47,7 +61,7 @@ def side_effect_of(tool_name: str, contract_meta: dict[str, Any] | None) -> str:
     `contract_meta` is the tool's `_meta` as published by the trusted registry, and is None
     for an external `mcp.json` tool or for any tool that declared nothing.
     """
-    declared = contract.parse(LOCAL_TOOLS.get(tool_name) or contract_meta)
+    declared = contract.parse(AGENT_TOOLS.get(tool_name) or contract_meta)
     return declared["side_effect"] if declared else contract.EXTERNAL_WRITE
 
 

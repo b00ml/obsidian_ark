@@ -62,7 +62,16 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 function mount(props: Partial<Parameters<typeof AnnotationsPanel>[0]> = {}): {
   container: HTMLElement;
   handlers: Record<
-    'onAddPage' | 'onLocate' | 'onToggleStatus' | 'onDelete' | 'onEdit' | 'onCopy' | 'onClearResolved' | 'onUndo',
+    | 'onAddPage'
+    | 'onLocate'
+    | 'onToggleStatus'
+    | 'onDelete'
+    | 'onEdit'
+    | 'onCopy'
+    | 'onClearResolved'
+    | 'onUndo'
+    | 'onReviseAll'
+    | 'onReviseOne',
     ReturnType<typeof vi.fn>
   >;
 } {
@@ -77,6 +86,8 @@ function mount(props: Partial<Parameters<typeof AnnotationsPanel>[0]> = {}): {
     onCopy: vi.fn(),
     onClearResolved: vi.fn(),
     onUndo: vi.fn(),
+    onReviseAll: vi.fn(),
+    onReviseOne: vi.fn(),
   };
   render(
     <AnnotationsPanel
@@ -454,5 +465,77 @@ describe('AnnotationsPanel: the management surface (ticket 02)', () => {
     // The five oldest fell off the bottom; the newest is last, which is what `撤销` pops.
     expect((stack[0] as { annotation: AnnotationView }).annotation.id).toBe('a-5');
     expect((stack[19] as { annotation: AnnotationView }).annotation.id).toBe('a-24');
+  });
+});
+
+describe('AnnotationsPanel: handing the review to the Agent', () => {
+  it('offers 一键交给 Agent 改稿 with the open tally, and reports the click', () => {
+    const { container } = mount({
+      annotations: [SELECTION, PAGE],
+      openCounts: { '笔记/长文.md': 2 },
+      onReviseAll: () => {},
+    });
+
+    const button = container.querySelector('.ark-annotation-revise-all') as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    expect(button.textContent?.trim()).toBe('一键交给 Agent 改稿');
+    expect(button.getAttribute('type')).toBe('button');
+    // Two open remarks: the batch action is available.
+    expect(button.disabled).toBe(false);
+  });
+
+  it('reports the batch click to the host', () => {
+    const watched = vi.fn();
+    const { container } = mount({
+      annotations: [SELECTION],
+      openCounts: { '笔记/长文.md': 1 },
+      onReviseAll: watched,
+    });
+
+    (container.querySelector('.ark-annotation-revise-all') as HTMLButtonElement).click();
+    expect(watched).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables the batch action when nothing is open, and says why in its tooltip', () => {
+    const { container } = mount({
+      annotations: [SELECTION],
+      openCounts: { '笔记/长文.md': 0 },
+      onReviseAll: () => {},
+    });
+
+    const button = container.querySelector('.ark-annotation-revise-all') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('title')).toContain('没有未解决');
+  });
+
+  it('offers 单条让 Agent 改 on an open row and reports which remark', () => {
+    const seen: AnnotationView[] = [];
+    const { container } = mount({
+      annotations: [SELECTION],
+      onReviseOne: (annotation) => seen.push(annotation),
+    });
+
+    const row = container.querySelector('[data-annotation-id="a-20261130-aaa111"]') as HTMLElement;
+    const button = row.querySelector('.ark-annotation-revise') as HTMLButtonElement;
+    expect(button.textContent?.trim()).toBe('单条让 Agent 改');
+
+    button.click();
+    expect(seen.map((annotation) => annotation.id)).toEqual(['a-20261130-aaa111']);
+  });
+
+  it('does not offer the single-card action on a settled remark', () => {
+    const { container } = mount({
+      annotations: [{ ...SELECTION, status: 'resolved' }],
+      onReviseOne: () => {},
+    });
+
+    expect(container.querySelector('.ark-annotation-revise')).toBeNull();
+  });
+
+  it('renders neither revise action when the host wired no chat', () => {
+    const { container } = mount({ annotations: [SELECTION], openCounts: { '笔记/长文.md': 1 } });
+
+    expect(container.querySelector('.ark-annotation-revise-all')).toBeNull();
+    expect(container.querySelector('.ark-annotation-revise')).toBeNull();
   });
 });
