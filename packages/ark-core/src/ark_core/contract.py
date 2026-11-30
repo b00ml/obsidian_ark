@@ -30,7 +30,10 @@ EXTERNAL_WRITE = "external_write"
 SIDE_EFFECTS = (READ, VAULT_WRITE, EXTERNAL_WRITE)
 CORE = "core"
 #: The keys a group-level disclosure may carry, all optional except `capability`.
-DISCLOSURE_KEYS = ("capability", "keywords", "patterns")
+#: `on_demand` is the publisher saying "this group must never mount by default, not even on a
+#: vault small enough that nothing is hidden" — the choice belongs to whoever publishes the
+#: tools, so the agent never has to know a publisher by name.
+DISCLOSURE_KEYS = ("capability", "keywords", "patterns", "on_demand")
 
 
 def declaration(value: Any) -> dict[str, Any]:
@@ -56,7 +59,11 @@ def declaration(value: Any) -> dict[str, Any]:
             re.compile(pattern)
         except re.error as error:
             raise ValueError(f"disclosure.patterns has an illegal regex {pattern!r}: {error}") from None
-    return {"capability": capability.strip(), "keywords": keywords, "patterns": patterns}
+    on_demand = value.get("on_demand", False)
+    if not isinstance(on_demand, bool):
+        raise ValueError("disclosure.on_demand must be a boolean")
+    return {"capability": capability.strip(), "keywords": keywords, "patterns": patterns,
+            "on_demand": on_demand}
 
 
 def _strings(value: Any, name: str, *, required: bool) -> tuple[str, ...]:

@@ -191,6 +191,7 @@ def test_every_v1_route_documents_a_response_contract(v1_app_client: TestClient)
     documented = {
         "GET /v1/models",
         "POST /v1/models/check",
+        "POST /v1/creation/inline",
         "POST /v1/sessions/{session_id}/steer",
         "POST /v1/sessions/{session_id}/end",
         "GET /v1/sessions",
@@ -198,6 +199,13 @@ def test_every_v1_route_documents_a_response_contract(v1_app_client: TestClient)
         "PATCH /v1/sessions/{session_id}",
         "POST /v1/turns/{turn_id}/feedback",
         "GET /v1/turns/feedback",
+        "GET /v1/annotations",
+        "POST /v1/annotations",
+        "POST /v1/annotations/migrate",
+        "PATCH /v1/annotations/{annotation_id}",
+        "DELETE /v1/annotations/{annotation_id}",
+        "POST /v1/annotations/clear-resolved",
+        "GET /v1/annotations/export",
     }
     for key in documented:
         assert key in operations, f"route missing from OpenAPI: {key}"
@@ -219,8 +227,69 @@ def test_every_v1_route_documents_a_response_contract(v1_app_client: TestClient)
         "TurnFeedbackListResponse",
         "ModelsResponse",
         "ModelCheckResponse",
+        "AnnotationCreateRequest",
+        "AnnotationItem",
+        "AnnotationListResponse",
+        "AnnotationAnchor",
+        "AnnotationMigrateRequest",
+        "AnnotationMigrateResponse",
+        "AnnotationFilter",
+        "AnnotationUpdateRequest",
+        "AnnotationDeleteRequest",
+        "AnnotationDeleteResponse",
+        "AnnotationClearResolvedRequest",
+        "AnnotationClearResolvedResponse",
+        "AnnotationExportResponse",
+        "InlineRewriteRequest",
+        "InlineRewriteResponse",
+        "InlineRewriteUsage",
     ):
         assert name in components, f"response model missing from components: {name}"
+
+
+def test_annotation_payloads_bind_their_enums_into_the_single_source_contract(tmp_path, fake_model):
+    """The three annotation vocabularies exist once, in `contracts`, and the committed
+    snapshot exports them — a renamed tag or status fails the byte-equality test above."""
+    from ark_agent.contracts import AnnotationScope, AnnotationStatus, AnnotationTag
+
+    assert [str(v) for v in AnnotationScope] == ["selection", "page"]
+    assert [str(v) for v in AnnotationTag] == ["delete", "rewrite", "expand", "verify", "idea"]
+    assert [str(v) for v in AnnotationStatus] == ["open", "resolved"]
+
+    schema = client_for(make_vault(tmp_path), fake_model).app.openapi()["components"]["schemas"]
+    components = {
+        name: {str(v) for v in component.get("enum", [])}
+        for name, component in schema.items()
+        if component.get("enum")
+    }
+    assert components["AnnotationTag"] == {str(v) for v in AnnotationTag}
+    assert components["AnnotationStatus"] == {str(v) for v in AnnotationStatus}
+    assert components["AnnotationScope"] == {str(v) for v in AnnotationScope}
+
+
+def test_the_inline_rewrite_contract_pins_its_actions_enums_and_response_fields():
+    """微伴写's wire shape, read off the exported snapshot: the four actions, and a response
+    that always names the serving model so a fallback is never guessed."""
+    from ark_agent.contract_snapshot import build_snapshot
+
+    schemas = build_snapshot()["openapi"]["components"]["schemas"]
+    request = schemas["InlineRewriteRequest"]
+    assert set(request["required"]) == {"text", "action"}
+    assert set(request["properties"]) == {
+        "text",
+        "action",
+        "instruction",
+        "context_before",
+        "context_after",
+        "note_path",
+    }
+    # `action` is a $ref to the shared action enum; the enum itself names the four presets.
+    assert schemas["InlineRewriteAction"]["enum"] == ["concise", "polish", "expand", "custom"]
+
+    response = schemas["InlineRewriteResponse"]
+    assert set(response["required"]) == {"model", "rewritten"}
+    assert set(response["properties"]) == {"rewritten", "model", "fallback_from", "usage"}
+    assert set(schemas["InlineRewriteUsage"]["properties"]) == {"prompt", "completion", "total"}
 
 
 def test_snapshot_export_merges_openapi_with_all_ten_sse_events():

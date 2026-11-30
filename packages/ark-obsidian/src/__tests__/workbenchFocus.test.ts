@@ -5,6 +5,7 @@ const deps = (over: Partial<WorkbenchDeps>): WorkbenchDeps => ({
   activePath: null,
   visibleRange: null,
   selection: null,
+  openAnnotationsCount: undefined,
   ...over,
 });
 
@@ -58,8 +59,56 @@ describe('collectWorkbenchFocus', () => {
     expect(focus?.attachments).toHaveLength(1);
   });
 
-  it('omits open_annotations_count: Ark has no annotation system to fill it from', () => {
-    const wire = JSON.stringify(collectWorkbenchFocus(deps({ activePath: '笔记/A.md' }), []));
-    expect(wire).not.toContain('open_annotations_count');
+  it('carries the note’s unresolved annotation count, so the agent knows there is work left', () => {
+    const wire = collectWorkbenchFocus(
+      deps({ activePath: '笔记/A.md', openAnnotationsCount: 3 }),
+      []
+    );
+    expect(wire?.active_note?.open_annotations_count).toBe(3);
+    // The field is *on* the wire (this test used to assert the opposite, when Ark had no
+    // annotation system to fill it from).
+    expect(JSON.stringify(wire)).toContain('open_annotations_count');
+  });
+
+  it('omits the count when the shell has no tally for the note', () => {
+    // An absent count is not `0`: `- 未解决批注：0 条` would tell the agent the review is done.
+    const wire = collectWorkbenchFocus(deps({ activePath: '笔记/A.md' }), []);
+    expect(wire).toEqual({ active_note: { path: '笔记/A.md' } });
+    expect(JSON.stringify(wire)).not.toContain('open_annotations_count');
+  });
+
+  it('sends 0 when the note is open and every remark is resolved', () => {
+    // Here the shell *did* look: the note has no open remarks, and saying so is the fact.
+    const wire = collectWorkbenchFocus(
+      deps({ activePath: '笔记/A.md', openAnnotationsCount: 0 }),
+      []
+    );
+    expect(wire?.active_note?.open_annotations_count).toBe(0);
+  });
+
+  it('refuses a count that is not a non-negative integer', () => {
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const wire = collectWorkbenchFocus(
+        deps({ activePath: '笔记/A.md', openAnnotationsCount: bad }),
+        []
+      );
+      expect(JSON.stringify(wire)).not.toContain('open_annotations_count');
+    }
+  });
+
+  it('keeps the note’s own count and no previous note’s after a switch', () => {
+    const first = collectWorkbenchFocus(
+      deps({ activePath: '笔记/方案A.md', openAnnotationsCount: 4 }),
+      []
+    );
+    expect(first?.active_note?.open_annotations_count).toBe(4);
+
+    // The user switched notes; the shell re-reads the cache, which has nothing for the new path.
+    const second = collectWorkbenchFocus(
+      deps({ activePath: '笔记/方案B.md', openAnnotationsCount: 0 }),
+      []
+    );
+    expect(second?.active_note).toEqual({ path: '笔记/方案B.md', open_annotations_count: 0 });
+    expect(JSON.stringify(second)).not.toContain('方案A.md');
   });
 });

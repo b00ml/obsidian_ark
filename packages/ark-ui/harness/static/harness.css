@@ -1857,6 +1857,192 @@ button.ark-session-main {
   color: var(--ark-accent);
 }
 
+/* ----------------------------------------------------------- AnnotationsPanel -- */
+
+/* The 批注 tab's list. A flat list, deliberately: rows are grouped by alignment and whitespace,
+   never by a border or a nested card (DESIGN.md §1). Secondary actions start invisible and
+   appear on hover/focus-within; `pointer-events: none` while hidden keeps an invisible button
+   from eating a click (DESIGN.md §3). */
+.ark-annotations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+}
+
+.ark-annotation-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+  min-height: 28px;
+}
+
+.ark-annotation-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-left: auto;
+  min-width: 0;
+  justify-content: flex-end;
+}
+
+button.ark-annotation-add {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-add:hover {
+  border-color: var(--ark-accent);
+  color: var(--ark-accent);
+  background: var(--ark-bg-raised);
+}
+
+.ark-annotation-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ark-annotation-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-1);
+  min-width: 0;
+}
+
+.ark-annotation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+  min-width: 0;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+}
+
+.ark-annotation-heading,
+.ark-annotation-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A drift warning is a state, so it may wear the warning colour (DESIGN.md §2). */
+.ark-annotation-drift {
+  color: var(--ark-warn);
+}
+
+/* The quoted passage is a pointer into the note, not the note: a left rule instead of a box,
+   so it can never read as a card inside a card. */
+.ark-annotation-quote {
+  margin: 0;
+  padding-left: var(--ark-space-2);
+  border-left: 2px solid var(--ark-border);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ark-annotation-comment {
+  margin: 0;
+  color: var(--ark-text);
+  font-size: var(--ark-text-base);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ark-annotation-agent-note {
+  margin: 0;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ark-annotation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.ark-annotation-row:hover .ark-annotation-actions,
+.ark-annotation-row:focus-within .ark-annotation-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+button.ark-annotation-locate,
+button.ark-annotation-status,
+button.ark-annotation-delete {
+  flex: none;
+  height: 20px;
+  min-height: 0;
+  padding: 0 var(--ark-space-1);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-locate:hover,
+button.ark-annotation-status:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+button.ark-annotation-delete:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-danger);
+}
+
+/* The host tab's own chrome: it holds the shared panel, so it only owns scroll and padding. */
+.ark-annotations-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+  min-height: 0;
+  padding: var(--ark-space-2);
+  overflow-y: auto;
+}
+
+.ark-annotations-idle {
+  margin: 0;
+  padding: var(--ark-space-4) var(--ark-space-2);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-sm);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ark-annotation-actions {
+    transition: none;
+  }
+}
+
 .ark-settings-panel .setting-item {
   border: none;
   padding: 0;
@@ -1910,6 +2096,22 @@ button.ark-session-main {
   color: var(--text-normal);
 }
 
+/* A visible focus ring on every interactive control in our views. Individual rules below
+   (`button.ark-*`) only restate fill/height; without this block the annotation, inline-rewrite
+   and filter buttons fall back to the browser default `outline: auto 1px`, which DESIGN.md §6
+   rejects ("焦点环可见"). Declared after the resets above so it is not the reset that wins. */
+.ark-chat-view button:focus-visible,
+.ark-history button:focus-visible,
+.ark-memory button:focus-visible,
+.ark-nav button:focus-visible,
+.ark-annotations-view button:focus-visible,
+.ark-preview button:focus-visible,
+button.ark-btn:focus-visible,
+button.ark-empty-action:focus-visible {
+  outline: 2px solid var(--ark-accent);
+  outline-offset: 1px;
+}
+
 button.ark-nav-btn-active,
 button.ark-nav-btn-active:hover {
   color: var(--ark-text);
@@ -1942,6 +2144,11 @@ button.ark-send-btn--stop:hover:not(:disabled) {
 }
 
 button.ark-btn {
+  /* Restated here on purpose: the bare `.ark-btn` rule above cannot win against
+     Obsidian's own `button:not(.clickable-icon)`, which pins height to `--input-height`
+     (30px, off the 4px grid). Same trap ticket 04 measured on the inline-rewrite
+     presets; any button height declared on a bare class must be restated here. */
+  height: 28px;
   background: var(--ark-bg-raised);
   box-shadow: none;
   color: var(--ark-text);
@@ -1986,6 +2193,17 @@ button.ark-filter-danger:hover {
 button.ark-filter-chip[aria-pressed='true'] {
   background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg));
   color: var(--ark-text);
+}
+
+/* Height restated on the element-qualified selector for both chips: their authoring rules
+   (`.ark-ctx-chip`, `.ark-filter-chip`) are bare classes, so Obsidian's own
+   `button:not(.clickable-icon)` pins them to `--input-height` (30px, off the 4px grid) and the
+   container resets only fix background/colour. `min-height: 0` keeps the host floor from
+   re-inflating the box. */
+button.ark-ctx-chip,
+button.ark-filter-chip {
+  height: 24px;
+  min-height: 0;
 }
 
 button.ark-filter-danger {
@@ -2045,6 +2263,225 @@ button.ark-pending-action-approve:hover {
   background: var(--ark-accent);
   box-shadow: none;
   color: var(--ark-accent-text);
+}
+
+/* ------------------------------------------- AnnotationsPanel 管理面 (ticket 02) -- */
+
+/*
+ * The bar's controls, the inline editor and the prune confirmation. They live here — after the
+ * reset block above — for the reason that block documents: a bare `.ark-annotation-*` class is
+ * out-specified by Obsidian's own `button:not(.clickable-icon)` (which pins height to
+ * --input-height and paints the grey fill), and by the equal-specificity descendant reset earlier
+ * in this file. Every rule below is `button.<class>` so it wins on both counts.
+ */
+
+button.ark-annotation-copy,
+button.ark-annotation-undo,
+button.ark-annotation-clear,
+button.ark-annotation-confirm-yes,
+button.ark-annotation-confirm-no {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-copy:hover,
+button.ark-annotation-undo:hover:not(:disabled),
+button.ark-annotation-clear:hover:not(:disabled) {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* A disabled action states why it cannot run instead of disappearing: the two filters and the
+   prune sit in a fixed place, so the row never reflows as the list changes. */
+button.ark-annotation-undo:disabled,
+button.ark-annotation-clear:disabled {
+  color: var(--ark-text-faint);
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Enabled but destructive: muted until the pointer is on it, then the danger colour. It must not
+   look like the disabled state, which is why the resting colour stays muted rather than faint. */
+button.ark-annotation-clear:hover:not(:disabled) {
+  color: var(--ark-danger);
+}
+
+/* The prune's second confirmation: a question and its two answers, inline in the bar. A modal
+   for two words would interrupt a review pass for a decision this small. */
+.ark-annotation-confirm-text {
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  white-space: nowrap;
+}
+
+button.ark-annotation-confirm-yes {
+  border-color: var(--ark-border);
+  color: var(--ark-danger);
+}
+
+button.ark-annotation-confirm-yes:hover {
+  border-color: var(--ark-danger);
+  background: color-mix(in srgb, var(--ark-danger) 10%, transparent);
+  color: var(--ark-danger);
+}
+
+/* The two filter groups sit in one row on a wide panel and wrap as a block on a narrow one —
+   stacking them would read as two filters for the same list. The row owns no border: the list
+   below it is where the grouping already is. */
+.ark-annotation-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-1);
+  min-width: 0;
+}
+
+/* The inline editor. A textarea and a tag row, not a card: the row it belongs to already holds
+   the grouping, and a bordered box here would be a card inside a row (DESIGN.md §1). */
+.ark-annotation-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+  min-width: 0;
+}
+
+textarea.ark-annotation-edit-text {
+  /* `width: 100%` + padding + border must not add up to more than the column: Obsidian sets
+     `box-sizing: border-box` globally, but the harness and the standalone shell do not, and a
+     measured 320px box in a 302px sidebar column scrolls the whole panel sideways. */
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 56px;
+  padding: var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text);
+  font-family: inherit;
+  font-size: var(--ark-text-base);
+  line-height: 1.6;
+  resize: vertical;
+}
+
+textarea.ark-annotation-edit-text:focus {
+  border-color: var(--ark-accent);
+  outline: none;
+}
+
+.ark-annotation-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ark-space-1);
+}
+
+button.ark-annotation-tag {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-tag:hover {
+  border-color: var(--ark-text-faint);
+  color: var(--ark-text);
+}
+
+button.ark-annotation-tag[aria-pressed='true'],
+button.ark-annotation-tag[aria-pressed='true']:hover {
+  border-color: color-mix(in srgb, var(--ark-accent) 35%, var(--ark-border));
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg-raised));
+  color: var(--ark-text);
+}
+
+.ark-annotation-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+}
+
+button.ark-annotation-edit-save {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid color-mix(in srgb, var(--ark-accent) 35%, var(--ark-border));
+  border-radius: var(--ark-radius-sm);
+  background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg-raised));
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-edit-save:hover:not(:disabled) {
+  border-color: var(--ark-accent);
+}
+
+button.ark-annotation-edit-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.ark-annotation-edit-cancel {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-edit-cancel:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* The row's own `编辑` joins the other secondary actions, so it shares their resting look and
+   the hover-reveal the row already owns. */
+button.ark-annotation-edit {
+  flex: none;
+  height: 20px;
+  min-height: 0;
+  padding: 0 var(--ark-space-1);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-edit:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
 }
 
 /* --------------------------------------------------- references & attachments -- */
@@ -2139,6 +2576,558 @@ button.ark-attachment-remove:hover {
   color: var(--ark-danger);
   background: transparent;
 }
+
+/* Accent palette swatches (settings > 强调色): one-click restrained colours from
+   `ACCENT_PALETTE`, ahead of the custom picker. `button.<class>` restatement per the
+   Obsidian button-rule hygiene — the panel reset above would otherwise paint them grey. */
+.ark-accent-swatches {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-right: var(--ark-space-1);
+}
+
+button.ark-accent-swatch {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-swatch-color);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+button.ark-accent-swatch:hover {
+  border-color: var(--ark-text-muted);
+}
+
+/* The active colour is marked by the ring, mirroring `aria-pressed` — no status colour,
+   the swatch itself is the colour. */
+button.ark-accent-swatch[aria-pressed='true'] {
+  border-color: var(--ark-text);
+  outline: 1px solid var(--ark-text);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------ InlineRewriteDialog (微伴写) -- */
+
+/* The 快捷润色 dialog. A compact document, not a card in a card: one head line, the three
+   presets, the instruction box, the word-level preview and one footer row. Everything sits on
+   the 4px grid and takes its colour from tokens, so light/dark and every preset work. */
+.ark-inline-rewrite {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+  min-width: 0;
+  padding: var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius);
+  background: var(--ark-bg-raised);
+  font-size: var(--ark-text-sm);
+  color: var(--ark-text);
+}
+
+.ark-inline-rewrite-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ark-space-2);
+  min-width: 0;
+}
+
+.ark-inline-rewrite-title {
+  font-weight: 600;
+  color: var(--ark-text);
+}
+
+/* Which model answered is a footnote in mono, the same weight the panel gives every wire
+   identifier — it matters when the fast tier fell back, not while reading the suggestion. */
+.ark-inline-rewrite-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ark-font-mono);
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text-faint);
+}
+
+.ark-inline-rewrite-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  min-width: 0;
+}
+
+/* Every control here is restated as `button.<class>`, and this block sits at the END of the
+   file on purpose: Obsidian's own `button:not(.clickable-icon)` rule out-specifies a bare class,
+   and the panel-wide reset (`button` inside our views, same specificity as `button.<class>`)
+   comes earlier — so anything here would otherwise be flattened back to "no fill, muted text".
+   The harness caught both halves for real: a bare preset rule measured 30px (the host's
+   `--input-height`), and after the restatement itself the fills were still transparent until
+   the block moved below the reset (DESIGN.md §4). */
+button.ark-inline-rewrite-preset {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+button.ark-inline-rewrite-preset:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* The running ask is marked by weight and text colour, not by a second border: the pressed
+   pill is already a state, so it does not also need a fill (90:10, DESIGN.md §2). */
+button.ark-inline-rewrite-preset[aria-pressed='true'] {
+  border-color: var(--ark-text-muted);
+  color: var(--ark-text);
+  font-weight: 600;
+}
+
+.ark-inline-rewrite-instruction {
+  height: 28px;
+  min-width: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+  font-family: inherit;
+  font-size: var(--ark-text-sm);
+}
+
+/* Loading and the empty-instruction prompt are the same quiet line: neither is an error. */
+.ark-inline-rewrite-state {
+  padding: var(--ark-space-2) 0;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+}
+
+.ark-inline-rewrite-error {
+  padding: var(--ark-space-2);
+  border-radius: var(--ark-radius-sm);
+  background: color-mix(in srgb, var(--ark-danger) 8%, transparent);
+  color: var(--ark-danger);
+  font-size: var(--ark-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ark-inline-rewrite-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+}
+
+/* Cancel sits alone on the left; the two ways to keep the suggestion sit together on the
+   right, primary last, so the reading order matches the decision order. */
+button.ark-inline-rewrite-cancel {
+  height: 28px;
+  margin-right: auto;
+  padding: 0 var(--ark-space-1);
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  cursor: pointer;
+}
+
+button.ark-inline-rewrite-cancel:hover {
+  color: var(--ark-text);
+}
+
+button.ark-inline-rewrite-insert,
+button.ark-inline-rewrite-apply {
+  height: 28px;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+  cursor: pointer;
+}
+
+button.ark-inline-rewrite-insert:hover:not(:disabled) {
+  background: var(--ark-bg-sunken);
+}
+
+/* The one emphasised action on the surface. */
+button.ark-inline-rewrite-apply {
+  border-color: var(--ark-accent);
+  background: var(--ark-accent);
+  color: var(--ark-accent-text);
+}
+
+button.ark-inline-rewrite-apply:hover:not(:disabled) {
+  background: var(--ark-accent);
+  color: var(--ark-accent-text);
+  filter: brightness(1.06);
+}
+
+button.ark-inline-rewrite-insert:disabled,
+button.ark-inline-rewrite-apply:disabled {
+  border-color: var(--ark-border-soft);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-faint);
+  cursor: default;
+  filter: none;
+}
+
+/* ------------------------------------------------------------ 选区轻浮条 -- */
+
+/* The bar is a child of `document.body`, not of an Ark view, so it carries its own surface: no
+   `.ark-chat-view button` reset reaches it, and Obsidian's `button:not(.clickable-icon)` rule
+   out-specifies a bare class. Hence `button.<class>` for every control (DESIGN.md §4), with an
+   explicit background/border/color because nothing else paints it.
+
+   It is `position: fixed` and placed from the selection's `getBoundingClientRect()` viewport
+   coordinates, mounted on the body so a transformed ancestor cannot hijack it
+   (docs/testing.md jsdom blind spot 2). */
+.ark-selection-bar {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: var(--layer-popover, 30);
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+  min-height: 40px;
+  padding: var(--ark-space-1);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius);
+  background: var(--ark-bg-raised);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+  font-family: var(--ark-font);
+  font-size: var(--ark-text-xs);
+  color: var(--ark-text);
+  white-space: nowrap;
+}
+
+/* One row, four actions: height and padding stay on the 4px grid. */
+button.ark-selection-action,
+button.ark-selection-tag {
+  flex: none;
+  height: 28px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-selection-action:hover,
+button.ark-selection-tag:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* `删减` is the one-click intent, so it reads as the row's emphasised action without becoming a
+   second accent: the danger colour as text, filled only on hover. */
+button.ark-selection-action[data-action='delete'] {
+  color: var(--ark-danger);
+}
+
+button.ark-selection-action[data-action='delete']:hover {
+  border-color: var(--ark-danger);
+  background: color-mix(in srgb, var(--ark-danger) 10%, transparent);
+}
+
+/* The comment state: one textarea and its save button, still one surface. */
+.ark-selection-bar[data-shape='composer'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--ark-space-2);
+  min-height: 60px;
+  width: 320px;
+  white-space: normal;
+}
+
+.ark-selection-comment {
+  box-sizing: border-box;
+  min-width: 0;
+  height: 48px;
+  max-height: 120px;
+  padding: var(--ark-space-1) var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg);
+  color: var(--ark-text);
+  font-family: var(--ark-font);
+  font-size: var(--ark-text-sm);
+  line-height: var(--ark-leading);
+  resize: vertical;
+}
+
+button.ark-selection-save,
+button.ark-selection-cancel {
+  flex: none;
+  height: 28px;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text);
+  font-size: var(--ark-text-sm);
+  cursor: pointer;
+}
+
+button.ark-selection-save:hover {
+  border-color: var(--ark-accent);
+  color: var(--ark-accent);
+}
+
+button.ark-selection-cancel {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ark-text-muted);
+}
+
+button.ark-selection-cancel:hover {
+  color: var(--ark-text);
+}
+
+/* The rewrite dialog: a fixed panel hosting the shared `InlineRewriteDialog`, whose own
+   stylesheet ships from `ark-ui`. Positioning and width only — never a second visual language. */
+.ark-selection-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: var(--layer-popover, 30);
+  top: 80px;
+  left: 50%;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+  transform: translateX(-50%);
+  border-radius: var(--ark-radius-lg);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 16%);
+  font-family: var(--ark-font);
+}
+
+/* ------------------------------------------- inline annotation underlines -- */
+
+/*
+ * The CM6 extension (`src/annotationEditor.ts`) paints `span.ark-ann-underline.ark-ann-tag-<tag>`
+ * over the passage an open annotation points at. These rules live here, not in ark-ui, because the
+ * mark's DOM belongs to Obsidian's editor (`.cm-content`), not to a shared primitive.
+ *
+ * Two design rules shape them (DESIGN.md §2): colour marks *meaning* only, and every colour is a
+ * token. So an intent is carried by a 2px underline in a low-saturation hue — no background tint,
+ * no text colour change. The prose must stay readable as prose; six tinted highlights would turn a
+ * review of a long note into a paint chart.
+ *
+ * The five intents are the contract's vocabulary (`annotationsClient.ANNOTATION_TAGS`). `查证` is
+ * the one intent that is also a *status* — something is unverified — so it takes the warning token
+ * the panel's drift line already uses; the other four take one accent-family hue each.
+ */
+.ark-ann-underline {
+  /* Baseline decoration for any tag: quiet, present, never loud enough to fight the text. */
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+  cursor: pointer;
+}
+
+/* 删减 — pruning: the disabled-family grey. Deleting is a subtraction, not an addition. */
+.ark-ann-tag-delete {
+  text-decoration-color: var(--ark-text-faint);
+}
+
+/* 改文案 — rephrasing: the theme's own accent, the "this is being worked on" colour. */
+.ark-ann-tag-rewrite {
+  text-decoration-color: var(--ark-accent);
+}
+
+/* 补充 — adding: the success family, used for "material to put in", not for "done". */
+.ark-ann-tag-expand {
+  text-decoration-color: var(--ark-ok);
+}
+
+/* 查证 — needs verification: the warning family, the same token the drift line wears. */
+.ark-ann-tag-verify {
+  text-decoration-color: var(--ark-warn);
+}
+
+/* 想法 — a thought, not an instruction: the quietest of the five. */
+.ark-ann-tag-idea {
+  text-decoration-color: var(--ark-text-muted);
+}
+
+/* The line under a remark you are looking at in the panel: the intent colour thickened, so the
+   card and the passage stay linked without tinting either. */
+.ark-ann-underline.ark-ann-active {
+  text-decoration-thickness: 3px;
+  background: color-mix(in srgb, var(--ark-accent) 8%, transparent);
+}
+
+/* ---------------------------------------- annotation row, jumped to from the editor -- */
+
+/*
+ * Clicking an underline switches to the 批注 tab and brings that row into view. The row has to be
+ * findable in a list of identical rows, and the indication must survive a theme swap: a tinted
+ * background plus an accent left rule, no border, no card (DESIGN.md §1 — the row already sits in
+ * a flat list, a highlight is a state, not a container).
+ *
+ * `scroll-margin-block` is the other half of the jump: without it the row lands flush against the
+ * top edge and reads as clipped.
+ */
+.ark-annotation-row-active {
+  background: color-mix(in srgb, var(--ark-accent) 8%, transparent);
+  box-shadow: inset 2px 0 0 var(--ark-accent);
+  scroll-margin-block: var(--ark-space-3);
+  border-radius: var(--ark-radius-sm);
+  transition: background 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ark-annotation-row-active {
+    transition: none;
+  }
+}
+
+/* ------------------------------------- 一键交给 Agent 改稿 / 撤销本轮 (ticket 07) -- */
+
+/*
+ * Two surfaces, one rule each, both stated as `button.<class>` and both placed here — after the
+ * `button` reset block above — for the reason that block documents: Obsidian's own
+ * `button:not(.clickable-icon)` out-specifies a bare class, and the panel-wide descendant reset
+ * has the same specificity as `button.<class>` but comes earlier in this file.
+ *
+ * `一键交给 Agent 改稿` is the annotation surface's single primary action, so it is the only
+ * control in that bar with the accent fill (90:10, DESIGN.md §2). Everything else there stays
+ * quiet. It sits beside `+ 整页` rather than above the list, because both act on the whole note.
+ */
+button.ark-annotation-revise-all {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-accent);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-accent);
+  box-shadow: none;
+  color: var(--ark-accent-text);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-revise-all:hover:not(:disabled) {
+  background: var(--ark-accent);
+  color: var(--ark-accent-text);
+  filter: brightness(1.06);
+}
+
+/* Disabled states why rather than disappearing: a note with nothing open is a real, common state,
+   and a button that vanishes when the list empties makes the primary action feel unreliable. */
+button.ark-annotation-revise-all:disabled {
+  border-color: var(--ark-border-soft);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-faint);
+  cursor: default;
+  filter: none;
+}
+
+/* `单条让 Agent 改` is a row's secondary action: it lives with 编辑 / 删除, appears on hover with
+   them, and carries no fill — one accent per view is the budget. */
+button.ark-annotation-revise {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-revise:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/*
+ * The finished turn's own footer: `查看双栏 Diff` and `撤销本轮`. It hangs under the reply bubble,
+ * one quiet row, and only on a turn that committed a snapshot — the two actions are about *that*
+ * commit, so they belong to it rather than to the toolbar.
+ *
+ * Same reflow rule as the reference chips: the row must not push the reply around when it appears,
+ * so it is a flex row with a fixed 4px-grid height and no border of its own (the bubble is already
+ * a surface; a second one inside it would be a card in a card, DESIGN.md §1).
+ */
+.ark-turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+  margin-top: var(--ark-space-2);
+}
+
+button.ark-turn-actions-diff,
+button.ark-turn-actions-undo {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-turn-actions-diff:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* Reverting is destructive: muted at rest like its sibling, danger on hover so the difference
+   shows up exactly when the pointer is on it. It must never look "as safe" as the diff. */
+button.ark-turn-actions-undo:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-danger);
+}
+
+/* The diff modal's mount: the shared `SplitDiffView` owns every pixel inside it. `min-height` is
+   what keeps an empty answer from collapsing the modal to its title. */
+.ark-turn-diff {
+  min-height: 160px;
+  padding: var(--ark-space-1) 0;
+}
+
 
 /* ==== appended from ../src/tokens.css ==== */
 /*

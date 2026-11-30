@@ -25,6 +25,11 @@ export class Notice {
   }
 }
 export class TFile {}
+/**
+ * The active-note view `定位` asks the workspace for. Only the two members the shell reads are
+ * modelled: the editor it scrolls and the file it belongs to.
+ */
+export class MarkdownView {}
 /** Native form row, shaped like the real one: name/desc/control all hang off the container. */
 export class Setting {
   nameEl = document.createElement('div');
@@ -37,3 +42,9 @@ export class Setting {
 export const MarkdownRenderer = {};
 export const setIcon = () => {};
 export const requestUrl = () => { throw Error('Unexpected Obsidian HTTP request'); };
+/**
+ * `editorInfoField` is Obsidian's own editor→file `StateField`. The double only has to exist:
+ * the extension reads it from inside a real CodeMirror editor, and the plugin's `onload` (the one
+ * place it is passed along) is never driven from jsdom.
+ */
+export const editorInfoField = {};

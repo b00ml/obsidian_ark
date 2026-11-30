@@ -32,6 +32,18 @@ from ark_core import contract
 #: Hiding any of them would leave the model no way to reach what it names.
 META_TOOL_NAMES = ("ark_load_skill", "ark_enable_toolset", "ark_plan")
 
+#: The disclosure key a publisher uses to mark a group as "never mount by default": its schemas
+#: cost nothing until something asks for them, and that stays true below the disclosure threshold.
+#: Progressive disclosure alone would mount such a group on a bare vault (nothing is disclosing
+#: there), which is exactly the cost this exists to avoid.
+#:
+#: Membership is read from the registry declaration (`disclosure.on_demand`), never from a list of
+#: group names here: which group is optional is the publisher's decision, matching this module's
+#: rule that it knows no publisher's business by name. The group is still reachable by every
+#: ordinary path — `ark_enable_toolset`, a Skill's `metadata.ark_toolsets`, a declared keyword, or
+#: the caller's own explicit pre-mount — so nothing becomes unreachable.
+ON_DEMAND_KEY = "on_demand"
+
 #: Tools published by a vault with no extension and no plugin still mount in full below this.
 #: A bare vault publishes 18 Core tools plus the three local meta tools (21); adding the video and
 #: article extensions and the two bundled plugins reaches 31. The default therefore keeps a
@@ -172,8 +184,23 @@ class ToolDisclosure:
 
     @property
     def total(self) -> int:
-        """Every tool this turn could offer once all groups are mounted, local meta tools included."""
-        return len(self._tools) + len(META_TOOL_NAMES)
+        """The surface the threshold is measured against: everything but an on-demand group.
+
+        An on-demand group is never part of "what this turn would offer once everything mounts", so
+        counting it would let two annotation schemas push a bare vault over the disclosure
+        threshold and change how every *other* group mounts. That is the opposite of what they
+        exist for: they add no cost, so they add no weight either.
+        """
+        return len(self._default_tools()) + len(META_TOOL_NAMES)
+
+    def _default_tools(self) -> list[str]:
+        """Every published tool whose group mounts by default (i.e. not an on-demand group)."""
+        return [
+            name
+            for group, names in self._groups.items()
+            if not self.on_demand(group)
+            for name in names
+        ]
 
     @property
     def disclosing(self) -> bool:
@@ -184,19 +211,51 @@ class ToolDisclosure:
         """Every published group, `core` first, then the rest in registration order."""
         return sorted(self._groups, key=lambda group: (group != contract.CORE, list(self._groups).index(group)))
 
+    @property
+    def hidden_by_default(self) -> bool:
+        """Whether any published group is held back whatever the size of the surface (see above)."""
+        return any(self.on_demand(group) for group in self._groups)
+
+    def on_demand(self, group: str) -> bool:
+        """Whether `group` may only ever be mounted by being asked for.
+
+        Read from the publishing registry's own declaration (`disclosure.on_demand`), never from
+        a list of group names in this module: which of its groups is optional is the publisher's
+        call, and a second optional group must not need an agent-side edit to work.
+        """
+        for name in self._groups.get(group, []):
+            declared = self._tools[name].disclosure or {}
+            if declared.get(ON_DEMAND_KEY):
+                return True
+        return False
+
     def tools_in(self, group: str) -> list[ToolRef]:
         return [self._tools[name] for name in self._groups.get(group, [])]
 
     # --- what is mounted now ---------------------------------------------------------------
     def mounted_groups(self) -> list[str]:
-        """Groups whose schemas go to the model this step."""
+        """Groups whose schemas go to the model this step.
+
+        Below the threshold everything is mounted except an on-demand group that nothing has asked
+        for yet — its whole point is that it costs no schema until something in this turn names it.
+        """
         if not self.disclosing:
-            return self.groups()
-        return [group for group in self.groups() if group == contract.CORE or group in self._mounted]
+            return [
+                group
+                for group in self.groups()
+                if not self.on_demand(group) or group in self._mounted
+            ]
+        return [
+            group for group in self.groups() if group == contract.CORE or group in self._mounted
+        ]
 
     def visible(self) -> set[str] | None:
-        """The tool names to send as schemas, or None when disclosure is off and nothing is hidden."""
-        if not self.disclosing:
+        """The tool names to send as schemas, or None when nothing this turn hides is hidden.
+
+        None is the "send everything" answer, and it is only honest when the two ways of hiding a
+        tool agree: disclosure is off *and* no published group is on-demand.
+        """
+        if not self.disclosing and not self.hidden_by_default:
             return None
         return {name for group in self.mounted_groups() for name in self._groups[group]}
 
@@ -207,7 +266,7 @@ class ToolDisclosure:
         and a name that was never hidden is not refused on the agent's guess. This is the check
         made again at execution time, because a model can call a tool it was not just offered.
         """
-        if not self.disclosing:
+        if not self.disclosing and not self.hidden_by_default:
             return True
         tool = self._tools.get(tool_name)
         if tool is None:
@@ -272,8 +331,18 @@ class ToolDisclosure:
 
     # --- the one line per hidden group -------------------------------------------------------
     def summary_rows(self) -> list[dict[str, Any]]:
-        """One row per group whose tools are not mounted: what it is, and how many tools it holds."""
-        hidden = [group for group in self.groups() if group not in self.mounted_groups()]
+        """One row per group whose tools are not mounted: what it is, and how many tools it holds.
+
+        An on-demand group gets no row while the surface is below the threshold: a summary line is
+        itself prompt text, and "costs nothing on an ordinary turn" has to include that line. Above
+        the threshold it is summarised like any other hidden group, because there the model is
+        already reading a list of groups it could open.
+        """
+        hidden = [
+            group
+            for group in self.groups()
+            if group not in self.mounted_groups() and not (self.on_demand(group) and not self.disclosing)
+        ]
         return [
             {
                 "group": group,

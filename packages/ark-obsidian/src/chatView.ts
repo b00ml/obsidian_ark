@@ -59,6 +59,14 @@ import { sessionAge, sessionMeta, sessionTitle } from './sessionText';
 import { renderPendingAction as renderPendingActionCard } from './pendingActionCard';
 import { VERIFY_SOURCES_PROMPT, renderTurnFeedback } from './turnFeedback';
 import { collectWorkbenchFocus, type WorkbenchDeps } from './workbenchFocus';
+import type { ReviseRequest } from './annotationsView';
+import { TurnDiffModal } from './turnDiffModal';
+import {
+  REVISE_DIFF_LABEL,
+  REVISE_UNDO_LABEL,
+  reviseBubbleActions,
+  shouldRefreshAnnotations,
+} from './reviseTurn';
 
 export const CHAT_VIEW_TYPE = 'ark-chat';
 
@@ -88,6 +96,12 @@ export class ChatView extends ItemView {
   /** Item cards plugin views offered via `attachToChat`, sent once with the next message. */
   private pendingAttachments: ChatAttachment[] = [];
   private attachmentBarEl: HTMLElement | null = null;
+  /**
+   * The note this turn is revising, while a revision turn runs. Set by `startReviseTurn` and read
+   * when the turn closes: a turn that resolved remarks must refresh the `批注` tab and the editor
+   * underlines, and this is how it knows the turn was a revision even when it committed nothing.
+   */
+  private revisingNote: string | null = null;
 
   /** The connection light: one element, three words. */
   private connEl: HTMLElement | null = null;
@@ -122,6 +136,19 @@ export class ChatView extends ItemView {
     private readonly openSettings?: () => void,
     /** Remember which conversation is open, so the next launch can point at it. */
     private readonly onSessionChange?: (sessionId: string) => void,
+    /**
+     * How many remarks still wait on the note in front, from the plugin's annotation cache.
+     * Absent when the chat runs without one (its own view), in which case the focus simply
+     * carries no count rather than a wrong `0`.
+     */
+    private readonly openAnnotations?: () => number,
+    /**
+     * Something a turn did may have changed the review remarks (it committed a snapshot, or it was
+     * a revision). The shell owns the `批注` tab and the editor underlines, so it is the shell that
+     * reloads them; absent when the chat runs as its own view, in which case there is nothing to
+     * keep in sync.
+     */
+    private readonly onAnnotationsStale?: () => void,
   ) {
     super(leaf);
     this.state = initialChatState();
@@ -268,11 +295,17 @@ export class ChatView extends ItemView {
     const file = this.app.workspace.getActiveFile();
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
     const range = view ? view.editor.getVisibleRange() : null;
-    return {
+    const deps: WorkbenchDeps = {
       activePath: file?.path ?? null,
       visibleRange: range ? [range.from.line, range.to.line] : null,
       selection: view?.editor.getSelection() || null,
     };
+    // The count is read at send time from the live cache, so switching notes cannot carry the
+    // previous note's tally into this request; a chat without a cache carries no field at all.
+    if (this.openAnnotations !== undefined && deps.activePath !== null) {
+      return { ...deps, openAnnotationsCount: this.openAnnotations() };
+    }
+    return deps;
   }
 
   /**
@@ -284,6 +317,23 @@ export class ChatView extends ItemView {
     if (!item || typeof item.kind !== 'string' || item.kind.trim() === '') return;
     this.pendingAttachments.push(item);
     this.refreshAttachments();
+  }
+
+  /**
+   * `一键交给 Agent 改稿` / `单条让 Agent 改`: open a revision turn for these remarks.
+   *
+   * The message is the panel's (`AnnotationsView.revisePrompt`), so the transcript shows the user
+   * asking for exactly what the panel promised to do. `revisingNote` is the one fact this shell
+   * keeps about it: when the turn closes, it is what says "the annotation list may be stale even
+   * if nothing was committed".
+   */
+  startReviseTurn(request: ReviseRequest): void {
+    if (this.state.streaming) {
+      new Notice('这一轮还在运行：等它结束，或按停止后再交给 Agent 改稿。');
+      return;
+    }
+    this.revisingNote = request.notePath;
+    this.sendUserMessage(request.prompt);
   }
 
   /** Repaint the composer's attachment chips; an empty list collapses the bar. */
@@ -311,8 +361,7 @@ export class ChatView extends ItemView {
   }
 
   /** Pre-fill the input with an ask prompt template (called from commands). */
-  prefillAskPrompt(notePath: string): void {
-    const textarea = this.inputEl ?? this.root.querySelector<HTMLTextAreaElement>('.ark-input');
+  prefillAskPrompt(notePath: string): void {    const textarea = this.inputEl ?? this.root.querySelector<HTMLTextAreaElement>('.ark-input');
     if (textarea) {
       textarea.value = ` (regarding ${notePath})`;
       textarea.focus();
@@ -855,9 +904,95 @@ export class ChatView extends ItemView {
     this.state = stopStreaming(this.state);
     this.panel.finishTurn();
     this.attachFeedbackBar();
+    this.attachRevisionBar();
+    this.refreshAnnotationsAfterTurn();
     this.syncInputState();
     this.syncToolbar();
     this.scrollToBottom();
+  }
+
+  /**
+   * Draw `查看双栏 Diff` / `撤销本轮` under a turn that committed a snapshot — or draw nothing.
+   *
+   * Both actions are about *this turn's* snapshot, so the bar is the turn's own footer rather than
+   * the toolbar's `撤销本轮` item (which acts on whatever the latest snapshot was). A turn that
+   * wrote nothing gets no bar: two buttons that can only refuse are worse than no buttons.
+   */
+  private attachRevisionBar(): void {
+    const actions = reviseBubbleActions(this.state.lastSnapshot);
+    if (actions === null) return;
+    const slot = this.panel.attachTurnActions(this.state.messages.length - 1);
+    if (slot === null) return;
+    slot.querySelector('.ark-turn-actions-diff')?.remove();
+    slot.querySelector('.ark-turn-actions-undo')?.remove();
+    const diff = slot.createEl('button', {
+      cls: 'ark-turn-actions-diff',
+      text: REVISE_DIFF_LABEL,
+      attr: { type: 'button', title: `查看 ${actions.commit.slice(0, 8)} 的改动` },
+    });
+    diff.onclick = () => void this.showTurnDiff(actions.commit);    const undo = slot.createEl('button', {
+      cls: 'ark-turn-actions-undo',
+      text: REVISE_UNDO_LABEL,
+      attr: { type: 'button', title: '撤销这一轮的正文修改与批注核销' },
+    });
+    undo.onclick = () => void this.undoTurn(actions.commit, actions.files);
+  }
+
+  /**
+   * `查看双栏 Diff`: the snapshot's own diff, rendered by the shared `SplitDiffView`.
+   *
+   * The diff is fetched from Core's `history` tool with the commit as the filter, so the panel
+   * never prints a diff it assembled itself: what the user compares is what git recorded.
+   */
+  private async showTurnDiff(commit: string): Promise<void> {
+    new TurnDiffModal(this.app, commit, async () => {
+      const result = await this.mcpClient.history({ limit: 200, diff: true });
+      return result.text;
+    }).open();
+  }
+
+  /**
+   * `撤销本轮`: revert the turn's snapshot and refresh everything it touched.
+   *
+   * The undo is `undo(commit)` — one revert of one commit — which is why the note's text comes back
+   * verbatim *and* the remarks the turn settled are `open` again: both live in that commit. The
+   * refresh afterwards is the second half of the promise; without it the panel would keep showing
+   * the post-revision list while the editor shows the restored text.
+   */
+  private async undoTurn(commit: string, files: number): Promise<void> {
+    try {
+      const outcome = parseUndoResult(await this.mcpClient.undo({ commit }));
+      if (outcome.kind !== 'ok') {
+        new Notice(`撤销失败：${outcome.message}`);
+        return;
+      }
+      this.state = setUndoResult(this.state, { commit, files });
+      this.render();
+      this.refreshAnnotationsNow();
+      new Notice(`已撤销 ${commit}`);
+    } catch (err: any) {
+      new Notice(`撤销失败：${err.message}`);
+    }
+  }
+
+  /**
+   * After a turn ends, refresh the `批注` tab and the editor underlines when they may be stale.
+   *
+   * Two reasons, both real: the turn committed a snapshot (it may have resolved remarks), or it
+   * was a revision the user asked for (it may have decided every remark was fine). An ordinary
+   * question does neither, and must not cause a refetch — the panel would flicker on every turn.
+   */
+  private refreshAnnotationsAfterTurn(): void {
+    const committed = typeof this.state.lastSnapshot?.commit === 'string';
+    const revision = this.revisingNote !== null;
+    this.revisingNote = null;
+    if (!shouldRefreshAnnotations({ committed, revision })) return;
+    this.refreshAnnotationsNow();
+  }
+
+  /** Ask the shell to reload the annotation list and the editor underlines. */
+  private refreshAnnotationsNow(): void {
+    this.onAnnotationsStale?.();
   }
 
   /**

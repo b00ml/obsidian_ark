@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ArkMainView } from '../mainView';
+import { AnnotationOpenCounts } from '../annotationsCache';
 import { PluginViews } from '../pluginViews';
 import { DEFAULT_SETTINGS } from '../settings';
 import { Setting } from './fixtures/obsidian';
@@ -84,7 +85,9 @@ it('keeps an unsent draft and one chat lifecycle across failed plugin catalog po
     sameTextarea: view.containerEl.querySelector('textarea') === input,
     draft: input.value, timers: interval.mock.calls.length,
     workspaceListeners: workspace.on.mock.calls.length, vaultListeners: vault.on.mock.calls.length,
-  })).toEqual({ sameTextarea: true, draft: 'Unsaved thought', timers: 1, workspaceListeners: 2, vaultListeners: 1 });
+    // 4 workspace + 2 vault: the chat context bar and the 批注 tab each follow the same three
+    // events (file-open, active-leaf-change, rename), and neither may depend on the other.
+  })).toEqual({ sameTextarea: true, draft: 'Unsaved thought', timers: 1, workspaceListeners: 4, vaultListeners: 2 });
   await view.onClose();
   views.dispose();
 });
@@ -127,11 +130,83 @@ it('scrolls plugin view tabs and keeps the base tabs internally scrolling', asyn
   expect(dom.window.getComputedStyle(content()).overflowY).toBe('auto');
   expect(dom.window.getComputedStyle(content()).display).toBe('block');
 
-  for (const tab of ['chat', 'history', 'memory', 'settings']) {
+  for (const tab of ['chat', 'history', 'memory', 'settings', 'annotations']) {
     view.switchTab(tab);
     expect(content().classList.contains('ark-content-scroll')).toBe(false);
     expect(dom.window.getComputedStyle(content()).display).toBe('flex');
   }
   await view.onClose();
   views.dispose();
+});
+
+it('offers a 批注 tab that loads the active note’s annotations', async () => {
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify({
+      note_path: '笔记/长文.md',
+      content_hash: 'abc',
+      annotations: [{
+        id: 'a-1', note_path: '笔记/长文.md', scope: 'page', tag: 'idea', status: 'open',
+        anchor: null, comment: '整页想法。', created_at: 'c', updated_at: 'u', line_range: null,
+      }],
+      open_counts: { '笔记/长文.md': 1 },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }));
+  const workspace = {
+    on: vi.fn(), offref: vi.fn(),
+    getActiveFile: () => ({ path: '笔记/长文.md' }),
+  };
+  const view = new ArkMainView({ app: { workspace, vault: { on: vi.fn(), getName: () => 'test' } } } as never, {
+    settings: { ...DEFAULT_SETTINGS, serverUrl: 'http://127.0.0.1:8650', token: 'tok' },
+    pluginViews: new PluginViews(() => DEFAULT_SETTINGS, vi.fn(), async () => new Response('', { status: 503 })),
+    mcp: vi.fn(), rememberSession: vi.fn(),
+  } as never);
+  document.body.append(view.containerEl);
+  await view.onOpen();
+
+  const tab = [...view.containerEl.querySelectorAll<HTMLButtonElement>('.ark-nav-btn')]
+    .find((button) => button.textContent?.includes('批注'));
+  expect(tab, 'the nav bar has no 批注 tab').toBeDefined();
+  tab!.click();
+  await vi.waitFor(() => expect(view.containerEl.querySelector('.ark-annotation-row')).not.toBeNull());
+
+  const annotationCalls = calls.filter((url) => url.includes('/v1/annotations'));
+  // One from the panel's own `onOpen`, one from the priming `onOpen` did before the tab was
+  // ever clicked: the tally has to be known without visiting the tab.
+  expect(annotationCalls.length).toBeGreaterThanOrEqual(1);
+  expect(decodeURIComponent(annotationCalls[0])).toContain('path=笔记/长文.md');
+  expect(view.containerEl.querySelector('.ark-annotation-comment')?.textContent).toBe('整页想法。');
+  await view.onClose();
+});
+
+it('learns the open-remark count without the 批注 tab ever being opened', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () =>
+    new Response(JSON.stringify({
+      note_path: '笔记/长文.md',
+      content_hash: 'abc',
+      annotations: [],
+      open_counts: { '笔记/长文.md': 4 },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  ));
+  const workspace = {
+    on: vi.fn(), offref: vi.fn(),
+    getActiveFile: () => ({ path: '笔记/长文.md' }),
+  };
+  const counts = new AnnotationOpenCounts();
+  const view = new ArkMainView({ app: { workspace, vault: { on: vi.fn(), getName: () => 'test' } } } as never, {
+    settings: { ...DEFAULT_SETTINGS, serverUrl: 'http://127.0.0.1:8650', token: 'tok' },
+    pluginViews: new PluginViews(() => DEFAULT_SETTINGS, vi.fn(), async () => new Response('', { status: 503 })),
+    annotationCounts: counts,
+    mcp: vi.fn(), rememberSession: vi.fn(),
+  } as never);
+  document.body.append(view.containerEl);
+  await view.onOpen();
+
+  // The 批注 tab was never selected: the chat request still reports this note's count, and the
+  // badge agrees with it, because both read this one cache.
+  await vi.waitFor(() => expect(counts.countFor('笔记/长文.md')).toBe(4));
+  const badge = view.containerEl.querySelector('.ark-nav-badge');
+  expect(badge?.textContent).toBe('4');
+  await view.onClose();
 });

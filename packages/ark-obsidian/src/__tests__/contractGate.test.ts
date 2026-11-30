@@ -25,6 +25,7 @@ import {
   PROBE_CATEGORIES,
   TOOL_RESULT_STATES,
 } from '../chatClient';
+import { INLINE_REWRITE_ACTIONS } from '../inlineRewrite';
 import { ALL_TIERS } from '../tiers';
 
 /** One JSON Schema node, as far as the gate needs to see into it. */
@@ -138,6 +139,8 @@ describe('contract gate: enum vocabularies', () => {
     expect([...FAILOVER_CATEGORIES]).toEqual([
       'ok', 'auth', 'not_found', 'network', 'rate_limit', 'timeout', 'upstream', 'config', 'empty',
     ]);
+    // The 微伴写 rewrite actions (`POST /v1/creation/inline` → InlineRewriteRequest.action).
+    expect([...INLINE_REWRITE_ACTIONS]).toEqual(['concise', 'polish', 'expand', 'custom']);
   });
 
   it('matches every enum node in the snapshot against the frontend’s vocabulary', () => {
@@ -149,5 +152,68 @@ describe('contract gate: enum vocabularies', () => {
       }
       expect([...(node?.enum ?? [])].sort(), path.join('.')).toEqual([...frontend].sort());
     }
+  });
+});
+
+describe('contract gate: /v1/creation/inline (微伴写)', () => {
+  /** The two nodes that make up the rewrite route's wire, as the snapshot declares them. */
+  function inlineNodes(): { request: SchemaNode; response: SchemaNode; usage: SchemaNode; action: SchemaNode } {
+    const schemas = snapshot.openapi.components.schemas;
+    const request = schemas.InlineRewriteRequest;
+    const response = schemas.InlineRewriteResponse;
+    const usage = schemas.InlineRewriteUsage;
+    const action = schemas.InlineRewriteAction;
+    expect(request, 'the snapshot lost InlineRewriteRequest').toBeDefined();
+    expect(response, 'the snapshot lost InlineRewriteResponse').toBeDefined();
+    expect(usage, 'the snapshot lost InlineRewriteUsage').toBeDefined();
+    expect(action, 'the snapshot lost InlineRewriteAction').toBeDefined();
+    return { request: request!, response: response!, usage: usage!, action: action! };
+  }
+
+  it('the action enum is exactly the vocabulary the dialog can send', () => {
+    expect([...inlineNodes().action.enum!].sort()).toEqual([...INLINE_REWRITE_ACTIONS].sort());
+  });
+
+  it('the response always carries the text and the serving model the dialog renders', () => {
+    const { response } = inlineNodes();
+    expect([...(response.required ?? [])].sort()).toEqual(['model', 'rewritten']);
+    // Every field the frontend reads is declared: `fallback_from` and `usage` are optional on
+    // the wire, so the reader must tolerate their absence (proven in inlineRewrite.test.ts).
+    expect(Object.keys(response.properties ?? {}).sort()).toEqual([
+      'fallback_from',
+      'model',
+      'rewritten',
+      'usage',
+    ]);
+    const usage = inlineNodes().usage;
+    expect(Object.keys(usage.properties ?? {}).sort()).toEqual(['completion', 'prompt', 'total']);
+  });
+
+  it('the request declares the passage and action as required, everything else optional', () => {
+    const { request } = inlineNodes();
+    expect([...(request.required ?? [])].sort()).toEqual(['action', 'text']);
+    expect(Object.keys(request.properties ?? {}).sort()).toEqual([
+      'action',
+      'context_after',
+      'context_before',
+      'instruction',
+      'note_path',
+      'text',
+    ]);
+  });
+
+  it('a fallback tier names one of the tiers the contract knows', () => {
+    const { response } = inlineNodes();
+    // `fallback_from` is `ModelTier | null`; a `$ref` to ModelTier keeps both sides agreed on
+    // the same four names, so the frontend can drop an unknown value instead of printing it.
+    const fallback = response.properties!.fallback_from as SchemaNode & {
+      anyOf?: SchemaNode[];
+      $ref?: string;
+    };
+    const ref = fallback.$ref ?? (fallback.anyOf ?? []).find((branch) => branch.$ref)?.$ref;
+    expect(ref, 'fallback_from must reference ModelTier').toBe('#/components/schemas/ModelTier');
+    expect([...snapshot.openapi.components.schemas.ModelTier.enum!].sort()).toEqual(
+      [...ALL_TIERS].sort(),
+    );
   });
 });
