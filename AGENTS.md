@@ -18,6 +18,10 @@
 
 真实 vault（如 `E:\vibe_coding\ark-v2\accept-vault`）是**用户的数据目录**，不是代码仓库：里面常有未提交的笔记编辑，没有任何备份。只删除你明确创建的路径；`git checkout -- .`、`reset --hard`、`clean` 一律不用，它们会静默丢掉用户的改动。需要清理时先 `git status` 逐条看清楚，再只针对自己的文件下手。
 
+### Windows 文本编辑
+
+改任何含中文的源文件用 `edit`/`write` 工具；`PowerShell Set-Content` 会写 UTF-8 BOM 并可能毁掉中文（踩过两次，都是恢复重做）。控制台打印的中文乱码**不等于文件损坏**——用 `read` 工具或显式 UTF-8 解码确认后再判断。
+
 ### Evals
 
 提交前读 `docs/eval-loops.md`。门禁一条命令：`python evals/gate.py`（缺模型 key 时打印 SKIP 并退出 0，`--strict` 才算失败）。`git push` 前由钩子跑升格用例，先 `python scripts/install-git-hooks.py` 装一次。

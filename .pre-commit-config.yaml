@@ -32,6 +32,17 @@ repos:
         language: system
         pass_filenames: false
         files: ^(packages/ark-(obsidian|ui)/.*|plugins/.*)\.(ts|tsx|js|mjs)$
+      # A `<button>` styled through a bare class loses to Obsidian's own
+      # `button:not(.clickable-icon)`: height pins to 30px (off the 4px grid) and the fill is
+      # overridden. DESIGN.md §4 said so in prose and the defect still shipped three times in
+      # Spec 3a/3b (`.ark-btn`, `.ark-ctx-chip`, `.ark-filter-chip`), each caught only by a
+      # hand-run Chromium measurement. This makes it mechanical.
+      - id: button-cascade
+        name: button cascade
+        entry: python scripts/check_button_cascade.py
+        language: system
+        pass_filenames: false
+        files: ^(packages/ark-(obsidian|ui)/.*)\.(ts|tsx|css)$
       # The eval gate needs a real model; without one it prints SKIP and passes, so this never
       # blocks a push from a machine without a key. Run it by hand with --strict to be sure.
       - id: eval-gate

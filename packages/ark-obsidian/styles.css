@@ -3086,3 +3086,32 @@ button.ark-selection-tag[aria-pressed='true'] {
   justify-content: flex-end;
   margin-top: var(--ark-space-2);
 }
+
+/* ------------------------------------------------- Spec 3b retro: cascade restatements -- */
+
+/* Two buttons whose authoring rules are bare classes, so Obsidian's own
+   `button:not(.clickable-icon)` wins on height/padding/fill. `check_button_cascade.py` now gates
+   this class of defect; these are the two it found already shipped.
+
+   The context bar's current-note chip: 24px on the 4px grid, quiet until hovered. */
+button.ark-ctx-note {
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: none;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+}
+
+/* The toolbar's conversation title: a flex row that carries the whole width it is given. */
+button.ark-session-btn {
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--ark-text);
+}

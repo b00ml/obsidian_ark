@@ -8,6 +8,7 @@
 python -m uv run --all-packages --group dev python -m pytest packages -n 4
 ```
 
+- **所有 pytest 命令都在仓库根执行**。在 `packages/<pkg>` 目录里跑，pytest 会拿那个目录当 `rootdir`，`packages/ark-core/tests/...` 这类路径直接解析失败（报 `file or directory not found`）；这不是路径写错，是工作目录错了。
 - Windows PowerShell 运行前可设置 `$env:PYTHONUTF8 = '1'`，让 Python 子进程的中文 stdout 与测试端的 UTF-8 解码一致。
 - 改动一处时，将 `packages` 换成相关文件或用例。全量剖析时追加 `--durations=30`，测量已同步依赖的工作树，避免将首次下载和安装算进测试耗时。
 - 测试 ark-bili 的真实转写依赖时，额外同步可选依赖：`python -m uv sync --all-packages --group dev --extra transcribe`。不要改用 `uv sync --package ark-bili ...`：它会裁掉环境中其他 workspace 包，导致 serve 无法启动。**反过来也要注意**：不带 `--extra transcribe` 的 `uv sync` 会把转写依赖（`numpy`、`onnxruntime`、`yt-dlp` 等）从环境里移除，之后跑 ark-bili 会走"依赖不可用"的分支。改完 `pyproject.toml` 需要重新同步时，带上这个 extra。
@@ -63,8 +64,12 @@ clock.advance(minutes=1)
 ```bash
 python -m uv run --all-packages --group dev ruff check packages plugins evals
 python scripts/check_subprocess_encoding.py
+python scripts/check_preact_isolation.py
+python scripts/check_button_cascade.py
 python -m uv run --all-packages --group dev python -m pytest packages/ark-core/tests/test_docs_clean.py
 ```
+
+`check_button_cascade.py` 挡住一类只在真机上才暴露的缺陷：按钮样式写在裸类上会被 Obsidian 的 `button:not(.clickable-icon)` 盖掉（高度固定为 30px、填充被覆盖）。`DESIGN.md` §4 用文字写过这条，但 Spec 3a/3b 期间同类缺陷仍然上线三次（`.ark-btn`、`.ark-ctx-chip`、`.ark-filter-chip`），每次都是靠手跑 Chromium 量出来才发现——所以改成机器检查：裸类只要声明了 `height`/`padding`/`background` 等宿主也声明的属性，就必须有 `button.<class>` 同级重申。
 
 ruff 的规则在根 `pyproject.toml` 的 `[tool.ruff.lint]`（未用的导入和变量、重复定义、常见 bug 模式）。CI 的 `lint` 任务和 `.pre-commit-config.yaml` 跑上面两条。提交前先跑它们，比等全量测试快得多。
 
@@ -141,6 +146,8 @@ jsdom/Node 与真实 Chromium（Obsidian）行为有差距，以下模式**测�
 | `computed style` 断言 | jsdom 不展开 `overflow` 等简写 | 断言用长手属性（`overflow-y`）或类名存在性 |
 | 动态创建的输入框在挂载时一次性绑定事件 | 后创建的元素永远收不到事件 | 事件委托（容器级 click + `closest`），或在创建时逐个绑定 |
 | jsdom ≥30 的 `focus()` 会读 computed style：祖先链上任一 `display:none` 即不可聚焦，而 `@container` 覆盖不被 jsdom 计算（真实踩过：宽屏隐藏的关闭按钮在 jsdom 里恒为 `display:none`，对它断言焦点必失败） | 焦点断言落空、真机两套行为 | 焦点落点选在两种布局下都渲染的容器（如详情区挂 `tabindex="-1"`），或把焦点断言放在无 display 覆盖的元素上；容器查询内的可见性只留给真机验收 |
+| 宿主对象按需切片传递（`{ workspace }` 代替整个 `App`/`Vault`） | 依赖切片外成员的原生组件（`Modal` 读 `app.vault`、部分 `Notice` 路径）在 `open()` 里抛错，而调用方 `try` 不到——按钮表现为「按了没反应」。真实踩过：`+ 整页` 按钮因此完全失效，jsdom 因注入了 fake prompt 而全绿 | 传完整宿主对象；确实只拿得到切片时，在使用点显式探测并降级（如回退浏览器 prompt）或 `new Notice` 报告，绝不静默吞掉 |
+| 测试手写字段值，而生产端从不写该字段 | 字段在契约、测试、UI 三处都出现，唯独没有**生产者**：锚定规则的快路径、降级分支等整段逻辑成为死代码，测试却因手写「正确值」而全绿。真实踩过：`base_hash` 从未被服务端写入，锚定规则 1 在生产中永不触发 | 对每个跨层字段问「谁写它」，`grep` 写入点并确认落在真实调用路径上；测试构造值的同时要有一条**经过生产写入**的断言之 |
 
 另：前端消费的每个响应字段都必须出现在该测试文件的响应夹具中——夹具缺字段会掩盖跨层合同错配（真实踩过：`body`/`description` 错配）。
 
