@@ -17,6 +17,8 @@ from ark_agent.contracts import (
     ActionDecision,
     ArkExtensions,
     ChatCompletionRequest,
+    InlineRewriteRequest,
+    InlineRewriteResponse,
     Message,
     Model,
     ModelCheckRequest,
@@ -34,6 +36,7 @@ from ark_agent.contracts import (
     TurnFeedbackResponse,
     ark_sse_frame,
 )
+from ark_agent.inline import RewriteRefused, rewrite as inline_rewrite_outcome
 from ark_agent.sessions import SessionManager
 from ark_agent.turn_feedback import TurnFeedbackStore
 from ark_agent.usage import UsageTracker
@@ -47,6 +50,8 @@ __all__ = [
     "ActionDecision",
     "ArkExtensions",
     "ChatCompletionRequest",
+    "InlineRewriteRequest",
+    "InlineRewriteResponse",
     "Message",
     "Model",
     "ModelCheckRequest",
@@ -58,6 +63,12 @@ __all__ = [
     "create_router",
     "sse_stream",
 ]
+
+#: The budget scope an inline rewrite is charged to. 微伴写 has no conversation of its own —
+#: that is the point of it — so its spend accumulates against one named scope instead of
+#: disappearing or being charged to whichever session happened to be open. A configured
+#: `[budget.agent] session_tokens` therefore still caps repeated rewrites.
+INLINE_BUDGET_SCOPE = "inline-rewrite"
 
 
 async def sse_stream(events: AsyncIterator[dict]) -> AsyncIterator[str]:
@@ -140,6 +151,32 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
             }
         result = await probe_model(target_model, target_base)
         return result.as_dict()
+
+    @router.post("/creation/inline", response_model=InlineRewriteResponse)
+    async def inline_rewrite(body: InlineRewriteRequest) -> InlineRewriteResponse:
+        """Rewrite one selected passage, fast, with no conversation attached (微伴写).
+
+        The whole governance story for this route is in `ark_agent.inline`: the `fast` tier
+        with its transparent fallback to `chat`, the budget gate that refuses before the
+        model is called, the `<think>` purge, and the metering. What matters here is what the
+        route does *not* do — it does not reach the session manager, so no session record,
+        no turn and no running buffer is created or touched by an inline rewrite.
+        """
+        try:
+            outcome = await inline_rewrite_outcome(
+                body,
+                config=config,
+                tracker=usage_tracker,
+                session_id=INLINE_BUDGET_SCOPE,
+            )
+        except RewriteRefused as refusal:
+            raise HTTPException(status_code=refusal.status, detail=refusal.message) from refusal
+        return InlineRewriteResponse(
+            rewritten=outcome.rewritten,
+            model=outcome.model,
+            fallback_from=outcome.fallback_from,
+            usage=outcome.usage,
+        )
 
     @router.post("/chat/completions")
     async def chat_completions(request_body: ChatCompletionRequest, raw_request: Request):
