@@ -364,6 +364,86 @@ class AnnotationMigrateResponse(BaseModel):
     moved: int
 
 
+class AnnotationFilter(StrEnum):
+    """The status a list or an export is narrowed to. `all` is a query value, never stored:
+    a status is `open` or `resolved`, and asking for `all` is asking for both."""
+
+    OPEN = "open"
+    RESOLVED = "resolved"
+    ALL = "all"
+
+
+class AnnotationUpdateRequest(BaseModel):
+    """Body of PATCH /v1/annotations/<id>: the three things a reviewer changes.
+
+    Every field is optional and an omitted one means "leave it alone" — the panel sends only
+    what the user actually changed. Whitespace-only `comment` follows the shared
+    `blank_string_is_none` rule, so an emptied input box behaves like an untouched one instead
+    of blanking a stored remark. `anchor` is deliberately absent: it is what the editor captured
+    at selection time, so it moves with a re-anchoring flow, never with a typed body.
+    """
+
+    path: str
+    comment: str | None = None
+    tag: AnnotationTag | None = None
+    status: AnnotationStatus | None = None
+
+    @field_validator("comment")
+    @classmethod
+    def blank_comment_is_none(cls, value: str | None) -> str | None:
+        return blank_string_is_none(value)
+
+
+class AnnotationDeleteRequest(BaseModel):
+    """Body of DELETE /v1/annotations/<id> — which note the remark belongs to.
+
+    A path in a body rather than in the URL: only `annotation_id` addresses the record, and an
+    annotation id is unique per note, not per vault, so the note has to travel with it.
+    `DELETE` carries a body on purpose (the client library supports it), because the alternative
+    — a path query string — would have to be re-encoded by every host.
+    """
+
+    path: str
+
+
+class AnnotationClearResolvedRequest(BaseModel):
+    """Body of POST /v1/annotations/clear-resolved: which note's settled remarks to prune."""
+
+    path: str
+
+
+class AnnotationClearResolvedResponse(BaseModel):
+    """How many settled remarks the prune removed, so the panel can say what happened."""
+
+    note_path: str
+    removed: int
+
+
+class AnnotationDeleteResponse(BaseModel):
+    """What a single delete left behind.
+
+    `file_removed` is the observable consequence of the storage rule — the note's annotation
+    file is gone once its last remark goes — and `open_remaining` is the number the tab badge
+    needs, so the host does not have to re-list to know whether it is finished.
+    """
+
+    note_path: str
+    annotation_id: str
+    file_removed: bool
+    open_remaining: int
+
+
+class AnnotationExportResponse(BaseModel):
+    """GET /v1/annotations/export: the canonical review sheet as text, for `复制`.
+
+    The text is assembled once, in `ark_core.annotations.export_markdown`: a host that pasted
+    its own template would produce a second dialect of the same instructions.
+    """
+
+    note_path: str
+    status: AnnotationFilter
+    count: int
+    markdown: str
 
 # ---------------------------------------------------------------------- inline rewriting
 

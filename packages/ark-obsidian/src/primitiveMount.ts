@@ -40,16 +40,43 @@ export function renderStatusBadge(container: HTMLElement, props: StatusBadgeProp
 }
 
 /**
- * Draw the shared annotation panel into `container`.
+ * The annotation panel's mount node, created once and reused.
  *
- * Same mount rule as the two above: a fresh child, because the view rebuilds its root on every
- * render and must never hand Preact a node it will then `empty()` behind Preact's back.
+ * The panel owns hook state — its 20-step undo stack and the open row editor — so handing it a
+ * brand-new mount node on every render would remount the component and silently wipe that state
+ * after each action. That is not a theoretical hazard: `AnnotationsView` re-renders after every
+ * write, so with a fresh node `↩ 撤销` would be dead on arrival while every jsdom test stayed
+ * green (the test mounts the panel once).
+ *
+ * A stable node that is detached and re-appended keeps the rendered subtree, and therefore the
+ * component instances, alive across the host's rebuilds.
  */
+export function annotationsPanelMount(container: HTMLElement): HTMLElement {
+  const existing = container.querySelector<HTMLElement>(':scope > [data-ark-annotations-mount]');
+  if (existing !== null) return existing;
+  const mount = container.ownerDocument.createElement('div');
+  mount.setAttribute('data-ark-annotations-mount', '');
+  container.appendChild(mount);
+  return mount;
+}
+
+/**
+ * Draw the shared annotation panel into a persistent `mount` node (see `annotationsPanelMount`).
+ *
+ * Re-rendering into the same node updates the existing component tree instead of replacing it,
+ * which is what keeps the panel's own state — the undo stack above all — across a host rebuild.
+ */
+export function renderAnnotationsPanel(
+  mount: HTMLElement,
+  props: AnnotationsPanelProps,
+): void {
+  render(h(AnnotationsPanel, props), mount);
+}
+
+/** One-shot mount for hosts that render the panel exactly once (kept for that case). */
 export function mountAnnotationsPanel(
   container: HTMLElement,
   props: AnnotationsPanelProps,
 ): void {
-  const mount = container.ownerDocument.createElement('div');
-  container.appendChild(mount);
-  render(h(AnnotationsPanel, props), mount);
+  renderAnnotationsPanel(annotationsPanelMount(container), props);
 }

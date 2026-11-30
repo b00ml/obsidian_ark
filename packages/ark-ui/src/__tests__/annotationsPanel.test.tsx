@@ -9,7 +9,14 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
-import { AnnotationsPanel, locateTargetOf, type AnnotationView } from '../annotations/AnnotationsPanel';
+import {
+  ANNOTATION_UNDO_LIMIT,
+  AnnotationsPanel,
+  locateTargetOf,
+  pushUndoStep,
+  type AnnotationUndoStep,
+  type AnnotationView,
+} from '../annotations/AnnotationsPanel';
 
 const SELECTION: AnnotationView = {
   id: 'a-20261130-aaa111',
@@ -45,9 +52,19 @@ const PAGE: AnnotationView = {
 
 function noop(): void {}
 
+/**
+ * Preact batches state updates into a microtask/render hop, so a click that changes the panel's
+ * own state (edit mode, undo stack, the prune confirmation) is only visible after one turn. The
+ * seam is the same one `inlineRewriteDialog.test.tsx` uses.
+ */
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 function mount(props: Partial<Parameters<typeof AnnotationsPanel>[0]> = {}): {
   container: HTMLElement;
-  handlers: Record<'onAddPage' | 'onLocate' | 'onToggleStatus' | 'onDelete', ReturnType<typeof vi.fn>>;
+  handlers: Record<
+    'onAddPage' | 'onLocate' | 'onToggleStatus' | 'onDelete' | 'onEdit' | 'onCopy' | 'onClearResolved' | 'onUndo',
+    ReturnType<typeof vi.fn>
+  >;
 } {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -56,6 +73,10 @@ function mount(props: Partial<Parameters<typeof AnnotationsPanel>[0]> = {}): {
     onLocate: vi.fn(),
     onToggleStatus: vi.fn(),
     onDelete: vi.fn(),
+    onEdit: vi.fn(),
+    onCopy: vi.fn(),
+    onClearResolved: vi.fn(),
+    onUndo: vi.fn(),
   };
   render(
     <AnnotationsPanel
@@ -65,6 +86,10 @@ function mount(props: Partial<Parameters<typeof AnnotationsPanel>[0]> = {}): {
       onLocate={handlers.onLocate}
       onToggleStatus={handlers.onToggleStatus}
       onDelete={handlers.onDelete}
+      onEdit={handlers.onEdit}
+      onCopy={handlers.onCopy}
+      onClearResolved={handlers.onClearResolved}
+      onUndo={handlers.onUndo}
       onEmptyAction={noop}
       {...props}
     />,
@@ -222,5 +247,212 @@ describe('AnnotationsPanel', () => {
     document.body.replaceChildren();
     const second = mount({ annotations: [SELECTION], scope: 'page' });
     expect(second.container.querySelector('.ark-annotation-path')).toBeNull();
+  });
+});
+
+describe('AnnotationsPanel: the management surface (ticket 02)', () => {
+  it('offers both filter dimensions and reports each change by value', () => {
+    const onScopeChange = vi.fn();
+    const onStatusFilterChange = vi.fn();
+    const { container } = mount({
+      scope: 'page',
+      statusFilter: 'open',
+      openCounts: { '笔记/长文.md': 3, '笔记/另一篇.md': 2 },
+      onScopeChange,
+      onStatusFilterChange,
+    });
+
+    const groups = [...container.querySelectorAll('.ark-annotation-filters [role="group"]')];
+    expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual([
+      '按状态筛选',
+      '按范围筛选',
+    ]);
+    expect([...groups[0].querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      '未解决',
+      '已解决',
+      '全部',
+    ]);
+    // The two scope tallies: this note's open count, and the vault's.
+    expect([...groups[1].querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      '当前页3',
+      '全部笔记5',
+    ]);
+
+    const statusButtons = [...groups[0].querySelectorAll<HTMLButtonElement>('button')];
+    statusButtons[1].click();
+    expect(onStatusFilterChange).toHaveBeenCalledWith('resolved');
+
+    const scopeButtons = [...groups[1].querySelectorAll<HTMLButtonElement>('button')];
+    scopeButtons[1].click();
+    expect(onScopeChange).toHaveBeenCalledWith('all');
+  });
+
+  it('hides the filter row when the host passes no filter props', () => {
+    const { container } = mount();
+    expect(container.querySelector('.ark-annotation-filters')).toBeNull();
+  });
+
+  it('edits a remark in place: the textarea and tag row save what the user chose', async () => {
+    const { container, handlers } = mount();
+
+    (container.querySelector('.ark-annotation-edit') as HTMLButtonElement).click();
+    await flush();
+    const textarea = container.querySelector('.ark-annotation-edit-text') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('这句是废话，删掉。');
+
+    const tagButtons = [...container.querySelectorAll<HTMLButtonElement>('.ark-annotation-tag')];
+    expect(tagButtons.map((b) => b.textContent)).toEqual(['删减', '改文案', '补充', '查证', '想法']);
+    expect(tagButtons.map((b) => b.getAttribute('aria-pressed'))).toEqual([
+      'true', 'false', 'false', 'false', 'false',
+    ]);
+
+    textarea.value = '换个说法。';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    tagButtons[1].click();
+    await flush();
+    (container.querySelector('.ark-annotation-edit-save') as HTMLButtonElement).click();
+    await flush();
+
+    expect(handlers.onEdit).toHaveBeenCalledWith(SELECTION, { comment: '换个说法。', tag: 'rewrite' });
+    // The editor closes on save, so the row goes back to reading rather than staying in edit mode.
+    expect(container.querySelector('.ark-annotation-edit-text')).toBeNull();
+  });
+
+  it('cannot save an emptied comment, and cancelling keeps the stored words', async () => {
+    const { container, handlers } = mount();
+
+    (container.querySelector('.ark-annotation-edit') as HTMLButtonElement).click();
+    await flush();
+    const textarea = container.querySelector('.ark-annotation-edit-text') as HTMLTextAreaElement;
+    textarea.value = '   ';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    expect((container.querySelector('.ark-annotation-edit-save') as HTMLButtonElement).disabled).toBe(true);
+
+    (container.querySelector('.ark-annotation-edit-cancel') as HTMLButtonElement).click();
+    await flush();
+    expect(handlers.onEdit).not.toHaveBeenCalled();
+    expect(container.querySelector('.ark-annotation-comment')?.textContent).toBe('这句是废话，删掉。');
+  });
+
+  it('offers 复制 and reports it — the host does the fetching and the clipboard write', () => {
+    const { container, handlers } = mount();
+
+    const copy = container.querySelector('.ark-annotation-copy') as HTMLButtonElement;
+    expect(copy.textContent).toBe('复制');
+    copy.click();
+
+    expect(handlers.onCopy).toHaveBeenCalledTimes(1);
+  });
+
+  it('prunes settled remarks only after a second confirmation', async () => {
+    const { container, handlers } = mount({
+      annotations: [{ ...SELECTION, status: 'resolved' }],
+      resolvedCount: 1,
+    });
+
+    const prune = container.querySelector('.ark-annotation-clear') as HTMLButtonElement;
+    expect(prune.disabled).toBe(false);
+    prune.click();
+    await flush();
+
+    // Nothing has happened yet: the first click only asks.
+    expect(handlers.onClearResolved).not.toHaveBeenCalled();
+    expect(container.querySelector('.ark-annotation-confirm-text')?.textContent).toContain('1');
+
+    (container.querySelector('.ark-annotation-confirm-no') as HTMLButtonElement).click();
+    await flush();
+    expect(handlers.onClearResolved).not.toHaveBeenCalled();
+
+    (container.querySelector('.ark-annotation-clear') as HTMLButtonElement).click();
+    await flush();
+    (container.querySelector('.ark-annotation-confirm-yes') as HTMLButtonElement).click();
+    await flush();
+    expect(handlers.onClearResolved).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables 清理已解决 when there is nothing settled to prune', () => {
+    const { container } = mount({ resolvedCount: 0 });
+    const prune = container.querySelector('.ark-annotation-clear') as HTMLButtonElement;
+    expect(prune.disabled).toBe(true);
+    expect(prune.title).toContain('没有已解决');
+  });
+
+  it('undoes exactly the last action, and only when there is one', async () => {
+    const { container, handlers } = mount();
+
+    const undo = container.querySelector('.ark-annotation-undo') as HTMLButtonElement;
+    expect(undo.disabled).toBe(true);
+    undo.click();
+    await flush();
+    expect(handlers.onUndo).not.toHaveBeenCalled();
+
+    (container.querySelector('.ark-annotation-delete') as HTMLButtonElement).click();
+    await flush();
+    expect(handlers.onDelete).toHaveBeenCalledWith(SELECTION);
+    expect(undo.disabled).toBe(false);
+
+    undo.click();
+    await flush();
+    expect(handlers.onUndo).toHaveBeenCalledTimes(1);
+    expect(handlers.onUndo).toHaveBeenCalledWith({ kind: 'delete', annotation: SELECTION });
+    // One press, one step: the stack is empty again, so the button disables rather than replaying.
+    expect(undo.disabled).toBe(true);
+  });
+
+  it('records a status toggle as its before and after, so undo can restore both sides', async () => {
+    const { container, handlers } = mount();
+
+    (container.querySelector('.ark-annotation-status') as HTMLButtonElement).click();
+    await flush();
+    (container.querySelector('.ark-annotation-undo') as HTMLButtonElement).click();
+    await flush();
+
+    expect(handlers.onUndo).toHaveBeenCalledWith({
+      kind: 'update',
+      before: SELECTION,
+      after: { ...SELECTION, status: 'resolved' },
+    });
+  });
+
+  it('records an edit with the row as it was, and undoes in the reverse order of the clicks', async () => {
+    const { container, handlers } = mount();
+
+    (container.querySelector('.ark-annotation-edit') as HTMLButtonElement).click();
+    await flush();
+    const textarea = container.querySelector('.ark-annotation-edit-text') as HTMLTextAreaElement;
+    textarea.value = '改过的。';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    (container.querySelector('.ark-annotation-edit-save') as HTMLButtonElement).click();
+    await flush();
+    (container.querySelector('.ark-annotation-delete') as HTMLButtonElement).click();
+    await flush();
+
+    const undo = container.querySelector('.ark-annotation-undo') as HTMLButtonElement;
+    undo.click();
+    await flush();
+    undo.click();
+    await flush();
+
+    const calls = handlers.onUndo.mock.calls.map(([step]) => (step as AnnotationUndoStep).kind);
+    expect(calls).toEqual(['delete', 'update']);
+  });
+
+  it('caps the stack at twenty steps and keeps the newest', () => {
+    let stack: AnnotationUndoStep[] = [];
+    for (let index = 0; index < ANNOTATION_UNDO_LIMIT + 5; index += 1) {
+      stack = pushUndoStep(stack, {
+        kind: 'delete',
+        annotation: { ...SELECTION, id: `a-${index}` },
+      });
+    }
+
+    expect(ANNOTATION_UNDO_LIMIT).toBe(20);
+    expect(stack).toHaveLength(20);
+    // The five oldest fell off the bottom; the newest is last, which is what `撤销` pops.
+    expect((stack[0] as { annotation: AnnotationView }).annotation.id).toBe('a-5');
+    expect((stack[19] as { annotation: AnnotationView }).annotation.id).toBe('a-24');
   });
 });

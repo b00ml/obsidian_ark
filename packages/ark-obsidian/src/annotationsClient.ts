@@ -31,6 +31,16 @@ export interface AnnotationAnchor {
   base_hash?: string;
 }
 
+/** An anchor as a *rendered* row may carry it: a very old file can lack the line hint. */
+export interface AnnotationAnchorInput {
+  exact: string;
+  prefix?: string;
+  suffix?: string;
+  heading?: string | null;
+  line_hint?: [number, number] | number[];
+  base_hash?: string;
+}
+
 /** One stored annotation as the response carries it, before the panel's view mapping. */
 export interface AnnotationRecord {
   id: string;
@@ -207,3 +217,178 @@ export async function migrateAnnotations(
 export function openCount(counts: Record<string, number>, path: string | null): number {
   return path === null ? 0 : counts[path] ?? 0;
 }
+
+/* --------------------------------------------------------------- management (ticket 02) -- */
+
+/**
+ * A stored anchor back into a create body's shape.
+ *
+ * Accepts the panel's view type, whose `line_hint` may be absent because an old file could lack
+ * one — a *create* body cannot, so an anchor that has no hint is refused here rather than sent as
+ * a body the server would reject halfway through an undo.
+ */
+export function toAnchorInput(anchor: AnnotationAnchorInput | null): AnnotationAnchor | null {
+  if (anchor === null) return null;
+  const hint = anchor.line_hint;
+  if (!Array.isArray(hint) || hint.length !== 2) {
+    throw new Error('这条批注缺少行号锚点，无法重建。');
+  }
+  return {
+    exact: anchor.exact,
+    prefix: anchor.prefix ?? '',
+    suffix: anchor.suffix ?? '',
+    heading: anchor.heading ?? null,
+    line_hint: [hint[0], hint[1]],
+    base_hash: anchor.base_hash ?? '',
+  };
+}
+
+/** The body of `PATCH /v1/annotations/<id>`: only what the user changed travels. */
+export interface UpdateAnnotationInput {
+  path: string;
+  comment?: string;
+  tag?: AnnotationTag;
+  status?: AnnotationStatus;
+}
+
+/** What a single delete left behind, mirroring `AnnotationDeleteResponse`. */
+export interface DeleteAnnotationResult {
+  note_path: string;
+  annotation_id: string;
+  file_removed: boolean;
+  open_remaining: number;
+}
+
+/** The body of `POST /v1/annotations/clear-resolved`. */
+export interface ClearResolvedResult {
+  note_path: string;
+  removed: number;
+}
+
+/** `GET /v1/annotations/export`: the canonical review sheet, ready for the clipboard. */
+export interface ExportPayload {
+  note_path: string;
+  status: AnnotationFilter;
+  count: number;
+  markdown: string;
+}
+
+/** A shared "the server said no, and here is what it said" error. */
+async function refusal(response: Response): Promise<Error> {
+  return new Error(`${response.status}: ${await response.text()}`);
+}
+
+/**
+ * Edit one remark's words, its intent, or whether it is settled.
+ *
+ * `PATCH`, not a whole-object `PUT`: a status toggle from a stale list must not overwrite words
+ * someone edited a moment ago, so only the changed fields travel.
+ */
+export async function updateAnnotation(
+  baseUrl: string,
+  token: string,
+  annotationId: string,
+  input: UpdateAnnotationInput,
+): Promise<AnnotationRecord> {
+  const body: Record<string, unknown> = { path: input.path };
+  if (input.comment !== undefined) body.comment = input.comment;
+  if (input.tag !== undefined) body.tag = input.tag;
+  if (input.status !== undefined) body.status = input.status;
+  const res = await fetch(`${base(baseUrl)}/v1/annotations/${encodeURIComponent(annotationId)}`, {
+    method: 'PATCH',
+    headers: headers(token),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await refusal(res);
+  return (await res.json()) as AnnotationRecord;
+}
+
+/**
+ * Delete one remark.
+ *
+ * The note travels in the body: an annotation id is unique inside its note's file, not across
+ * the vault, so the server needs both and `DELETE` has nowhere else to put the second one.
+ */
+export async function deleteAnnotation(
+  baseUrl: string,
+  token: string,
+  annotationId: string,
+  path: string,
+): Promise<DeleteAnnotationResult> {
+  const res = await fetch(`${base(baseUrl)}/v1/annotations/${encodeURIComponent(annotationId)}`, {
+    method: 'DELETE',
+    headers: headers(token),
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) throw await refusal(res);
+  return (await res.json()) as DeleteAnnotationResult;
+}
+
+/** Prune every settled remark on one note; `removed: 0` is a real answer, not an error. */
+export async function clearResolved(
+  baseUrl: string,
+  token: string,
+  path: string,
+): Promise<ClearResolvedResult> {
+  const res = await fetch(`${base(baseUrl)}/v1/annotations/clear-resolved`, {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) throw await refusal(res);
+  return (await res.json()) as ClearResolvedResult;
+}
+
+/**
+ * The Markdown review sheet for one note.
+ *
+ * Built on the server so the panel and any other host copy byte-identical text: two templates
+ * for the same instructions would drift, and the drift would only show up in someone's chat.
+ */
+export async function exportAnnotations(
+  baseUrl: string,
+  token: string,
+  query: { path: string; status?: AnnotationFilter },
+): Promise<ExportPayload> {
+  const params = new URLSearchParams({ path: query.path });
+  if (query.status) params.set('status', query.status);
+  const res = await fetch(`${base(baseUrl)}/v1/annotations/export?${params.toString()}`, {
+    headers: headers(token),
+  });
+  if (!res.ok) throw await refusal(res);
+  const body = (await res.json()) as Partial<ExportPayload>;
+  return {
+    note_path: body.note_path ?? query.path,
+    status: body.status ?? (query.status ?? 'open'),
+    count: body.count ?? 0,
+    markdown: body.markdown ?? '',
+  };
+}
+
+/**
+ * The export text on the clipboard.
+ *
+ * `navigator.clipboard` is absent in older Obsidian versions and in jsdom, so the fallback is an
+ * off-screen `<textarea>` + `execCommand('copy')`. A copy that silently did nothing is worse than
+ * an honest failure: the caller is told which way it went.
+ */
+export async function copyText(text: string, doc: Document = document): Promise<void> {
+  const clipboard = (globalThis.navigator as Navigator | undefined)?.clipboard;
+  if (clipboard !== undefined && typeof clipboard.writeText === 'function') {
+    await clipboard.writeText(text);
+    return;
+  }
+  const scratch = doc.createElement('textarea');
+  scratch.value = text;
+  scratch.setAttribute('readonly', 'true');
+  scratch.style.position = 'fixed';
+  scratch.style.top = '-1000px';
+  doc.body.appendChild(scratch);
+  try {
+    scratch.select();
+    if (!doc.execCommand('copy')) throw new Error('复制失败：浏览器拒绝了剪贴板写入');
+  } finally {
+    scratch.remove();
+  }
+}
+

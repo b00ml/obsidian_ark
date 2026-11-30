@@ -316,6 +316,69 @@ function FilterDemo() {
   );
 }
 
+/**
+ * AnnotationsPanel with the whole management surface live: both filter dimensions, the row
+ * editor, the prune confirmation and the undo stack. The host callbacks here are local promises,
+ * so the harness never touches a server — what it proves is the rendering and the click flow.
+ */
+function AnnotationsPanelDemo() {
+  const [rows, setRows] = useState<AnnotationView[]>(ANNOTATIONS);
+  const [scope, setScope] = useState<'page' | 'all'>('page');
+  const [status, setStatus] = useState<'open' | 'resolved' | 'all'>('all');
+  const [said, setSaid] = useState('（尚未操作）');
+  const visible = rows.filter((row) => status === 'all' || row.status === status);
+  const openCounts = { '阅读笔记/深度工作.md': rows.filter((r) => r.status === 'open').length };
+
+  return (
+    <div>
+      <AnnotationsPanel
+        annotations={visible}
+        scope={scope}
+        activeNotePath="阅读笔记/深度工作.md"
+        statusFilter={status}
+        openCounts={openCounts}
+        resolvedCount={rows.filter((r) => r.status === 'resolved').length}
+        onAddPage={() => {
+          setSaid('+ 整页：宿主会弹出输入框，这里不真的写盘');
+        }}
+        onScopeChange={setScope}
+        onStatusFilterChange={setStatus}
+        onLocate={() => setSaid('定位：滚动编辑器到原文')}
+        onToggleStatus={(row) =>
+          setRows((current) =>
+            current.map((entry) =>
+              entry.id === row.id
+                ? { ...entry, status: entry.status === 'open' ? 'resolved' : 'open' }
+                : entry,
+            ),
+          )
+        }
+        onEdit={(row, edit) =>
+          setRows((current) =>
+            current.map((entry) =>
+              entry.id === row.id ? { ...entry, comment: edit.comment, tag: edit.tag } : entry,
+            ),
+          )
+        }
+        onDelete={(row) => {
+          setRows((current) => current.filter((entry) => entry.id !== row.id));
+          setSaid(`删除了「${row.comment.slice(0, 8)}…」，可按 ↩ 撤销`);
+        }}
+        onCopy={() => setSaid('复制：把导出接口的 Markdown 写进剪贴板')}
+        onClearResolved={() => {
+          setRows((current) => current.filter((entry) => entry.status !== 'resolved'));
+          setSaid('清理已解决：调用清空接口后刷新');
+        }}
+        onUndo={() => setSaid('撤销：把最近一次操作按原路由回滚')}
+        onEmptyAction={() => {
+          setSaid('空列表的唯一出口');
+        }}
+      />
+      <div class="ark-inline-rewrite-state">{said}</div>
+    </div>
+  );
+}
+
 const PENCIL_ICON = (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
@@ -503,6 +566,11 @@ function App() {
               onDelete={() => {}}
               onEmptyAction={() => {}}
             />
+          </div>
+
+          <div class="harness-section-title">AnnotationsPanel · 管理面（双维筛选 / 复制 / 清理已解决 / ↩ 撤销 / 行内编辑）</div>
+          <div class="ark-annotations-view">
+            <AnnotationsPanelDemo />
           </div>
 
           <div class="harness-section-title">AnnotationsPanel · 空态（唯一的空列表形态：一句说明 + 一个出口）</div>

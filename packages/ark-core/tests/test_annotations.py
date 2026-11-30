@@ -200,6 +200,44 @@ def test_a_page_annotation_carries_no_anchor_while_a_selection_one_does(tmp_path
     assert selection["anchor"]["line_hint"] == [7, 7]
 
 
+def test_choosing_delete_without_typing_stores_the_canonical_instruction(tmp_path):
+    """`删减` is a one-click intent: one click has to be enough, so a blank comment is stored
+    as the canonical instruction instead of refused."""
+    vault = _committed_vault(tmp_path)
+
+    for blank in (None, "", "   "):
+        created = annotations.create(
+            vault,
+            NOTE_PATH,
+            scope="selection",
+            tag="delete",
+            anchor=_anchor("需要删减的句子。", NOTE, 7, "小节"),
+            comment=blank,
+        )
+        assert created["comment"] == annotations.DELETE_DEFAULT_COMMENT
+    # The default is stored, not synthesised at read time: three clicks, three readable rows.
+    stored = annotations.load(vault, NOTE_PATH)["annotations"]
+    assert [a["comment"] for a in stored] == [annotations.DELETE_DEFAULT_COMMENT] * 3
+
+
+def test_every_other_tag_still_needs_words_of_its_own(tmp_path):
+    """The `删减` exception is exactly one tag wide — a blank `查证` would be an instruction
+    nobody can act on."""
+    vault = _committed_vault(tmp_path)
+
+    for tag in ("rewrite", "expand", "verify", "idea"):
+        with pytest.raises(ValueError):
+            annotations.create(
+                vault,
+                NOTE_PATH,
+                scope="page",
+                tag=tag,
+                anchor=None,
+                comment="",
+            )
+    assert not (vault / annotations.annotation_rel(NOTE_PATH)).exists()
+
+
 # ------------------------------------------------------------------ line ranges
 
 
@@ -405,6 +443,132 @@ def test_migrating_to_the_same_path_is_refused(tmp_path):
     with pytest.raises(ValueError, match="same note"):
         annotations.migrate(vault, NOTE_PATH, NOTE_PATH)
     assert annotations.load(vault, NOTE_PATH)["annotations"]
+
+
+# ------------------------------------------------------------------ editing and settling
+
+
+def test_editing_a_remark_changes_its_words_and_intent_in_place(tmp_path):
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+
+    updated = annotations.update(
+        vault, NOTE_PATH, created["id"], comment="改成更短的一句。", tag="rewrite"
+    )
+
+    assert updated["id"] == created["id"]
+    assert (updated["comment"], updated["tag"]) == ("改成更短的一句。", "rewrite")
+    # The anchor was what the editor captured: an edit never rewrites it.
+    assert updated["anchor"] == created["anchor"]
+    assert updated["created_at"] == created["created_at"]
+    assert updated["updated_at"] != created["updated_at"]
+    stored = annotations.load(vault, NOTE_PATH)["annotations"]
+    assert [(a["comment"], a["tag"]) for a in stored] == [("改成更短的一句。", "rewrite")]
+
+
+def test_settling_stamps_a_time_and_reopening_drops_it_and_the_commit(tmp_path):
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+
+    resolved = annotations.update(vault, NOTE_PATH, created["id"], status="resolved")
+    assert resolved["status"] == "resolved"
+    assert resolved["resolved_at"]
+
+    # A reopened remark is waiting again; a leftover commit hash would claim an edit that no
+    # longer answers it.
+    reopened = annotations.update(vault, NOTE_PATH, created["id"], status="open")
+    assert reopened["status"] == "open"
+    assert "resolved_at" not in reopened and "resolved_commit" not in reopened
+
+
+def test_a_patch_with_nothing_to_change_does_not_touch_the_file(tmp_path):
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+
+    same = annotations.update(vault, NOTE_PATH, created["id"], comment=created["comment"])
+
+    assert same["updated_at"] == created["updated_at"]
+
+
+def test_editing_an_unknown_id_is_a_not_found_and_changes_nothing(tmp_path):
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+
+    with pytest.raises(annotations.AnnotationNotFound):
+        annotations.update(vault, NOTE_PATH, "a-19990101-nope00", comment="x")
+    # `LookupError`, not `ValueError`: the HTTP layer answers 404 for one and 422 for the other.
+    assert not isinstance(annotations.AnnotationNotFound("x"), ValueError)
+    with pytest.raises(ValueError):
+        annotations.update(vault, NOTE_PATH, created["id"], tag="typo")
+    assert annotations.load(vault, NOTE_PATH)["annotations"] == [created]
+
+
+def test_deleting_the_last_annotation_deletes_the_file(tmp_path):
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+    stored = vault / annotations.annotation_rel(NOTE_PATH)
+    assert stored.is_file()
+
+    annotations.remove(vault, NOTE_PATH, created["id"])
+
+    assert not stored.exists()
+    assert annotations.load(vault, NOTE_PATH)["annotations"] == []
+
+
+def test_clearing_resolved_counts_what_went_and_keeps_the_open_ones(tmp_path):
+    vault = _committed_vault(tmp_path)
+    opened = _one_annotation(vault)
+    settled = [
+        annotations.create(vault, NOTE_PATH, scope="page", tag=t, anchor=None, comment=f"{t} 一条。")
+        for t in ("idea", "verify")
+    ]
+    for entry in settled:
+        annotations.update(vault, NOTE_PATH, entry["id"], status="resolved")
+
+    removed = annotations.clear_resolved(vault, NOTE_PATH)
+
+    assert removed == 2
+    assert [a["id"] for a in annotations.load(vault, NOTE_PATH)["annotations"]] == [opened["id"]]
+    # Nothing left to prune answers zero rather than failing: a harmless click, not an error.
+    assert annotations.clear_resolved(vault, NOTE_PATH) == 0
+
+
+def test_clearing_every_annotation_removes_the_file_too(tmp_path):
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+    annotations.update(vault, NOTE_PATH, created["id"], status="resolved")
+
+    annotations.clear_resolved(vault, NOTE_PATH)
+
+    assert not (vault / annotations.annotation_rel(NOTE_PATH)).exists()
+
+
+# ------------------------------------------------------------------ export
+
+
+def test_the_export_names_the_note_and_numbers_each_remark_with_its_tag_and_section(tmp_path):
+    page = {"id": "a-1", "scope": "page", "tag": "idea", "status": "open", "anchor": None,
+            "comment": "整篇换一个叙述视角。", "created_at": "1", "updated_at": "1"}
+    selection = {"id": "a-2", "scope": "selection", "tag": "delete", "status": "open",
+                 "anchor": {"exact": "需要删减的句子。", "heading": "小节", "line_hint": [7, 7]},
+                 "comment": "这句是废话。", "created_at": "2", "updated_at": "2"}
+
+    text = annotations.export_markdown(NOTE_PATH, [page, selection])
+
+    assert text.startswith(f"请根据以下审稿批注修改文档 `{NOTE_PATH}`（共 2 条未解决）：")
+    assert "1. **[想法]**" in text and "2. **[删减]**（位于：`小节` · 约第 7 行）" in text
+    assert "> 原文：「需要删减的句子。」" in text
+    assert "   - 批注：这句是废话。" in text
+    # A page remark quotes no passage: an empty 「」 would read as a passage that failed to load.
+    assert "> 原文：「」" not in text
+    assert "a-1" not in text and "a-2" not in text
+
+
+def test_an_export_with_nothing_to_say_says_so_instead_of_a_bare_heading(tmp_path):
+    text = annotations.export_markdown(NOTE_PATH, [])
+
+    assert "共 0 条未解决" in text
+    assert "没有需要处理的批注" in text
 
 
 # ------------------------------------------------------------------ isolation
