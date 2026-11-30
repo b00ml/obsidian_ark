@@ -42,4 +42,22 @@ if ! "$py" scripts/check_subprocess_encoding.py; then
   exit 1
 fi
 
+echo "pre-commit: button cascade"
+if ! "$py" scripts/check_button_cascade.py; then
+  echo ""
+  echo "pre-commit: a <button> is styled through a bare class and loses to Obsidian's"
+  echo "pre-commit: button:not(.clickable-icon). Restate it as button.<class> (DESIGN.md §4)."
+  echo "pre-commit: fix it, or commit once with --no-verify to skip."
+  exit 1
+fi
+
+echo "pre-commit: preact isolation"
+if ! "$py" scripts/check_preact_isolation.py; then
+  echo ""
+  echo "pre-commit: a package outside packages/ark-ui imports preact directly; that ships a"
+  echo "pre-commit: second Preact copy and kills hooks at runtime. Import the ark-ui barrel."
+  echo "pre-commit: fix it, or commit once with --no-verify to skip."
+  exit 1
+fi
+
 exit 0
