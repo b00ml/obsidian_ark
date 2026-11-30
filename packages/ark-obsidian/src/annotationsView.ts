@@ -19,6 +19,7 @@ import type {
   AnnotationUndoStep,
   AnnotationView,
 } from '../../ark-ui/src/index';
+import { ANNOTATION_TAG_LABELS } from '../../ark-ui/src/index';
 import { editorTargetOf, type EditorTarget } from './annotationLocate';
 import {
   clearResolved,
@@ -72,6 +73,46 @@ export interface MarkdownEditorView {
  */
 export type PageCommentPrompt = (initial: string, done: (comment: string | null) => void) => void;
 
+/**
+ * One revision request: the note, and the remarks it is about (one for 单条, all open for 一键).
+ *
+ * The text is built here rather than in the chat shell because this is the layer holding the
+ * annotation list, and it is built as a *user message*, not a hidden instruction: what the Agent
+ * is asked to do must be what the transcript shows the user asked for.
+ */
+export interface ReviseRequest {
+  notePath: string;
+  /** The remarks to act on, in note order. */
+  annotations: readonly AnnotationView[];
+  /** The message text that opens the revision turn. */
+  prompt: string;
+  /** True for `单条让 Agent 改`: exactly one remark in `annotations`. */
+  single: boolean;
+}
+
+/**
+ * The turn request the two buttons send.
+ *
+ * It names the note, says how many remarks and what kinds, and points at the Skill by name — which
+ * is what pre-mounts the annotation toolset before the model's first step (`批注`/`改稿` are the
+ * group's declared keywords, and `/revise` mounts the Skill body). It deliberately does not paste
+ * the remarks themselves: the model reads them from the vault through `ark_annotations_list`, so
+ * the message and the tool cannot disagree about what is being revised.
+ */
+export function revisePrompt(
+  notePath: string,
+  annotations: readonly AnnotationView[],
+  single: boolean,
+): string {
+  const count = annotations.length;
+  const tags = [...new Set(annotations.map((annotation) => ANNOTATION_TAG_LABELS[annotation.tag]))];
+  const kinds = tags.length > 0 ? `（${tags.join('、')}）` : '';
+  const head = single
+    ? `把这条${kinds}批注改掉：\`${notePath}\``
+    : `按批注改稿：\`${notePath}\` 上还有 ${count} 条未解决的批注${kinds}。`;
+  return `${head}\n\n/revise ${notePath}`;
+}
+
 function obsidianPrompt(app: AnnotationsViewApp): PageCommentPrompt {
   return (initial, done) => {
     const modal = new Modal(app as never);
@@ -116,6 +157,16 @@ export class AnnotationsView {
    * one source of truth per note, so a tab badge and an underline can never disagree.
    */
   onLoaded: (notePath: string | null, annotations: readonly AnnotationView[]) => void = () => {};
+
+  /**
+   * `一键交给 Agent 改稿` / `单条让 Agent 改`: ask the shell to run a revision turn.
+   *
+   * Null means the shell wired no chat (a test double, a future `/app` shell with its own
+   * composer), in which case the buttons are simply not offered rather than clicking into nothing.
+   * The view builds the request — it is the layer that knows which note and which remarks — and the
+   * shell is the layer that knows how to reach a conversation.
+   */
+  onRevise: ((request: ReviseRequest) => void) | null = null;
 
   /**
    * The remark an editor underline just sent us: switching to this tab must scroll its row into
@@ -283,11 +334,16 @@ export class AnnotationsView {
     }
     this.render();
     this.afterLoad();
-    // Hand the list to the editor layer only when this list *is* the editor's question: one note's
-    // open remarks. A vault-wide or settled list answers a different question, and adopting it
-    // would paint another note's line numbers on this note (or drop lines the user still sees).
-    if (this.scope === 'page' && this.statusFilter === 'open') {
-      this.onLoaded(this.notePath, this.annotations);
+    // Hand the open remarks on the active note to the editor layer. The editor's question is
+    // "which passages on this note still need work", which is not the panel's filter: a writer
+    // looking at 已解决 still sees the underlines of what is left to do, so the list is narrowed
+    // to `open` here rather than reused as-is. A vault-wide list answers a different question
+    // entirely and is never adopted, or it would paint another note's line numbers on this one.
+    if (this.scope === 'page' && this.notePath !== null) {
+      this.onLoaded(
+        this.notePath,
+        this.annotations.filter((annotation) => annotation.status === 'open'),
+      );
     }
   }
 
@@ -649,12 +705,54 @@ export class AnnotationsView {
       onUndo: (step) => void this.undo(step),
       onEmptyAction: () => this.addPageAnnotation(),
       onLocate: (annotation) => this.locate(annotation),
+      ...(this.onRevise === null
+        ? {}
+        : {
+            onReviseAll: () => this.reviseAll(),
+            onReviseOne: (annotation) => this.reviseOne(annotation),
+          }),
     });
   }
 
   /** How many settled remarks a `清理已解决` would prune right now. */
   private resolvedCount(): number {
     return this.annotations.filter((annotation) => annotation.status === 'resolved').length;
+  }
+
+  /**
+   * `一键交给 Agent 改稿`: every open remark on this note, in one revision turn.
+   *
+   * The list it sends is the one on screen, filtered to `open` — a resolved remark has already
+   * been dealt with, and re-sending it would ask the Agent to redo finished work. When the tab is
+   * showing another note (or the `全部笔记` scope) the request still targets `this.notePath`, which
+   * is what the badge and the editor underlines follow.
+   */
+  reviseAll(): void {
+    if (this.onRevise === null || this.notePath === null) return;
+    const open = this.annotations.filter(
+      (annotation) => annotation.note_path === this.notePath && annotation.status === 'open',
+    );
+    if (open.length === 0) {
+      new Notice('这篇笔记没有未解决的批注。');
+      return;
+    }
+    this.onRevise({
+      notePath: this.notePath,
+      annotations: open,
+      prompt: revisePrompt(this.notePath, open, false),
+      single: false,
+    });
+  }
+
+  /** `单条让 Agent 改`: one remark, and only that one. */
+  reviseOne(annotation: AnnotationView): void {
+    if (this.onRevise === null) return;
+    this.onRevise({
+      notePath: annotation.note_path,
+      annotations: [annotation],
+      prompt: revisePrompt(annotation.note_path, [annotation], true),
+      single: true,
+    });
   }
 }
 

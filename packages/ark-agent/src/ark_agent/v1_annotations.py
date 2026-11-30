@@ -100,42 +100,17 @@ def _stored_envelopes(config: Config) -> list[dict[str, Any]]:
 def _item(stored: dict, note_path: str, text: str | None, current_hash: str | None = None) -> dict:
     """One stored annotation plus the facts that depend on the note as it is right now.
 
-    `line_range` and `drifted` are the elastic anchor's answer, computed here because only the
-    server holds the note: a drifted remark still gets a range — its section's heading, or the
-    top of the document — so `定位` always has somewhere to go, and `drifted` is what tells the
-    panel not to draw it over the user's text.
+    The shape and the anchor's answer both live in `ark_core.annotations.describe_entry`, because
+    the Agent's own `ark_annotations_list` answers with the same rows: two implementations would
+    eventually disagree about a line range or a drift flag, and the panel and the revising model
+    would then be looking at different notes.
     """
-    item: dict[str, Any] = {
-        "id": stored.get("id", ""),
-        "note_path": note_path,
-        "scope": stored.get("scope", "page"),
-        "tag": stored.get("tag", "idea"),
-        "status": stored.get("status", "open"),
-        "anchor": stored.get("anchor"),
-        "comment": stored.get("comment", ""),
-        "created_at": stored.get("created_at", ""),
-        "updated_at": stored.get("updated_at", ""),
-    }
-    for optional in ("resolved_at", "resolved_commit", "agent_note"):
-        if stored.get(optional) is not None:
-            item[optional] = stored[optional]
-    placed = (
-        annotations.locate(text, item["anchor"], current_hash=current_hash)
-        if text is not None
-        else None
-    )
-    item["line_range"] = [placed.start_line, placed.end_line] if placed is not None else None
-    item["drifted"] = placed.drifted if placed is not None else False
-    return item
+    return annotations.describe_entry(stored, note_path, text, current_hash)
 
 
 def _item_order(item: dict) -> tuple:
-    """Where a remark sits in its note: first the passage, then creation order.
-
-    A page remark has no position, so it sorts before the passages it is about — the whole-note
-    instruction reads first, then the line-by-line ones, which is also how the export numbers them.
-    """
-    return (item["line_range"][0] if item["line_range"] else -1, item["created_at"])
+    """Where a remark sits in its note: the passage first, then creation order (see Core)."""
+    return annotations.describe_order(item)
 
 
 def _items_of(config: Config, note_path: str, status: AnnotationFilter) -> list[dict]:

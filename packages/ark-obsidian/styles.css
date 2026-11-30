@@ -2871,3 +2871,124 @@ button.ark-selection-cancel:hover {
     transition: none;
   }
 }
+
+/* ------------------------------------- 一键交给 Agent 改稿 / 撤销本轮 (ticket 07) -- */
+
+/*
+ * Two surfaces, one rule each, both stated as `button.<class>` and both placed here — after the
+ * `button` reset block above — for the reason that block documents: Obsidian's own
+ * `button:not(.clickable-icon)` out-specifies a bare class, and the panel-wide descendant reset
+ * has the same specificity as `button.<class>` but comes earlier in this file.
+ *
+ * `一键交给 Agent 改稿` is the annotation surface's single primary action, so it is the only
+ * control in that bar with the accent fill (90:10, DESIGN.md §2). Everything else there stays
+ * quiet. It sits beside `+ 整页` rather than above the list, because both act on the whole note.
+ */
+button.ark-annotation-revise-all {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-3);
+  border: 1px solid var(--ark-accent);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-accent);
+  box-shadow: none;
+  color: var(--ark-accent-text);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-revise-all:hover:not(:disabled) {
+  background: var(--ark-accent);
+  color: var(--ark-accent-text);
+  filter: brightness(1.06);
+}
+
+/* Disabled states why rather than disappearing: a note with nothing open is a real, common state,
+   and a button that vanishes when the list empties makes the primary action feel unreliable. */
+button.ark-annotation-revise-all:disabled {
+  border-color: var(--ark-border-soft);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text-faint);
+  cursor: default;
+  filter: none;
+}
+
+/* `单条让 Agent 改` is a row's secondary action: it lives with 编辑 / 删除, appears on hover with
+   them, and carries no fill — one accent per view is the budget. */
+button.ark-annotation-revise {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-revise:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/*
+ * The finished turn's own footer: `查看双栏 Diff` and `撤销本轮`. It hangs under the reply bubble,
+ * one quiet row, and only on a turn that committed a snapshot — the two actions are about *that*
+ * commit, so they belong to it rather than to the toolbar.
+ *
+ * Same reflow rule as the reference chips: the row must not push the reply around when it appears,
+ * so it is a flex row with a fixed 4px-grid height and no border of its own (the bubble is already
+ * a surface; a second one inside it would be a card in a card, DESIGN.md §1).
+ */
+.ark-turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+  margin-top: var(--ark-space-2);
+}
+
+button.ark-turn-actions-diff,
+button.ark-turn-actions-undo {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-turn-actions-diff:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+/* Reverting is destructive: muted at rest like its sibling, danger on hover so the difference
+   shows up exactly when the pointer is on it. It must never look "as safe" as the diff. */
+button.ark-turn-actions-undo:hover {
+  border-color: var(--ark-border);
+  background: var(--ark-bg-sunken);
+  color: var(--ark-danger);
+}
+
+/* The diff modal's mount: the shared `SplitDiffView` owns every pixel inside it. `min-height` is
+   what keeps an empty answer from collapsing the modal to its title. */
+.ark-turn-diff {
+  min-height: 160px;
+  padding: var(--ark-space-1) 0;
+}
+

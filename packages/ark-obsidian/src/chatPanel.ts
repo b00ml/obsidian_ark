@@ -445,6 +445,24 @@ export class ChatPanel {
     this.attachFeedbackTo(msgEl, turnId);
   }
 
+  /**
+   * The slot for a finished turn's own actions (`查看双栏 Diff`, `撤销本轮`), or null.
+   *
+   * One slot per bubble, found by class rather than by position: the caller re-attaches after a
+   * rebuild, and a second slot would stack two identical button rows. It sits beside the rating
+   * slot and below the content, so nothing above it moves when it appears.
+   */
+  attachTurnActions(index: number): HTMLElement | null {
+    const msgEl = this.msgEls[index];
+    if (msgEl === undefined) return null;
+    const existing = msgEl.querySelector<HTMLElement>('.ark-turn-actions');
+    if (existing !== null) return existing;
+    const slot = msgEl.ownerDocument.createElement('div');
+    slot.className = 'ark-turn-actions';
+    msgEl.appendChild(slot);
+    return slot;
+  }
+
   private attachFeedbackTo(msgEl: HTMLElement, turnId: string): void {
     if (!turnId || this.feedbackTurns.has(turnId)) return;
     // The bar lives in its own slot below the content; the dep renders into it, and the

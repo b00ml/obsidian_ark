@@ -43,6 +43,9 @@ export class ArkMainView extends ItemView {
       // The workbench focus reports this note's unresolved remark count, read from the same
       // cache the 批注 tab's badge paints from, so the two can never disagree.
       () => plugin.annotationCounts.countFor(this.app.workspace.getActiveFile()?.path ?? null),
+      // A turn that committed a snapshot, or that the panel asked for as a revision, may have
+      // resolved remarks: the tab's list and the editor underlines are stale until they reload.
+      () => this.reloadAnnotations(),
     );
     this.history = new HistoryView(leaf, getClient, getSettings);
     this.memory = new MemoryView(leaf, getClient, getSettings);
@@ -59,6 +62,13 @@ export class ArkMainView extends ItemView {
     // The tab's list is what drives the editor underlines: one load per note, read by both.
     this.annotations.onLoaded = (notePath, annotations) =>
       this.editorSync().adopt(notePath, annotations);
+    // `一键交给 Agent 改稿` / `单条让 Agent 改`: the panel knows which remarks, the chat knows how to
+    // reach a conversation. Switching the tab is part of the intent — the user asked for a turn,
+    // and a turn they cannot see is a turn they cannot judge.
+    this.annotations.onRevise = (request) => {
+      this.switchTab('chat');
+      this.chat.startReviseTurn(request);
+    };
   }
 
   get chatView(): ChatView {

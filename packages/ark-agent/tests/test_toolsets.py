@@ -401,6 +401,7 @@ def test_a_shared_skills_declared_groups_use_the_compatible_string_form():
     import yaml
 
     from ark_agent.skills import declared_toolsets
+    from ark_agent.toolsets import ON_DEMAND_GROUPS
 
     root = Path(__file__).resolve().parents[3]
     declared_by: dict[str, list[str]] = {}
@@ -420,9 +421,12 @@ def test_a_shared_skills_declared_groups_use_the_compatible_string_form():
             declared_by[path.parent.name] = declared_toolsets(frontmatter)
 
     # A group name must look like one the registry can publish; a typo here would silently
-    # mount nothing.
+    # mount nothing. The agent's own private groups are the exception: this process publishes
+    # them, so they carry no publisher prefix — and the list of them is the disclosure policy's,
+    # not this test's, so a new one there is covered without editing the shape below.
+    published_shape = re.compile(r"(core|ext:[a-z0-9-]+|plugin:[a-z0-9-]+|mcp:[a-z0-9-]+)")
     for skill, groups in declared_by.items():
         for group in groups:
-            assert re.fullmatch(r"(core|ext:[a-z0-9-]+|plugin:[a-z0-9-]+|mcp:[a-z0-9-]+)", group), (
+            assert published_shape.fullmatch(group) or group in ON_DEMAND_GROUPS, (
                 f"{skill} declares {group!r}, which is not a group name shape"
             )
