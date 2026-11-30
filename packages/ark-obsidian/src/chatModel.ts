@@ -86,6 +86,23 @@ export interface AssistantMessage {
    * and again on the terminal events). A rating on the bubble posts against it.
    */
   turnId?: string;
+  /**
+   * What this turn cost, frozen when it finished. The panel's live counters are reset by
+   * `finishTurn()`, so without a copy on the message a full repaint (tab switch, session open,
+   * new conversation) lost the "5 步 · 5 次工具 · 1m08s" line the user had been reading.
+   */
+  turnCost?: TurnCost;
+}
+
+/** One finished turn's cost line, persisted on its assistant message. */
+export interface TurnCost {
+  steps: number;
+  toolCalls: number;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** The snapshot to inspect/undo, when the turn committed one. */
+  snapshot?: { commit: string; files: number } | null;
 }
 
 export interface UndoResult {

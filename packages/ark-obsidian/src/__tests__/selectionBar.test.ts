@@ -114,6 +114,17 @@ async function enabled(selector: string): Promise<HTMLButtonElement> {
   return button!;
 }
 
+/**
+ * Press the dialog's 生成改写 button, the way a writer does.
+ *
+ * Opening the dialog no longer asks for anything, so every test that needs a suggestion must
+ * start it explicitly — and that is the contract worth pinning, not an accident of mount order.
+ */
+async function askForRewrite(): Promise<void> {
+  const generate = await enabled('.ark-inline-rewrite-generate');
+  generate.click();
+}
+
 let posted: Array<Record<string, unknown>>;
 let respond: (route: string) => { status: number; body: unknown };
 
@@ -272,9 +283,15 @@ describe('the bar’s four actions', () => {
     expect(tags).toEqual(['delete', 'rewrite', 'expand', 'verify', 'idea']);
     expect(barEl()!.querySelector('[data-tag="verify"]')!.textContent).toBe('查证');
 
-    (barEl()!.querySelector('[data-tag="verify"]') as HTMLButtonElement).click();
+    // The box is on screen with the tags now (one step, not two): it exists before any tag is
+    // chosen, and choosing a tag only marks the choice.
     const input = barEl()!.querySelector('textarea') as HTMLTextAreaElement;
+    expect(input).not.toBeNull();
+
+    (barEl()!.querySelector('[data-tag="verify"]') as HTMLButtonElement).click();
+    expect(barEl()!.querySelector('[data-tag="verify"]')!.getAttribute('aria-pressed')).toBe('true');
     input.value = '这个数据来源要核实。';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     (barEl()!.querySelector('.ark-selection-save') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(posted).toHaveLength(1));
     await vi.waitFor(() => expect(h.stored).toEqual(['笔记/长文.md']));
@@ -284,6 +301,24 @@ describe('the bar’s four actions', () => {
       comment: '这个数据来源要核实。',
       scope: 'selection',
     });
+  });
+
+  it('changing the tag keeps what was already typed', async () => {
+    const h = harness();
+    h.bar.show(RECT, '笔记/长文.md');
+    await act('annotate');
+
+    const input = barEl()!.querySelector('textarea') as HTMLTextAreaElement;
+    input.value = '已经写了一半的意见';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+
+    // Switching the intent must not throw away the sentence — that was the cost of the old
+    // two-step flow, where the box was rebuilt from scratch on every tag click.
+    (barEl()!.querySelector('[data-tag="expand"]') as HTMLButtonElement).click();
+    const stillThere = barEl()!.querySelector('textarea') as HTMLTextAreaElement;
+    expect(stillThere.value).toBe('已经写了一半的意见');
+    expect(barEl()!.querySelector('[data-tag="expand"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(barEl()!.querySelector('[data-tag="verify"]')!.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('cancelling the picker stores nothing', async () => {
@@ -313,7 +348,12 @@ describe('the bar’s four actions', () => {
     // too many.
     expect(barEl()).toBeNull();
 
-    // The first suggestion is requested on open, with the surrounding prose attached.
+    // Nothing is requested until the writer presses 生成改写: opening the dialog used to spend
+    // a model call before the writer had said what they wanted.
+    expect(postedFor('/v1/creation/inline')).toHaveLength(0);
+    (dialog.querySelector('.ark-inline-rewrite-generate') as HTMLButtonElement).click();
+
+    // The ask carries the passage and the surrounding prose.
     await vi.waitFor(() => expect(postedFor('/v1/creation/inline')).toHaveLength(1));
     expect(postedFor('/v1/creation/inline')[0]).toMatchObject({
       text: '需要删减的句子',
@@ -329,6 +369,7 @@ describe('the bar’s four actions', () => {
     const editor = h.current!.editor as unknown as ReturnType<typeof fakeEditor>;
     h.bar.show(RECT, '笔记/长文.md');
     await act('rewrite');
+    await askForRewrite();
 
     const apply = await enabled('.ark-inline-rewrite-apply');
     apply.click();
@@ -346,6 +387,7 @@ describe('the bar’s four actions', () => {
     const editor = h.current!.editor as unknown as ReturnType<typeof fakeEditor>;
     h.bar.show(RECT, '笔记/长文.md');
     await act('rewrite');
+    await askForRewrite();
 
     const insert = await enabled('.ark-inline-rewrite-insert');
     insert.click();

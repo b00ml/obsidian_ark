@@ -15,7 +15,7 @@
  */
 
 import type { ChatMessage, NoteReference } from './chatClient';
-import type { AssistantMessage, FailoverNotice, ToolCall, ToolResult } from './chatModel';
+import type { AssistantMessage, FailoverNotice, ToolCall, ToolResult, TurnCost } from './chatModel';
 import {
   failoverNoticeText,
   formatDuration,
@@ -95,8 +95,13 @@ export class ChatPanel {
   private turnDurationMs = 0;
   private turnInputTokens = 0;
   private turnOutputTokens = 0;
-  private readonly stepEls = new Map<string, HTMLElement>();
-  private readonly calls = new Map<string, ToolCall>();
+  /**
+   * The cost of the turn that just finished, kept for exactly one read: `finishTurn()` freezes it
+   * and the view copies it onto the assistant message before resetting the live counters, so a
+   * later repaint can redraw the same "步 · 工具 · 耗时 · token" line.
+   */
+  lastFinishedCost: TurnCost | null = null;
+  private readonly stepEls = new Map<string, HTMLElement>();  private readonly calls = new Map<string, ToolCall>();
   /** The current turn's reference strip, and the bubble it belongs to. */
   private refStripEl: HTMLElement | null = null;
   private refStripMsgEl: HTMLElement | null = null;
@@ -411,6 +416,15 @@ export class ChatPanel {
     const contentEl = this.liveContentEl;
     const text = this.liveTextNode?.data ?? null;
     const trace = this.liveTrace;
+    // Freeze the cost before the counters below are reset: this is the only moment the turn's
+    // totals still exist, and the transcript needs them to survive a repaint.
+    this.lastFinishedCost = {
+      steps: this.lastStep,
+      toolCalls: this.calls.size,
+      durationMs: this.turnDurationMs,
+      inputTokens: this.turnInputTokens,
+      outputTokens: this.turnOutputTokens,
+    };
     this.liveMsgEl = null;
     this.liveContentEl = null;
     this.liveTextNode = null;
@@ -431,6 +445,33 @@ export class ChatPanel {
     // Same element, same position in the list: only its content changes, so nothing can flash.
     this.deps.renderMarkdown(contentEl, text);
     return true;
+  }
+
+  /**
+   * Redraw a finished turn's cost line under its bubble.
+   *
+   * The same `traceSummary` the live trace header uses, so a restored line reads exactly like the
+   * one the user watched while the turn ran. Called by the replay after a repaint; a turn with no
+   * step yet gets nothing (there is no cost to report).
+   */
+  renderTurnCost(index: number, cost: TurnCost): void {
+    if (cost.steps <= 0) return;
+    const msgEl = this.msgEls[index];
+    if (msgEl === undefined) return;
+    const existing = msgEl.querySelector<HTMLElement>('.ark-turn-cost');
+    const line =
+      existing ??
+      (() => {
+        const el = msgEl.ownerDocument.createElement('div');
+        el.className = 'ark-turn-cost';
+        msgEl.appendChild(el);
+        return el;
+      })();
+    line.textContent = traceSummary(cost.steps, cost.toolCalls, 0, {
+      durationMs: cost.durationMs,
+      inputTokens: cost.inputTokens,
+      outputTokens: cost.outputTokens,
+    });
   }
 
   /**

@@ -37,7 +37,10 @@ export const INLINE_REWRITE_TITLE = '快捷润色';
 export const INLINE_REWRITE_APPLY_LABEL = '替换原文';
 export const INLINE_REWRITE_INSERT_LABEL = '在下方插入';
 export const INLINE_REWRITE_CANCEL_LABEL = '取消';
-export const INLINE_REWRITE_CUSTOM_PLACEHOLDER = '或写一句自定义指令，回车执行';
+export const INLINE_REWRITE_CUSTOM_PLACEHOLDER = '或写一句自定义指令，然后点生成改写';
+/** The confirm button: nothing is requested until the writer presses it. */
+export const INLINE_REWRITE_GENERATE_LABEL = '生成改写';
+export const INLINE_REWRITE_GENERATING_LABEL = '正在改写…';
 
 /** One ask, exactly as the host turns it into a `/v1/creation/inline` body. */
 export interface InlineRewriteAsk {
@@ -93,7 +96,10 @@ export function InlineRewriteDialog({
   const [instruction, setInstruction] = useState('');
   const [result, setResult] = useState<InlineRewriteResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(true);
+  // Opening the dialog asks for nothing: the writer picks a way (or types an instruction) and
+  // presses the confirm button. An auto-request on mount spent a model call before the writer
+  // had said what they wanted, and a preset click then re-ran it — two answers for one intent.
+  const [busy, setBusy] = useState(false);
 
   // One abort controller per in-flight ask, plus the generation guard that drops a stale
   // answer. Both live in refs: they are identity, not rendered state.
@@ -105,6 +111,10 @@ export function InlineRewriteDialog({
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
   const dismissRef = useRef<() => void>(() => {});
+  // The chosen preset lives in a ref as well as state: a click on 生成改写 can land in the same
+  // tick as the preset click, and `submit` must read the choice the writer just made rather than
+  // last render's value.
+  const actionRef = useRef<InlineRewriteAction>(initialAction);
 
   const submit = (nextAction: InlineRewriteAction, custom: string): void => {
     const trimmed = custom.trim();
@@ -112,6 +122,7 @@ export function InlineRewriteDialog({
     // the server would refuse it anyway (contract). Stay put and let the writer type.
     if (nextAction === 'custom' && trimmed === '') {
       setAction('custom');
+      actionRef.current = 'custom';
       setError(null);
       setBusy(false);
       return;
@@ -120,6 +131,7 @@ export function InlineRewriteDialog({
     const controller = new AbortController();
     abortRef.current = controller;
     setAction(nextAction);
+    actionRef.current = nextAction;
     setBusy(true);
     setError(null);
 
@@ -148,16 +160,15 @@ export function InlineRewriteDialog({
     );
   };
 
-  // The first suggestion arrives without a click — the dialog exists to show one. Unmounting
-  // invalidates it too: a host that tears the dialog down (a note switch, a tab change) must not
-  // have a late answer applied to whatever it renders next.
+  // Unmounting aborts an in-flight ask: a host that tears the dialog down (a note switch, a tab
+  // change) must not have a late answer applied to whatever it renders next. No ask is started
+  // here — the writer chooses the way and presses 生成改写.
   useEffect(() => {
-    submit(initialAction, '');
     return () => {
       abortRef.current?.abort();
       guardRef.current?.next();
     };
-    // One ask per opening: the props are the dialog's opening state, not live inputs.
+    // One lifecycle per opening: the props are the dialog's opening state, not live inputs.
   }, []);
 
   // Esc closes and aborts: the writer's note is never touched by a dismissal.
@@ -203,7 +214,13 @@ export function InlineRewriteDialog({
             type="button"
             class="ark-inline-rewrite-preset"
             aria-pressed={preset.action === action}
-            onClick={() => submit(preset.action, '')}
+            onClick={() => {
+              // Selecting a preset only marks the choice: the request waits for 生成改写 (or
+              // Enter in the instruction box), so switching between presets costs nothing.
+              setAction(preset.action);
+              actionRef.current = preset.action;
+              setError(null);
+            }}
           >
             {preset.label}
           </button>
@@ -220,11 +237,42 @@ export function InlineRewriteDialog({
         onKeyDown={(event) => {
           if (event.key !== 'Enter') return;
           event.preventDefault();
-          // Read the box, not the last rendered state: Enter can land in the same tick as the
-          // final keystroke of the instruction.
-          submit('custom', (event.target as HTMLInputElement).value);
+          // Read the DOM value, not the last rendered state: Enter can land in the same tick as
+          // the final keystroke of the instruction, before state has flushed.
+          const typed = (event.target as HTMLInputElement).value.trim();
+          if (typed === '') {
+            // Nothing typed is not a custom ask. Run the chosen preset instead — and if the
+            // choice is `custom` itself, there is nothing to send at all.
+            if (actionRef.current === 'custom') return;
+            submit(actionRef.current, '');
+            return;
+          }
+          submit('custom', typed);
         }}
       />
+
+      {/* One confirm for both ways of asking: a preset still needs a press, and a typed
+          instruction uses the same button, so there is exactly one place a request starts.
+          The label stays 生成改写 while busy (only its disabled state changes) so the button is
+          always findable by the same words — a label that swaps to 正在改写 made the control
+          vanish from anything looking it up by name. */}
+      <div class="ark-inline-rewrite-ask">
+        <button
+          type="button"
+          class="ark-inline-rewrite-generate"
+          disabled={busy || (action === 'custom' && instruction.trim() === '')}
+          onClick={() => {
+            const typed = instruction.trim();
+            // A typed instruction wins over the selected preset: it is the more specific ask.
+            // With nothing typed the current preset is the ask, and `custom` is only reachable
+            // when the writer actually selected it.
+            const next: InlineRewriteAction = typed === '' ? actionRef.current : 'custom';
+            submit(next, typed);
+          }}
+        >
+          {INLINE_REWRITE_GENERATE_LABEL}
+        </button>
+      </div>
 
       {error !== null ? (
         <div class="ark-inline-rewrite-error" role="alert">
@@ -233,7 +281,7 @@ export function InlineRewriteDialog({
       ) : busy ? (
         <div class="ark-inline-rewrite-state">正在改写…</div>
       ) : result === null ? (
-        <div class="ark-inline-rewrite-state">写一句指令，回车生成改写建议</div>
+        <div class="ark-inline-rewrite-state">选一种改写方式，或写一句指令，然后点「生成改写」</div>
       ) : (
         <SplitDiffView files={[{ path: '', before: text, after: result.rewritten }]} />
       )}

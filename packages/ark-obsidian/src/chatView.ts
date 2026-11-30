@@ -14,6 +14,7 @@ import {
   type ChatState,
   type PendingAction,
   type ToolCall,
+  type TurnCost,
   addUserMessage,
   applyEvent,
   composerAction,
@@ -459,6 +460,13 @@ export class ChatView extends ItemView {
     }
     if (this.state.error) this.renderError(messagesEl, this.state.error);
 
+    // Replay the per-turn footers after a full repaint. `render()` empties the container, so the
+    // bars `finishTurn()` drew are gone with the old nodes: switching tabs, opening a session or
+    // starting a new conversation used to lose a finished turn's cost line and its
+    // `查看双栏 Diff` / `撤销本轮` buttons while the turn itself stayed in the transcript. The
+    // data is all still in `state`, so draw it again rather than dropping it.
+    this.replayTurnFooters();
+
     // Composer
     const inputContainer = containerEl.createDiv({ cls: 'ark-input-area' });
     this.attachmentBarEl = inputContainer.createDiv({ cls: 'ark-attachments ark-attachments-empty' });
@@ -903,12 +911,63 @@ export class ChatView extends ItemView {
   private finishTurn(): void {
     this.state = stopStreaming(this.state);
     this.panel.finishTurn();
+    this.freezeTurnCost();
     this.attachFeedbackBar();
     this.attachRevisionBar();
     this.refreshAnnotationsAfterTurn();
     this.syncInputState();
     this.syncToolbar();
     this.scrollToBottom();
+  }
+
+  /**
+   * Copy the finished turn's cost (and its snapshot, if any) onto its assistant message.
+   *
+   * The panel's live counters are reset by `finishTurn()`, and `render()` empties the container
+   * on every repaint. Without this the cost line and the diff/undo buttons belonged to one DOM
+   * node: switching tabs, opening another session or starting a new conversation dropped them
+   * while the reply stayed in the transcript.
+   */
+  private freezeTurnCost(): void {
+    const cost = this.panel.lastFinishedCost;
+    if (cost === null) return;
+    this.panel.lastFinishedCost = null;
+    const index = this.state.messages.length - 1;
+    const message = this.state.messages[index];
+    if (message === undefined || !('toolCalls' in message)) return;
+    const snapshot = this.state.lastSnapshot;
+    const frozen: TurnCost = {
+      ...cost,
+      snapshot:
+        snapshot !== null && snapshot.commit !== undefined && snapshot.commit !== null
+          ? { commit: snapshot.commit, files: snapshot.files ?? 0 }
+          : null,
+    };
+    this.state = {
+      ...this.state,
+      messages: this.state.messages.map((entry, at) =>
+        // Narrowed on `toolCalls`, the field only an assistant bubble carries: a plain user
+        // message must never acquire a cost line.
+        at === index && 'toolCalls' in entry ? { ...entry, turnCost: frozen } : entry,
+      ),
+    };
+  }
+
+  /** Redraw the cost line and the diff/undo buttons for every turn that has them. */
+  private replayTurnFooters(): void {
+    this.state.messages.forEach((message, index) => {
+      // `ChatMessage.role` is the wide `'user' | 'assistant' | 'system'`, so `role` alone cannot
+      // narrow the union — `toolCalls` is the field only the assistant bubble carries.
+      if (!('toolCalls' in message)) return;
+      const cost: TurnCost | undefined = message.turnCost;
+      if (cost === undefined) return;
+      this.panel.renderTurnCost(index, cost);
+      if (cost.snapshot === null || cost.snapshot === undefined) return;
+      const slot = this.panel.attachTurnActions(index);
+      if (slot === null) return;
+      // A repaint always builds fresh nodes, so the two buttons are simply drawn again.
+      this.drawRevisionButtons(slot, cost.snapshot.commit, cost.snapshot.files);
+    });
   }
 
   /**
@@ -923,19 +982,29 @@ export class ChatView extends ItemView {
     if (actions === null) return;
     const slot = this.panel.attachTurnActions(this.state.messages.length - 1);
     if (slot === null) return;
-    slot.querySelector('.ark-turn-actions-diff')?.remove();
-    slot.querySelector('.ark-turn-actions-undo')?.remove();
+    if (slot.querySelector('.ark-turn-actions-diff') !== null) return;
+    this.drawRevisionButtons(slot, actions.commit, actions.files);
+  }
+
+  /**
+   * Draw the two buttons a committed turn's footer carries.
+   *
+   * Shared by the live path (`attachRevisionBar`) and the replay after a repaint
+   * (`replayTurnFooters`), so a restored footer behaves exactly like a freshly drawn one.
+   */
+  private drawRevisionButtons(slot: HTMLElement, commit: string, files: number): void {
     const diff = slot.createEl('button', {
       cls: 'ark-turn-actions-diff',
       text: REVISE_DIFF_LABEL,
-      attr: { type: 'button', title: `查看 ${actions.commit.slice(0, 8)} 的改动` },
+      attr: { type: 'button', title: `查看 ${commit.slice(0, 8)} 的改动` },
     });
-    diff.onclick = () => void this.showTurnDiff(actions.commit);    const undo = slot.createEl('button', {
+    diff.onclick = () => void this.showTurnDiff(commit);
+    const undo = slot.createEl('button', {
       cls: 'ark-turn-actions-undo',
       text: REVISE_UNDO_LABEL,
       attr: { type: 'button', title: '撤销这一轮的正文修改与批注核销' },
     });
-    undo.onclick = () => void this.undoTurn(actions.commit, actions.files);
+    undo.onclick = () => void this.undoTurn(commit, files);
   }
 
   /**

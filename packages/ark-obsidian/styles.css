@@ -106,14 +106,17 @@ body {
   display: inline-flex;
   align-items: center;
   gap: var(--ark-space-2);
-  height: 28px;
-  padding: 0 var(--ark-space-2);
+  /* 36px on the 4px grid: the row had shrunk to 28px and read as a control strip rather than
+     the panel's primary navigation next to 14px body text. */
+  height: 36px;
+  padding: 0 var(--ark-space-3);
   border: none;
   border-radius: var(--ark-radius-sm);
   background: transparent;
   color: var(--ark-text-muted);
   font-family: inherit;
-  font-size: var(--ark-text-sm);
+  /* 13.5px, not 12px: labels sit beside the panel's 13.5px base text now. */
+  font-size: var(--ark-text-base);
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
@@ -154,14 +157,14 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   color: currentColor;
 }
 
 .ark-nav-icon svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .ark-nav-badge {
@@ -3024,3 +3027,62 @@ button.ark-turn-actions-undo:hover {
   padding: var(--ark-space-1) 0;
 }
 
+
+/* ------------------------------------------------- Spec 3b live-acceptance fixes -- */
+
+/* A finished turn's cost line. Sits under the bubble's own footer, quiet enough to ignore and
+   present enough to answer "what did that turn cost" long after it closed. */
+.ark-turn-cost {
+  margin-top: var(--ark-space-2);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  line-height: 1.5;
+}
+
+/* The confirm button that starts an inline rewrite. Nothing is requested until it is pressed,
+   so it has to read as the dialog's one action rather than a third preset. */
+button.ark-inline-rewrite-generate {
+  height: 28px;
+  min-height: 0;
+  margin-bottom: var(--ark-space-3);
+  padding: 0 var(--ark-space-4);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius);
+  background: var(--ark-bg-raised);
+  color: var(--ark-text);
+  font-family: inherit;
+  font-size: var(--ark-text-sm);
+  font-weight: 500;
+}
+
+button.ark-inline-rewrite-generate:hover:not(:disabled) {
+  background: var(--ark-bg-sunken);
+  border-color: var(--ark-text-faint);
+}
+
+button.ark-inline-rewrite-generate:disabled {
+  color: var(--ark-text-faint);
+  cursor: not-allowed;
+}
+
+/* The intent picker row of the selection bar: five tags and cancel on one line, above the box
+   that is always visible now, so switching a tag never hides what was already typed. */
+.ark-selection-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-bottom: var(--ark-space-2);
+}
+
+button.ark-selection-tag[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--ark-accent) 12%, var(--ark-bg));
+  color: var(--ark-text);
+}
+
+/* The confirm slot of the inline-rewrite dialog: one action, right-aligned above the foot. */
+.ark-inline-rewrite-ask {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--ark-space-2);
+}

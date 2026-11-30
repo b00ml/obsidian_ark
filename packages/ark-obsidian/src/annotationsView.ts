@@ -53,6 +53,14 @@ export interface AnnotationsViewApp {
      */
     getActiveViewOfType?(type: unknown): unknown;
   };
+  /**
+   * Present only when the host hands over the whole `App`, which the `+ 整页` prompt needs: an
+   * Obsidian `Modal` must be constructed with the real `App` (its own machinery reads `vault`
+   * and layout readiness), so a shell that slices `app` down to `{ workspace }` can still render
+   * the panel — it just cannot open the native prompt, and the default prompt falls back to a
+   * plain browser prompt rather than throwing inside `open()`.
+   */
+  vault?: unknown;
 }
 
 /** The one part of `MarkdownView` a `定位` needs: an editor that can scroll and select. */
@@ -115,6 +123,17 @@ export function revisePrompt(
 
 function obsidianPrompt(app: AnnotationsViewApp): PageCommentPrompt {
   return (initial, done) => {
+    // A host that did not hand over the whole `App` cannot build an Obsidian `Modal`: its own
+    // machinery reads `vault` and layout readiness, and constructing one with a sliced object
+    // throws inside `open()` — which is exactly why this button once looked dead. Falling back to
+    // the browser prompt keeps the action working instead of failing silently in the void.
+    if (app.vault === undefined) {
+      const typed = window.prompt('整页批注', initial);
+      done(typed);
+      return;
+    }
+    // The real `App` satisfies the runtime contract; the narrow interface above only describes
+    // the part this module reads.
     const modal = new Modal(app as never);
     modal.onOpen = () => {
       const content = modal.contentEl;

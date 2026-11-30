@@ -244,7 +244,7 @@ export class SelectionBar {
         await this.store(resolved, 'delete', '');
         return;
       case 'annotate':
-        this.pickTag(resolved, path);
+        this.pickTag(resolved);
         return;
       case 'rewrite':
         if (resolved.editor === null) {
@@ -288,34 +288,65 @@ export class SelectionBar {
     }
   }
 
-  /** `加批注` step 1: the five intents, in place of the action row. */
-  private pickTag(resolved: ResolvedSelection, path: string): void {
+  /**
+   * `加批注`: the five intents and the comment box on one screen.
+   *
+   * One step, not two. The old flow asked for a tag first and only then revealed the box, so a
+   * writer who changed their mind had to cancel back out and start over — and the box appeared
+   * just as they had begun typing a tag-driven sentence. Now the choice highlights (`aria-pressed`)
+   * and the box is always there: switching tags keeps whatever was already typed, and `删减`
+   * stays save-with-nothing-typed.
+   */
+  private pickTag(resolved: ResolvedSelection): void {
     const bar = this.el;
     if (bar === null) return;
     bar.replaceChildren();
-    for (const tag of Object.keys(ANNOTATION_TAG_LABELS) as AnnotationTag[]) {
-      const button = this.button(tag, ANNOTATION_TAG_LABELS[tag], 'ark-selection-tag');
-      button.dataset.tag = tag;
-      button.addEventListener('click', () => this.askComment(resolved, path, tag));
-      bar.appendChild(button);
-    }
-    const cancel = this.button('cancel', '取消', 'ark-selection-cancel');
-    cancel.addEventListener('click', () => this.hide());
-    bar.appendChild(cancel);
-    this.place();
-  }
 
-  /** `加批注` step 2: one line of comment. Enter saves, Shift+Enter breaks the line. */
-  private askComment(resolved: ResolvedSelection, path: string, tag: AnnotationTag): void {
-    const bar = this.el;
-    if (bar === null || this.openPath !== path) return;
-    bar.replaceChildren();
+    // The chosen tag lives on the bar, not in a closure the tag buttons each capture: every
+    // button has to see the *current* choice, and the save handler reads it at click time.
+    let chosen: AnnotationTag = 'rewrite';
+
+    const row = document.createElement('div');
+    row.className = 'ark-selection-tags';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', '批注意图');
+
     const input = document.createElement('textarea');
     input.className = 'ark-selection-comment';
     input.rows = 2;
-    input.placeholder =
-      tag === 'delete' ? '可不填：留空即存「删除选中片段」' : `${ANNOTATION_TAG_LABELS[tag]}：写一句批注`;
     input.setAttribute('aria-label', '批注内容');
+
+    const placeholderFor = (tag: AnnotationTag): string =>
+      tag === 'delete' ? '可不填：留空即存「删除选中片段」' : `${ANNOTATION_TAG_LABELS[tag]}：写一句批注`;
+
+    const save = this.button('save', '保存', 'ark-selection-save');
+
+    const syncChoice = (): void => {
+      row.querySelectorAll<HTMLButtonElement>('button[data-tag]').forEach((button) => {
+        button.setAttribute('aria-pressed', button.dataset.tag === chosen ? 'true' : 'false');
+      });
+      input.placeholder = placeholderFor(chosen);
+      // `删减` is the one intent that may be stored with nothing typed, so it is the only one
+      // whose save button is always live.
+      save.disabled = chosen !== 'delete' && input.value.trim() === '';
+    };
+
+    for (const tag of Object.keys(ANNOTATION_TAG_LABELS) as AnnotationTag[]) {
+      const button = this.button(tag, ANNOTATION_TAG_LABELS[tag], 'ark-selection-tag');
+      button.dataset.tag = tag;
+      button.addEventListener('click', () => {
+        chosen = tag;
+        syncChoice();
+        input.focus();
+      });
+      row.appendChild(button);
+    }
+
+    const cancel = this.button('cancel', '取消', 'ark-selection-cancel');
+    cancel.addEventListener('click', () => this.hide());
+    row.appendChild(cancel);
+
+    input.addEventListener('input', syncChoice);
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         // A cancel here, not a keystroke for the document listener to also act on.
@@ -326,12 +357,14 @@ export class SelectionBar {
       }
       if (event.key !== 'Enter' || event.shiftKey) return;
       event.preventDefault();
-      void this.store(resolved, tag, input.value);
+      void this.store(resolved, chosen, input.value);
     });
+    save.addEventListener('click', () => void this.store(resolved, chosen, input.value));
+
+    bar.appendChild(row);
     bar.appendChild(input);
-    const save = this.button('save', '保存', 'ark-selection-save');
-    save.addEventListener('click', () => void this.store(resolved, tag, input.value));
     bar.appendChild(save);
+    syncChoice();
     this.place();
     input.focus();
   }

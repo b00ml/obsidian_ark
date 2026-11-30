@@ -50,7 +50,11 @@ export class ArkMainView extends ItemView {
     this.history = new HistoryView(leaf, getClient, getSettings);
     this.memory = new MemoryView(leaf, getClient, getSettings);
     this.annotations = new AnnotationsView(
-      { workspace: this.app.workspace },
+      // The whole `App`, not a `{ workspace }` slice: the `+ 整页` prompt builds an Obsidian
+      // `Modal`, and `Modal`'s own machinery reaches for `app.vault` / layout readiness. A sliced
+      // object made `new Modal(app)` throw inside `open()`, which the caller swallowed — so the
+      // button looked dead.
+      this.app,
       getSettings,
       undefined,
       plugin.annotationCounts,
