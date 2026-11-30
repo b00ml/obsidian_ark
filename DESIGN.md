@@ -39,6 +39,7 @@
 
 - **浏览器真实渲染结果是唯一视觉验收标准**：改动涉及视觉/布局时，必须在真实 Chromium 里打开页面检查对齐、换行、留白与重叠并截图确认；jsdom/单测绿**不能**替代视觉验收，代码计算值更不能。
 - 验收清单：4px 栅格无违例；无嵌套边框；次要控件 hover 才出现；窄栏（Obsidian 侧栏宽度）无溢出、无重叠、无错误换行；浅/深色与各主题预设下都成立。
+- **可机器判定的那几项先跑脚本，再人工看图**：`cd packages/ark-ui && npm run harness` 后在浏览器打开 `harness/static/index.html`，再执行 `node packages/ark-ui/harness/measure.mjs --print` 把输出粘进 devtools。它检查水平溢出、焦点环、以及按钮是否被宿主 `--input-height` 覆盖（30px），返回 `{ok, findings, summary}`。这三项结果确定，失败必是真的；**它不判断好看与否**，节奏/色感/光学对齐仍归人工。
 
 ## 7. 工具与依赖禁令
 

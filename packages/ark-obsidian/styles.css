@@ -1998,7 +1998,9 @@ button.ark-annotation-delete:hover {
 /* A visible focus ring on every interactive control in our views. Individual rules below
    (`button.ark-*`) only restate fill/height; without this block the annotation, inline-rewrite
    and filter buttons fall back to the browser default `outline: auto 1px`, which DESIGN.md §6
-   rejects ("焦点环可见"). Declared after the resets above so it is not the reset that wins. */
+   rejects ("焦点环可见"). Declared after the resets above so it is not the reset that wins.
+   Form fields are included because DESIGN.md §3 says "所有可点元素…带可见焦点环" — a textarea or
+   search box is as clickable as a button, and the host only gives them a browser-default ring. */
 .ark-chat-view button:focus-visible,
 .ark-history button:focus-visible,
 .ark-memory button:focus-visible,
@@ -2006,7 +2008,15 @@ button.ark-annotation-delete:hover {
 .ark-annotations-view button:focus-visible,
 .ark-preview button:focus-visible,
 button.ark-btn:focus-visible,
-button.ark-empty-action:focus-visible {
+button.ark-empty-action:focus-visible,
+.ark-chat-view textarea:focus-visible,
+.ark-chat-view input:focus-visible,
+.ark-history input:focus-visible,
+.ark-preview textarea:focus-visible,
+.ark-preview input:focus-visible,
+textarea.ark-pending-action-reason:focus-visible,
+input.ark-filterbar-search:focus-visible,
+input.ark-inline-rewrite-instruction:focus-visible {
   outline: 2px solid var(--ark-accent);
   outline-offset: 1px;
 }
