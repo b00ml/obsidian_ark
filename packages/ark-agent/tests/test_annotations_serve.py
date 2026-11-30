@@ -9,6 +9,7 @@ the service stopped and started again — not an in-memory cache.
 import asyncio
 import hashlib
 import json
+import subprocess
 
 import httpx
 import httpx2
@@ -220,3 +221,272 @@ def test_annotations_never_pollute_retrieval_and_never_touch_the_note(annotated)
     listed = tool(server, "query_notes", {"limit": 200})
     assert "ark/annotations" not in json.dumps(listed.structured_content["result"], ensure_ascii=False)
     assert json.loads(tool(server, "links", {"path": NOTE_PATH}).content[0].text) == graph
+
+
+# ------------------------------------------------------------------ editing and settling
+
+
+def _patch(http: httpx.Client, annotation_id: str, **body) -> httpx.Response:
+    return http.patch(f"/v1/annotations/{annotation_id}", json={"path": NOTE_PATH, **body})
+
+
+def test_editing_a_comment_and_its_tag_is_read_back_from_the_next_listing(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        edited = _patch(http, created["id"], comment="换个说法：这句要更短。", tag="rewrite")
+        listed = _list(http, path=NOTE_PATH)
+
+    assert edited.status_code == 200, edited.text
+    assert (edited.json()["comment"], edited.json()["tag"]) == ("换个说法：这句要更短。", "rewrite")
+    item = listed["annotations"][0]
+    assert (item["comment"], item["tag"]) == ("换个说法：这句要更短。", "rewrite")
+    # An edit is a hand edit: the note itself never changes.
+    assert (server.vault / NOTE_PATH).read_text(encoding="utf-8") == NOTE
+
+
+def test_settling_a_remark_stamps_the_time_and_reopening_clears_it(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        resolved = _patch(http, created["id"], status="resolved")
+        still_open = _list(http, path=NOTE_PATH, status="open")
+        settled = _list(http, path=NOTE_PATH, status="resolved")
+
+        reopened = _patch(http, created["id"], status="open")
+        after = _list(http, path=NOTE_PATH, status="open")
+
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["status"] == "resolved"
+    assert resolved.json()["resolved_at"]  # a settle time, so `已解决` can be sorted by when
+    assert still_open["annotations"] == [] and still_open["open_counts"] == {}
+    assert [item["id"] for item in settled["annotations"]] == [created["id"]]
+
+    assert reopened.json()["status"] == "open"
+    assert reopened.json()["resolved_at"] is None  # waiting again means no settle time
+    assert [item["id"] for item in after["annotations"]] == [created["id"]]
+    assert after["open_counts"] == {NOTE_PATH: 1}
+
+
+def test_a_patch_that_changes_nothing_leaves_the_stored_timestamps_alone(annotated):
+    """An untouched field is not a write: the panel sends only what the user changed."""
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        answered = _patch(http, created["id"], comment=created["comment"])
+
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["updated_at"] == created["updated_at"]
+
+
+def test_editing_an_unknown_annotation_is_a_404_and_a_blank_comment_changes_nothing(annotated):
+    """`PATCH` follows the shared optional-text rule: whitespace-only means "not sent".
+
+    An emptied comment box therefore cannot blank a stored remark — the answer comes back with
+    the old words, which is what the panel then renders, so the user sees the edit did not take.
+    """
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        missing = _patch(http, "a-19990101-nope00", comment="x")
+        blank = _patch(http, created["id"], comment="   ")
+        bogus_status = _patch(http, created["id"], status="archived")
+
+    assert missing.status_code == 404
+    assert "a-19990101-nope00" in missing.json()["detail"]
+    assert blank.status_code == 200
+    assert blank.json()["comment"] == created["comment"]
+    assert bogus_status.status_code == 422
+    assert "status" in bogus_status.text
+
+
+def test_deleting_the_last_annotation_removes_the_notes_file(annotated):
+    server, created = annotated
+    stored = server.vault / f"ark/annotations/{hashlib.sha256(NOTE_PATH.encode()).hexdigest()[:16]}.json"
+    assert stored.exists()
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        deleted = http.request(
+            "DELETE", f"/v1/annotations/{created['id']}", json={"path": NOTE_PATH}
+        )
+        listed = _list(http, path=NOTE_PATH, status="all")
+
+    assert deleted.status_code == 200, deleted.text
+    answer = deleted.json()
+    assert answer["annotation_id"] == created["id"]
+    assert answer["file_removed"] is True
+    assert answer["open_remaining"] == 0
+    # No empty shell is left under the managed area, and the list is a real empty state.
+    assert not stored.exists()
+    assert listed["annotations"] == [] and listed["open_counts"] == {}
+
+
+def test_deleting_one_of_two_keeps_the_other_and_the_file(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        second = _create(http, scope="page", tag="idea", anchor=None, comment="整页再想想。")
+        deleted = http.request("DELETE", f"/v1/annotations/{created['id']}", json={"path": NOTE_PATH})
+        listed = _list(http, path=NOTE_PATH)
+
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["file_removed"] is False
+    assert deleted.json()["open_remaining"] == 1
+    assert [item["id"] for item in listed["annotations"]] == [second["id"]]
+
+
+def test_deleting_an_unknown_annotation_is_a_404_and_removes_nothing(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        deleted = http.request("DELETE", "/v1/annotations/a-19990101-nope00", json={"path": NOTE_PATH})
+        listed = _list(http, path=NOTE_PATH)
+
+    assert deleted.status_code == 404
+    assert [item["id"] for item in listed["annotations"]] == [created["id"]]
+
+
+def test_clearing_resolved_reports_the_count_and_leaves_open_remarks(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        keep = _create(http, scope="page", tag="idea", anchor=None, comment="这条还没处理。")
+        settle = _create(http, scope="page", tag="idea", anchor=None, comment="这条已经改完。")
+        _patch(http, settle["id"], status="resolved")
+
+        cleared = http.post("/v1/annotations/clear-resolved", json={"path": NOTE_PATH})
+        listed = _list(http, path=NOTE_PATH, status="all")
+
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json() == {"note_path": NOTE_PATH, "removed": 1}
+    remaining = {item["id"] for item in listed["annotations"]}
+    assert remaining == {created["id"], keep["id"]}
+    assert all(item["status"] == "open" for item in listed["annotations"])
+
+
+def test_clearing_when_nothing_is_resolved_answers_zero_rather_than_failing(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        cleared = http.post("/v1/annotations/clear-resolved", json={"path": NOTE_PATH})
+        listed = _list(http, path=NOTE_PATH)
+
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["removed"] == 0
+    assert [item["id"] for item in listed["annotations"]] == [created["id"]]
+
+
+# ------------------------------------------------------------------ export
+
+
+def test_the_export_is_one_markdown_sheet_of_the_open_remarks_in_note_order(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        # A second remark further down the note sorts after the first, whatever was created first.
+        later = _create(
+            http,
+            anchor=_anchor("结尾。", NOTE, 11, "另一节"),
+            comment="结尾再补一句。",
+        )
+        _create(http, scope="page", tag="idea", anchor=None, comment="整篇换视角。")
+        exported = http.get("/v1/annotations/export", params={"path": NOTE_PATH})
+
+    assert exported.status_code == 200, exported.text
+    answer = exported.json()
+    assert (answer["note_path"], answer["status"], answer["count"]) == (NOTE_PATH, "open", 3)
+    text = answer["markdown"]
+    assert f"`{NOTE_PATH}`" in text and "共 3 条未解决" in text
+    # Each entry names its intent, its section, the quoted passage and the remark itself.
+    assert "**[删减]**（位于：`小节` · 约第 7 行）" in text
+    assert "> 原文：「需要删减的句子。」" in text
+    assert "   - 批注：这句是废话，删掉。" in text
+    # Stable order: the page remark first, then the passages from top to bottom.
+    order = [text.index(marker) for marker in ("整篇换视角。", "这句是废话", "结尾再补一句。")]
+    assert order == sorted(order)
+    # Ids are internal bookkeeping: the sheet is instructions, not a record dump.
+    assert created["id"] not in text and later["id"] not in text
+
+
+def test_the_export_narrows_to_resolved_and_to_everything(annotated):
+    server, created = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        _patch(http, created["id"], status="resolved")
+        opened = http.get("/v1/annotations/export", params={"path": NOTE_PATH}).json()
+        resolved = http.get(
+            "/v1/annotations/export", params={"path": NOTE_PATH, "status": "resolved"}
+        ).json()
+        everything = http.get(
+            "/v1/annotations/export", params={"path": NOTE_PATH, "status": "all"}
+        ).json()
+
+    assert opened["count"] == 0
+    assert "没有需要处理的批注" in opened["markdown"]
+    assert resolved["count"] == 1 and "这句是废话，删掉。" in resolved["markdown"]
+    assert everything["count"] == 1
+
+
+def test_an_unchanged_note_exports_byte_identical_text(annotated):
+    """The `复制` button must not produce drift between two clicks on an unchanged note."""
+    server, _ = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        first = http.get("/v1/annotations/export", params={"path": NOTE_PATH}).json()
+        second = http.get("/v1/annotations/export", params={"path": NOTE_PATH}).json()
+
+    assert first["markdown"] == second["markdown"]
+
+
+def test_the_export_needs_a_path_and_refuses_an_unknown_note(annotated):
+    server, _ = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        no_path = http.get("/v1/annotations/export")
+        unknown = http.get("/v1/annotations/export", params={"path": "笔记/没有这篇.md"})
+
+    assert no_path.status_code == 422  # required query parameter
+    assert unknown.status_code == 404
+    assert "笔记/没有这篇.md" in unknown.json()["detail"]
+
+
+# ------------------------------------------------------------------ no Git noise
+
+
+def test_a_full_review_session_leaves_the_vault_head_exactly_where_it_was(annotated):
+    """ADR 0005's whole point: a human's annotations never manufacture Git commits."""
+    server, created = annotated
+    before = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", "rev-parse", "HEAD"],
+        cwd=server.vault,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout.strip()
+    status_before = subprocess.run(
+        ["git", "status", "--porcelain", "--", NOTE_PATH],
+        cwd=server.vault,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        second = _create(http, scope="page", tag="idea", anchor=None, comment="整页换个视角。")
+        _patch(http, created["id"], comment="改一改措辞。", tag="rewrite")
+        _patch(http, second["id"], status="resolved")
+        _patch(http, second["id"], status="open")
+        http.request("DELETE", f"/v1/annotations/{second['id']}", json={"path": NOTE_PATH})
+        http.get("/v1/annotations/export", params={"path": NOTE_PATH})
+        http.post("/v1/annotations/clear-resolved", json={"path": NOTE_PATH})
+
+    after = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", "rev-parse", "HEAD"],
+        cwd=server.vault,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout.strip()
+    status_after = subprocess.run(
+        ["git", "status", "--porcelain", "--", NOTE_PATH],
+        cwd=server.vault,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout
+
+    assert after == before
+    assert status_after == status_before
+

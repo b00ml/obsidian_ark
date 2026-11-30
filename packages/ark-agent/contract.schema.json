@@ -79,6 +79,39 @@
           "title": "AnnotationAnchor",
           "type": "object"
         },
+        "AnnotationClearResolvedRequest": {
+          "description": "Body of POST /v1/annotations/clear-resolved: which note's settled remarks to prune.",
+          "properties": {
+            "path": {
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "title": "AnnotationClearResolvedRequest",
+          "type": "object"
+        },
+        "AnnotationClearResolvedResponse": {
+          "description": "How many settled remarks the prune removed, so the panel can say what happened.",
+          "properties": {
+            "note_path": {
+              "title": "Note Path",
+              "type": "string"
+            },
+            "removed": {
+              "title": "Removed",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "note_path",
+            "removed"
+          ],
+          "title": "AnnotationClearResolvedResponse",
+          "type": "object"
+        },
         "AnnotationCreateRequest": {
           "description": "Body of POST /v1/annotations: one review remark on one note.\n\n`anchor` is required for `scope=\"selection\"` and must be absent for `scope=\"page\"`.\nA blank `comment` is only acceptable with `tag=\"delete\"`, which then stores its\ncanonical one-click instruction.",
           "properties": {
@@ -121,6 +154,87 @@
           ],
           "title": "AnnotationCreateRequest",
           "type": "object"
+        },
+        "AnnotationDeleteRequest": {
+          "description": "Body of DELETE /v1/annotations/<id> — which note the remark belongs to.\n\nA path in a body rather than in the URL: only `annotation_id` addresses the record, and an\nannotation id is unique per note, not per vault, so the note has to travel with it.\n`DELETE` carries a body on purpose (the client library supports it), because the alternative\n— a path query string — would have to be re-encoded by every host.",
+          "properties": {
+            "path": {
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "title": "AnnotationDeleteRequest",
+          "type": "object"
+        },
+        "AnnotationDeleteResponse": {
+          "description": "What a single delete left behind.\n\n`file_removed` is the observable consequence of the storage rule — the note's annotation\nfile is gone once its last remark goes — and `open_remaining` is the number the tab badge\nneeds, so the host does not have to re-list to know whether it is finished.",
+          "properties": {
+            "annotation_id": {
+              "title": "Annotation Id",
+              "type": "string"
+            },
+            "file_removed": {
+              "title": "File Removed",
+              "type": "boolean"
+            },
+            "note_path": {
+              "title": "Note Path",
+              "type": "string"
+            },
+            "open_remaining": {
+              "title": "Open Remaining",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "note_path",
+            "annotation_id",
+            "file_removed",
+            "open_remaining"
+          ],
+          "title": "AnnotationDeleteResponse",
+          "type": "object"
+        },
+        "AnnotationExportResponse": {
+          "description": "GET /v1/annotations/export: the canonical review sheet as text, for `复制`.\n\nThe text is assembled once, in `ark_core.annotations.export_markdown`: a host that pasted\nits own template would produce a second dialect of the same instructions.",
+          "properties": {
+            "count": {
+              "title": "Count",
+              "type": "integer"
+            },
+            "markdown": {
+              "title": "Markdown",
+              "type": "string"
+            },
+            "note_path": {
+              "title": "Note Path",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/components/schemas/AnnotationFilter"
+            }
+          },
+          "required": [
+            "note_path",
+            "status",
+            "count",
+            "markdown"
+          ],
+          "title": "AnnotationExportResponse",
+          "type": "object"
+        },
+        "AnnotationFilter": {
+          "description": "The status a list or an export is narrowed to. `all` is a query value, never stored:\na status is `open` or `resolved`, and asking for `all` is asking for both.",
+          "enum": [
+            "open",
+            "resolved",
+            "all"
+          ],
+          "title": "AnnotationFilter",
+          "type": "string"
         },
         "AnnotationItem": {
           "description": "One stored annotation as the panel consumes it.\n\nThe stored fields are `id`/`scope`/`tag`/`status`/`anchor`/`comment`/`created_at`/\n`updated_at` plus the optional resolution fields; `note_path`, `line_range` and\n`drifted` are computed for this response from the note as it is now, so a host never\nhas to re-derive anchoring from the file.",
@@ -306,6 +420,51 @@
           ],
           "title": "AnnotationTag",
           "type": "string"
+        },
+        "AnnotationUpdateRequest": {
+          "description": "Body of PATCH /v1/annotations/<id>: the three things a reviewer changes.\n\nEvery field is optional and an omitted one means \"leave it alone\" — the panel sends only\nwhat the user actually changed. Whitespace-only `comment` follows the shared\n`blank_string_is_none` rule, so an emptied input box behaves like an untouched one instead\nof blanking a stored remark. `anchor` is deliberately absent: it is what the editor captured\nat selection time, so it moves with a re-anchoring flow, never with a typed body.",
+          "properties": {
+            "comment": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Comment"
+            },
+            "path": {
+              "title": "Path",
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AnnotationStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tag": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AnnotationTag"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "title": "AnnotationUpdateRequest",
+          "type": "object"
         },
         "ArkExtensions": {
           "description": "Ark-specific extensions in request body.\n\n`workbench` is the optional workbench focus (`active_note`, `attachments`). It is kept\nverbatim here and sanitized by the agent; any malformed sub-field is dropped there rather\nthan answered with a 400, and it is never persisted.",
@@ -1263,9 +1422,8 @@
               "name": "status",
               "required": false,
               "schema": {
-                "default": "open",
-                "title": "Status",
-                "type": "string"
+                "$ref": "#/components/schemas/AnnotationFilter",
+                "default": "open"
               }
             }
           ],
@@ -1329,6 +1487,192 @@
             }
           },
           "summary": "Create Annotation"
+        }
+      },
+      "/v1/annotations/clear-resolved": {
+        "post": {
+          "description": "Prune every settled remark on one note; answer with how many went.\n\n`0` is a real answer, not an error: \"there was nothing to clean\" is what the panel tells\nthe user, and an error would make a harmless click look like a failure.",
+          "operationId": "clear_resolved_v1_annotations_clear_resolved_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationClearResolvedRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AnnotationClearResolvedResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Clear Resolved"
+        }
+      },
+      "/v1/annotations/export": {
+        "get": {
+          "description": "The note's remarks as one Markdown review sheet — what `复制` puts on the clipboard.\n\n`path` is required: a sheet that mixed notes would name several documents and instruct a\nreader to edit them all, which is not a request anyone can answer. Items are numbered in\nnote order, so an unchanged note exports byte-identical text.",
+          "operationId": "export_annotations_v1_annotations_export_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "path",
+              "required": true,
+              "schema": {
+                "title": "Path",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "status",
+              "required": false,
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationFilter",
+                "default": "open"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AnnotationExportResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Export Annotations"
+        }
+      },
+      "/v1/annotations/{annotation_id}": {
+        "delete": {
+          "description": "Delete one remark; the note's file disappears with its last one.\n\nThe note is named in the body because an annotation id is unique inside its note's file,\nnot across the vault: `DELETE` cannot carry it any other way without a second lookup that\ncould silently pick the wrong note's remark.",
+          "operationId": "delete_annotation_v1_annotations__annotation_id__delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "annotation_id",
+              "required": true,
+              "schema": {
+                "title": "Annotation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationDeleteRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AnnotationDeleteResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Delete Annotation"
+        },
+        "patch": {
+          "description": "Edit one remark's words, its intent, or whether it is settled; answer with it.\n\nAn omitted field means \"leave it alone\" — the panel sends only what the user changed, so\na `PATCH` carrying just `status` cannot overwrite a comment someone else was editing.\nResolving stamps `resolved_at`; reopening clears it (and `resolved_commit`) because a\nreopened remark is waiting again.",
+          "operationId": "update_annotation_v1_annotations__annotation_id__patch",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "annotation_id",
+              "required": true,
+              "schema": {
+                "title": "Annotation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationUpdateRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AnnotationItem"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Update Annotation"
         }
       },
       "/v1/chat/completions": {
