@@ -47,6 +47,18 @@ export {
   type EmptyStateProps,
 } from './components/EmptyState';
 
+// AnnotationsPanel (Spec 3b): a note's review remarks as a flat list with the `+ 整页` action.
+// The tag vocabulary is exported so a host maps stored tags and intent styles through one source.
+export {
+  ANNOTATION_TAGS,
+  AnnotationsPanel,
+  type AnnotationAnchorView,
+  type AnnotationListScope,
+  type AnnotationTag,
+  type AnnotationView,
+  type AnnotationsPanelProps,
+} from './annotations/AnnotationsPanel';
+
 // SplitDiffView (ticket 03): side-by-side diff with CJK+Latin word-level highlights and the
 // shared request-generation race guard. New primitives keep appending dedicated blocks here.
 export {

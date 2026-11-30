@@ -367,6 +367,18 @@ def test_a_write_made_through_the_tool_lands_in_one_committed_snapshot(ark_serve
     assert (ark_server.vault / "新笔记.md").read_text(encoding="utf-8").endswith("写入一次。\n")
 
 
+def test_no_annotation_tool_is_published_on_the_external_mcp_surface(ark_server):
+    """ADR 0005: review remarks are a graphical-workbench concern and stay off external `/mcp`.
+
+    An annotation tool here would be noise for a QQ bot or a terminal host, and the boundary is
+    only real if it is observed on the surface a host actually sees — not from a comment.
+    """
+    names = {tool.name for tool in ark_server.tools()}
+
+    assert names, "the server published no tools at all"
+    assert {name for name in names if "annotation" in name.casefold()} == set()
+
+
 def test_a_second_write_to_the_same_note_is_a_second_undoable_commit(ark_server):
     import subprocess
 

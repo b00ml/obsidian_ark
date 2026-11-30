@@ -8,10 +8,12 @@
  */
 
 import {
+  AnnotationsPanel,
   EmptyState,
   StatusBadge,
   h,
   render,
+  type AnnotationsPanelProps,
   type EmptyStateProps,
   type StatusBadgeProps,
 } from '../../ark-ui/src/index';
@@ -35,4 +37,19 @@ export function renderStatusBadge(container: HTMLElement, props: StatusBadgeProp
   const mount = container.ownerDocument.createElement('span');
   container.appendChild(mount);
   render(h(StatusBadge, props), mount);
+}
+
+/**
+ * Draw the shared annotation panel into `container`.
+ *
+ * Same mount rule as the two above: a fresh child, because the view rebuilds its root on every
+ * render and must never hand Preact a node it will then `empty()` behind Preact's back.
+ */
+export function mountAnnotationsPanel(
+  container: HTMLElement,
+  props: AnnotationsPanelProps,
+): void {
+  const mount = container.ownerDocument.createElement('div');
+  container.appendChild(mount);
+  render(h(AnnotationsPanel, props), mount);
 }

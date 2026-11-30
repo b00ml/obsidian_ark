@@ -37,6 +37,7 @@ from ark_agent.contracts import (
 from ark_agent.sessions import SessionManager
 from ark_agent.turn_feedback import TurnFeedbackStore
 from ark_agent.usage import UsageTracker
+from ark_agent.v1_annotations import attach_annotation_routes
 from ark_core import session_store
 from ark_core.config import Config
 from ark_core.probe import HINTS, probe_model
@@ -311,5 +312,10 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
     ) -> dict:
         """Recent turn feedback, newest first; `rating` filters, `limit` caps."""
         return {"data": feedback_store.list(limit=limit, rating=rating)}
+
+    # The review annotations of a note (or of the vault): HTTP only, never an external `/mcp`
+    # tool (ADR 0005). `v1_annotations` owns the routes; this router owns the mount point, so a
+    # new payload still has to pass the same single-source contract.
+    attach_annotation_routes(router, config)
 
     return router

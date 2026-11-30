@@ -31,6 +31,282 @@
           "title": "ActionDecision",
           "type": "object"
         },
+        "AnnotationAnchor": {
+          "description": "Where a selection annotation pointed when it was written.\n\nFour redundant facts, so the passage can be found again after the note is hand-edited:\nthe passage itself (`exact`), 32 characters of context on each side, the nearest\nheading above it, and the line range it occupied then. `base_hash` is the note's\ncontent hash at that moment — when it still matches, the line range is simply true.",
+          "properties": {
+            "base_hash": {
+              "default": "",
+              "title": "Base Hash",
+              "type": "string"
+            },
+            "exact": {
+              "title": "Exact",
+              "type": "string"
+            },
+            "heading": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Heading"
+            },
+            "line_hint": {
+              "items": {
+                "type": "integer"
+              },
+              "title": "Line Hint",
+              "type": "array"
+            },
+            "prefix": {
+              "default": "",
+              "title": "Prefix",
+              "type": "string"
+            },
+            "suffix": {
+              "default": "",
+              "title": "Suffix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "exact",
+            "line_hint"
+          ],
+          "title": "AnnotationAnchor",
+          "type": "object"
+        },
+        "AnnotationCreateRequest": {
+          "description": "Body of POST /v1/annotations: one review remark on one note.\n\n`anchor` is required for `scope=\"selection\"` and must be absent for `scope=\"page\"`.\nA blank `comment` is only acceptable with `tag=\"delete\"`, which then stores its\ncanonical one-click instruction.",
+          "properties": {
+            "anchor": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AnnotationAnchor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "comment": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Comment"
+            },
+            "path": {
+              "title": "Path",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/components/schemas/AnnotationScope",
+              "default": "selection"
+            },
+            "tag": {
+              "$ref": "#/components/schemas/AnnotationTag",
+              "default": "idea"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "title": "AnnotationCreateRequest",
+          "type": "object"
+        },
+        "AnnotationItem": {
+          "description": "One stored annotation as the panel consumes it.\n\nThe stored fields are `id`/`scope`/`tag`/`status`/`anchor`/`comment`/`created_at`/\n`updated_at` plus the optional resolution fields; `note_path`, `line_range` and\n`drifted` are computed for this response from the note as it is now, so a host never\nhas to re-derive anchoring from the file.",
+          "properties": {
+            "agent_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Note"
+            },
+            "anchor": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AnnotationAnchor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "comment": {
+              "title": "Comment",
+              "type": "string"
+            },
+            "created_at": {
+              "title": "Created At",
+              "type": "string"
+            },
+            "drifted": {
+              "default": false,
+              "title": "Drifted",
+              "type": "boolean"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "line_range": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Line Range"
+            },
+            "note_path": {
+              "title": "Note Path",
+              "type": "string"
+            },
+            "resolved_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resolved At"
+            },
+            "resolved_commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resolved Commit"
+            },
+            "scope": {
+              "$ref": "#/components/schemas/AnnotationScope"
+            },
+            "status": {
+              "$ref": "#/components/schemas/AnnotationStatus"
+            },
+            "tag": {
+              "$ref": "#/components/schemas/AnnotationTag"
+            },
+            "updated_at": {
+              "title": "Updated At",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "note_path",
+            "scope",
+            "tag",
+            "status",
+            "comment",
+            "created_at",
+            "updated_at"
+          ],
+          "title": "AnnotationItem",
+          "type": "object"
+        },
+        "AnnotationListResponse": {
+          "description": "GET /v1/annotations: the filtered remarks, plus what the panel needs beside them.\n\n`path`/`content_hash` describe the one note asked for and are null for a vault-wide\nlist. `open_counts` is every note's unresolved count under the same scope, so the tab\nbadge and the filter tallies never need a second request.",
+          "properties": {
+            "annotations": {
+              "items": {
+                "$ref": "#/components/schemas/AnnotationItem"
+              },
+              "title": "Annotations",
+              "type": "array"
+            },
+            "content_hash": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Content Hash"
+            },
+            "note_path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Note Path"
+            },
+            "open_counts": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "title": "Open Counts",
+              "type": "object"
+            }
+          },
+          "required": [
+            "annotations",
+            "open_counts"
+          ],
+          "title": "AnnotationListResponse",
+          "type": "object"
+        },
+        "AnnotationScope": {
+          "description": "What a review remark attaches to: one selected passage, or the whole note.",
+          "enum": [
+            "selection",
+            "page"
+          ],
+          "title": "AnnotationScope",
+          "type": "string"
+        },
+        "AnnotationStatus": {
+          "description": "Whether the remark still waits for a revision (`open`) or has been settled.",
+          "enum": [
+            "open",
+            "resolved"
+          ],
+          "title": "AnnotationStatus",
+          "type": "string"
+        },
+        "AnnotationTag": {
+          "description": "The five intents a review remark may carry. `delete` is the one-click one: choosing it\nwith no comment stores its canonical instruction instead of demanding typing.",
+          "enum": [
+            "delete",
+            "rewrite",
+            "expand",
+            "verify",
+            "idea"
+          ],
+          "title": "AnnotationTag",
+          "type": "string"
+        },
         "ArkExtensions": {
           "description": "Ark-specific extensions in request body.\n\n`workbench` is the optional workbench focus (`active_note`, `attachments`). It is kept\nverbatim here and sanitized by the agent; any malformed sub-field is dropped there rather\nthan answered with a 400, and it is never persisted.",
           "properties": {
@@ -825,6 +1101,100 @@
             }
           },
           "summary": "Decide Action"
+        }
+      },
+      "/v1/annotations": {
+        "get": {
+          "description": "The review remarks of one note (`path`) or of the whole vault, filtered by status.\n\n`status` is `open` (default), `resolved`, or `all`. `open_counts` reports every note in\nscope, whatever `status` filtered, so a tab badge and its filter tallies never disagree.",
+          "operationId": "list_annotations_v1_annotations_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "path",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Path"
+              }
+            },
+            {
+              "in": "query",
+              "name": "status",
+              "required": false,
+              "schema": {
+                "default": "open",
+                "title": "Status",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AnnotationListResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "List Annotations"
+        },
+        "post": {
+          "description": "Store one review remark and return it as written.\n\nA workspace write, deliberately: the human UI's annotations must not manufacture Git\ncommits (ADR 0005). The comment goes into the managed-area file only — the note's bytes\nare never touched.",
+          "operationId": "create_annotation_v1_annotations_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationCreateRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AnnotationItem"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Create Annotation"
         }
       },
       "/v1/chat/completions": {

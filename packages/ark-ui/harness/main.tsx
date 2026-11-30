@@ -15,6 +15,7 @@
 import {
   ACCENT_PALETTE,
   ActionConfirmBox,
+  AnnotationsPanel,
   EmptyState,
   FilterBar,
   SplitDiffView,
@@ -24,6 +25,7 @@ import {
   render,
   type ActionConfirmAction,
   type ActionConfirmState,
+  type AnnotationView,
   type ArkThemePreset,
 } from '../src/index';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -123,6 +125,128 @@ const FILTER_SEGMENTS = [
   { value: 'confirmed', label: '已确认', count: 8 },
   { value: 'pending', label: '待复核', count: 3 },
   { value: 'failed', label: '失败', count: 1 },
+];
+
+/**
+ * AnnotationsPanel fixtures: the five intents, a resolved row, a drifted row (passage gone, range
+ * fallen back to its section) and an Agent note — every shape a real `批注` tab renders.
+ */
+const ANNOTATIONS: AnnotationView[] = [
+  {
+    id: 'a-20261130-aaa111',
+    note_path: '阅读笔记/深度工作.md',
+    scope: 'selection',
+    tag: 'delete',
+    status: 'open',
+    anchor: {
+      exact: '每天早上我会先查看邮件，然后再决定今天要做什么，这样的安排看似灵活，实则让注意力被切割得支离破碎。',
+      prefix: '深度工作的敌人不是外部的干扰，而是内部的随意。',
+      suffix: '这种节奏坚持了两周之后，我明显感觉到下午的疲惫感减轻了。',
+      heading: '第一节 · 注意力',
+      line_hint: [3, 3],
+      base_hash: 'a1b2c3',
+    },
+    comment: '这段和下一段的「先写下三件事」重复了，删掉。',
+    created_at: '2026-11-30T09:10:00+08:00',
+    updated_at: '2026-11-30T09:10:00+08:00',
+    line_range: [3, 3],
+    drifted: false,
+  },
+  {
+    id: 'a-20261130-bbb222',
+    note_path: '阅读笔记/深度工作.md',
+    scope: 'selection',
+    tag: 'rewrite',
+    status: 'open',
+    anchor: {
+      exact: '专注是一种可以训练的技能，而不是天赋。',
+      prefix: '',
+      suffix: '',
+      heading: '第二节 · 训练',
+      line_hint: [9, 9],
+      base_hash: 'a1b2c3',
+    },
+    comment: '「技能」和「天赋」对举读起来太像教科书，换一个更日常的说法。',
+    created_at: '2026-11-30T09:12:00+08:00',
+    updated_at: '2026-11-30T09:12:00+08:00',
+    line_range: [9, 9],
+    drifted: false,
+  },
+  {
+    id: 'a-20261130-ccc333',
+    note_path: '阅读笔记/深度工作.md',
+    scope: 'selection',
+    tag: 'verify',
+    status: 'open',
+    anchor: {
+      exact: '这个方法来自 2019 年的一项研究。',
+      prefix: '',
+      suffix: '',
+      heading: '第二节 · 训练',
+      line_hint: [12, 12],
+      base_hash: 'a1b2c3',
+    },
+    comment: '查一下到底是哪一年、哪篇论文，别留下一个空引用。',
+    created_at: '2026-11-30T09:14:00+08:00',
+    updated_at: '2026-11-30T09:14:00+08:00',
+    line_range: [12, 12],
+    drifted: false,
+    agent_note: '查证后未找到对应论文，先保持待确认，等你补充来源。',
+  },
+  {
+    id: 'a-20261130-ddd444',
+    note_path: '阅读笔记/深度工作.md',
+    scope: 'selection',
+    tag: 'expand',
+    status: 'open',
+    anchor: {
+      exact: '这一段本来要举的例子已经被我删了。',
+      prefix: '',
+      suffix: '',
+      heading: '第三节 · 环境',
+      line_hint: [17, 17],
+      base_hash: 'a1b2c3',
+    },
+    comment: '这里补一个自己工作里的具体例子，否则太抽象。',
+    created_at: '2026-11-30T09:16:00+08:00',
+    updated_at: '2026-11-30T09:16:00+08:00',
+    line_range: [15, 15],
+    drifted: true,
+  },
+  {
+    id: 'a-20261130-eee555',
+    note_path: '阅读笔记/深度工作.md',
+    scope: 'page',
+    tag: 'idea',
+    status: 'open',
+    anchor: null,
+    comment: '整篇的节奏都是「先讲道理再讲做法」，读下来有点说教；考虑把做法提前。',
+    created_at: '2026-11-30T09:18:00+08:00',
+    updated_at: '2026-11-30T09:18:00+08:00',
+    line_range: null,
+    drifted: false,
+  },
+  {
+    id: 'a-20261130-fff666',
+    note_path: '阅读笔记/深度工作.md',
+    scope: 'selection',
+    tag: 'rewrite',
+    status: 'resolved',
+    anchor: {
+      exact: 'The point is not to heroically will yourself into focus.',
+      prefix: '',
+      suffix: '',
+      heading: '第四节 · 引文',
+      line_hint: [21, 21],
+      base_hash: 'a1b2c3',
+    },
+    comment: '这句英文引文太长，压成一句中文转述。',
+    created_at: '2026-11-30T09:20:00+08:00',
+    updated_at: '2026-11-30T10:00:00+08:00',
+    resolved_at: '2026-11-30T10:00:00+08:00',
+    line_range: [21, 21],
+    drifted: false,
+  },
 ];
 
 /* ------------------------------------------------------------------- demos -- */
@@ -329,6 +453,34 @@ function App() {
           <div class="harness-section-title">次要操作 hover 显隐（宿主会话行模式：悬停 / focus-within 出现）</div>
           <div class="ark-chat-view harness-panel-pad">
             <SessionRowsDemo />
+          </div>
+
+          <div class="harness-section-title">AnnotationsPanel · 批注列表（五类意图 / 漂移提示 / Agent 备注 / 已解决）</div>
+          <div class="ark-annotations-view">
+            <AnnotationsPanel
+              annotations={ANNOTATIONS}
+              scope="page"
+              activeNotePath="阅读笔记/深度工作.md"
+              onAddPage={() => {}}
+              onLocate={() => {}}
+              onToggleStatus={() => {}}
+              onDelete={() => {}}
+              onEmptyAction={() => {}}
+            />
+          </div>
+
+          <div class="harness-section-title">AnnotationsPanel · 空态（唯一的空列表形态：一句说明 + 一个出口）</div>
+          <div class="ark-annotations-view">
+            <AnnotationsPanel
+              annotations={[]}
+              scope="page"
+              activeNotePath="阅读笔记/深度工作.md"
+              onAddPage={() => {}}
+              onLocate={() => {}}
+              onToggleStatus={() => {}}
+              onDelete={() => {}}
+              onEmptyAction={() => {}}
+            />
           </div>
         </div>
       </div>

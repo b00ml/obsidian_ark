@@ -29,7 +29,7 @@ import json
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def blank_string_is_none(value: str | None) -> str | None:
@@ -113,6 +113,31 @@ class ErrorCategory(StrEnum):
     SERVER = "server"
     MODEL = "model"
     TOOL = "tool"
+
+
+class AnnotationScope(StrEnum):
+    """What a review remark attaches to: one selected passage, or the whole note."""
+
+    SELECTION = "selection"
+    PAGE = "page"
+
+
+class AnnotationTag(StrEnum):
+    """The five intents a review remark may carry. `delete` is the one-click one: choosing it
+    with no comment stores its canonical instruction instead of demanding typing."""
+
+    DELETE = "delete"
+    REWRITE = "rewrite"
+    EXPAND = "expand"
+    VERIFY = "verify"
+    IDEA = "idea"
+
+
+class AnnotationStatus(StrEnum):
+    """Whether the remark still waits for a revision (`open`) or has been settled."""
+
+    OPEN = "open"
+    RESOLVED = "resolved"
 
 
 # ---------------------------------------------------------------------- /v1 REST requests
@@ -202,6 +227,107 @@ class ModelCheckRequest(BaseModel):
     model: str | None = None
     api_base: str | None = None
     tier: ModelTier | None = None
+
+
+# ---------------------------------------------------------------------- annotations
+
+
+class AnnotationAnchor(BaseModel):
+    """Where a selection annotation pointed when it was written.
+
+    Four redundant facts, so the passage can be found again after the note is hand-edited:
+    the passage itself (`exact`), 32 characters of context on each side, the nearest
+    heading above it, and the line range it occupied then. `base_hash` is the note's
+    content hash at that moment — when it still matches, the line range is simply true.
+    """
+
+    exact: str
+    prefix: str = ""
+    suffix: str = ""
+    heading: str | None = None
+    line_hint: list[int]
+    base_hash: str = ""
+
+
+class AnnotationCreateRequest(BaseModel):
+    """Body of POST /v1/annotations: one review remark on one note.
+
+    `anchor` is required for `scope="selection"` and must be absent for `scope="page"`.
+    A blank `comment` is only acceptable with `tag="delete"`, which then stores its
+    canonical one-click instruction.
+    """
+
+    path: str
+    scope: AnnotationScope = AnnotationScope.SELECTION
+    tag: AnnotationTag = AnnotationTag.IDEA
+    anchor: AnnotationAnchor | None = None
+    comment: str | None = None
+
+    @field_validator("comment")
+    @classmethod
+    def blank_comment_is_none(cls, value: str | None) -> str | None:
+        return blank_string_is_none(value)
+
+    @model_validator(mode="after")
+    def anchor_matches_scope(self) -> AnnotationCreateRequest:
+        """A selection remark points at a passage; a page remark is about the whole note.
+
+        Refusing the mismatch here keeps the wire contract the only place the rule lives, so
+        the route body never has to re-check what a stored file must satisfy anyway.
+        """
+        if self.scope is AnnotationScope.SELECTION and self.anchor is None:
+            raise ValueError("anchor is required for scope='selection'")
+        if self.scope is AnnotationScope.PAGE and self.anchor is not None:
+            raise ValueError("anchor must be absent for scope='page'")
+        if not self.comment and self.tag is not AnnotationTag.DELETE:
+            raise ValueError("comment must not be empty unless tag='delete'")
+        return self
+
+
+class AnnotationItem(BaseModel):
+    """One stored annotation as the panel consumes it.
+
+    The stored fields are `id`/`scope`/`tag`/`status`/`anchor`/`comment`/`created_at`/
+    `updated_at` plus the optional resolution fields; `note_path`, `line_range` and
+    `drifted` are computed for this response from the note as it is now, so a host never
+    has to re-derive anchoring from the file.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    note_path: str
+    scope: AnnotationScope
+    tag: AnnotationTag
+    status: AnnotationStatus
+    anchor: AnnotationAnchor | None = None
+    comment: str
+    created_at: str
+    updated_at: str
+    resolved_at: str | None = None
+    resolved_commit: str | None = None
+    agent_note: str | None = None
+    #: The 1-based inclusive lines the passage occupies right now; null for a page
+    #: annotation and for one whose passage is no longer findable.
+    line_range: list[int] | None = None
+    #: True when the passage itself is gone and the range fell back to its heading.
+    drifted: bool = False
+
+
+class AnnotationListResponse(BaseModel):
+    """GET /v1/annotations: the filtered remarks, plus what the panel needs beside them.
+
+    `path`/`content_hash` describe the one note asked for and are null for a vault-wide
+    list. `open_counts` is every note's unresolved count under the same scope, so the tab
+    badge and the filter tallies never need a second request.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    note_path: str | None = None
+    content_hash: str | None = None
+    annotations: list[AnnotationItem]
+    open_counts: dict[str, int]
 
 
 # ---------------------------------------------------------------------- /v1 REST responses

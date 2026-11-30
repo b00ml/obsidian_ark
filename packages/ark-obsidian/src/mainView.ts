@@ -1,6 +1,7 @@
-import { ItemView, setIcon, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, setIcon, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { applyTheme as applyThemeToElement } from '../../ark-ui/src/index';
 import type ArkPlugin from './main';
+import { AnnotationsView } from './annotationsView';
 import { ChatView } from './chatView';
 import { HistoryView } from './historyView';
 import { MemoryView } from './memoryView';
@@ -15,8 +16,10 @@ export class ArkMainView extends ItemView {
   private readonly chat: ChatView;
   private readonly history: HistoryView;
   private readonly memory: MemoryView;
+  private readonly annotations: AnnotationsView;
   private disposePluginView?: () => void;
   private unsubscribePlugins?: () => void;
+  private annotationEvents: EventRef[] = [];
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -34,6 +37,10 @@ export class ArkMainView extends ItemView {
     );
     this.history = new HistoryView(leaf, getClient, getSettings);
     this.memory = new MemoryView(leaf, getClient, getSettings);
+    this.annotations = new AnnotationsView(
+      { workspace: this.app.workspace },
+      getSettings,
+    );
   }
 
   get chatView(): ChatView {
@@ -63,16 +70,31 @@ export class ArkMainView extends ItemView {
         this.renderNav(this.containerEl.children[1]);
       }
     });
+    // The `批注` tab follows whichever note is in front, in Obsidian's own events rather than by
+    // polling: opening another note (or renaming this one) reloads that note's review remarks.
+    this.annotationEvents = [
+      this.app.workspace.on('file-open', () => void this.reloadAnnotationsIfVisible()),
+      this.app.workspace.on('active-leaf-change', () => void this.reloadAnnotationsIfVisible()),
+      this.app.vault.on('rename', () => void this.reloadAnnotationsIfVisible()),
+    ];
     this.render();
     void this.plugin.pluginViews.refresh();
   }
 
   async onClose(): Promise<void> {
     await this.chat.onClose();
+    for (const ref of this.annotationEvents) this.app.workspace.offref(ref);
+    this.annotationEvents = [];
     this.disposePluginView?.();
     this.disposePluginView = undefined;
     this.unsubscribePlugins?.();
     this.unsubscribePlugins = undefined;
+  }
+
+  /** Only the visible tab reloads: an annotation request per note switch is already enough. */
+  private async reloadAnnotationsIfVisible(): Promise<void> {
+    if (this.currentTab === 'annotations') await this.annotations.onActiveNoteChanged();
+    else this.renderNav(this.containerEl.children[1]);
   }
 
   switchTab(tab: TabId): void {
@@ -110,6 +132,7 @@ export class ArkMainView extends ItemView {
       { id: 'chat', icon: 'message-square', label: '对话' },
       { id: 'history', icon: 'history', label: '历史' },
       { id: 'memory', icon: 'brain', label: '记忆' },
+      { id: 'annotations', icon: 'message-square-quote', label: '批注' },
       ...this.plugin.pluginViews.views,
       { id: 'settings', icon: 'settings', label: '设置' },
     ];
@@ -124,6 +147,12 @@ export class ArkMainView extends ItemView {
       // lucide glyphs Obsidian ships match the rest of the app.
       setIcon(btn.createSpan({ cls: 'ark-nav-icon' }), tab.icon);
       btn.createSpan({ text: tab.label });
+      // The 批注 tab carries this note's unresolved count, the one number a reviewer needs at a
+      // glance without opening the tab.
+      if (tab.id === 'annotations') {
+        const count = this.annotations.openCount();
+        if (count > 0) btn.createSpan({ cls: 'ark-nav-badge', text: String(count) });
+      }
       btn.addEventListener('click', () => this.switchTab(tab.id));
     });
   }
@@ -143,6 +172,10 @@ export class ArkMainView extends ItemView {
       case 'memory':
         this.memory.host = content;
         void this.memory.onOpen();
+        break;
+      case 'annotations':
+        this.annotations.host = content;
+        void this.annotations.onOpen();
         break;
       case 'settings':
         renderSettingsPanel(content, this.plugin);

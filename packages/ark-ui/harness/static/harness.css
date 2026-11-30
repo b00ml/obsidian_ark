@@ -1857,6 +1857,188 @@ button.ark-session-main {
   color: var(--ark-accent);
 }
 
+/* ----------------------------------------------------------- AnnotationsPanel -- */
+
+/* The 批注 tab's list. A flat list, deliberately: rows are grouped by alignment and whitespace,
+   never by a border or a nested card (DESIGN.md §1). Secondary actions start invisible and
+   appear on hover/focus-within; `pointer-events: none` while hidden keeps an invisible button
+   from eating a click (DESIGN.md §3). */
+.ark-annotations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+}
+
+.ark-annotation-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-2);
+  min-height: 28px;
+}
+
+.ark-annotation-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-left: auto;
+}
+
+button.ark-annotation-add {
+  flex: none;
+  height: 24px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-sm);
+  background: var(--ark-bg-raised);
+  box-shadow: none;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-add:hover {
+  border-color: var(--ark-accent);
+  color: var(--ark-accent);
+  background: var(--ark-bg-raised);
+}
+
+.ark-annotation-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ark-annotation-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-1);
+  min-width: 0;
+}
+
+.ark-annotation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-2);
+  min-width: 0;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+}
+
+.ark-annotation-heading,
+.ark-annotation-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A drift warning is a state, so it may wear the warning colour (DESIGN.md §2). */
+.ark-annotation-drift {
+  color: var(--ark-warn);
+}
+
+/* The quoted passage is a pointer into the note, not the note: a left rule instead of a box,
+   so it can never read as a card inside a card. */
+.ark-annotation-quote {
+  margin: 0;
+  padding-left: var(--ark-space-2);
+  border-left: 2px solid var(--ark-border);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ark-annotation-comment {
+  margin: 0;
+  color: var(--ark-text);
+  font-size: var(--ark-text-base);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ark-annotation-agent-note {
+  margin: 0;
+  color: var(--ark-text-muted);
+  font-size: var(--ark-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ark-annotation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ark-space-1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.ark-annotation-row:hover .ark-annotation-actions,
+.ark-annotation-row:focus-within .ark-annotation-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+button.ark-annotation-locate,
+button.ark-annotation-status,
+button.ark-annotation-delete {
+  flex: none;
+  height: 20px;
+  min-height: 0;
+  padding: 0 var(--ark-space-1);
+  border: none;
+  border-radius: var(--ark-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ark-annotation-locate:hover,
+button.ark-annotation-status:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-text);
+}
+
+button.ark-annotation-delete:hover {
+  background: var(--ark-bg-sunken);
+  color: var(--ark-danger);
+}
+
+/* The host tab's own chrome: it holds the shared panel, so it only owns scroll and padding. */
+.ark-annotations-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ark-space-2);
+  min-height: 0;
+  padding: var(--ark-space-2);
+  overflow-y: auto;
+}
+
+.ark-annotations-idle {
+  margin: 0;
+  padding: var(--ark-space-4) var(--ark-space-2);
+  color: var(--ark-text-faint);
+  font-size: var(--ark-text-sm);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ark-annotation-actions {
+    transition: none;
+  }
+}
+
 .ark-settings-panel .setting-item {
   border: none;
   padding: 0;
@@ -2138,6 +2320,42 @@ button.ark-attachment-remove {
 button.ark-attachment-remove:hover {
   color: var(--ark-danger);
   background: transparent;
+}
+
+/* Accent palette swatches (settings > 强调色): one-click restrained colours from
+   `ACCENT_PALETTE`, ahead of the custom picker. `button.<class>` restatement per the
+   Obsidian button-rule hygiene — the panel reset above would otherwise paint them grey. */
+.ark-accent-swatches {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ark-space-1);
+  margin-right: var(--ark-space-1);
+}
+
+button.ark-accent-swatch {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--ark-border);
+  border-radius: var(--ark-radius-pill);
+  background: var(--ark-swatch-color);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+button.ark-accent-swatch:hover {
+  border-color: var(--ark-text-muted);
+}
+
+/* The active colour is marked by the ring, mirroring `aria-pressed` — no status colour,
+   the swatch itself is the colour. */
+button.ark-accent-swatch[aria-pressed='true'] {
+  border-color: var(--ark-text);
+  outline: 1px solid var(--ark-text);
+  outline-offset: 2px;
 }
 
 /* ==== appended from ../src/tokens.css ==== */
