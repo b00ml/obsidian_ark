@@ -2,7 +2,7 @@ import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnnotationsView, type ReviseRequest } from '../annotationsView';
 import { AnnotationOpenCounts } from '../annotationsCache';
-import type { AnnotationView } from '../../ark-ui/src/index';
+import type { AnnotationView } from '../../../ark-ui/src/index';
 import { DEFAULT_SETTINGS } from '../settings';
 import { Notice } from './fixtures/obsidian';
 
@@ -75,8 +75,6 @@ const LIST_BODY = {
   annotations: [DELETE_REMARK, VERIFY_REMARK],
   open_counts: { [NOTE]: 2 },
 };
-
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 let container: HTMLElement;
 let requests: ReviseRequest[];
