@@ -108,6 +108,42 @@ def test_a_page_annotation_carries_a_comment_and_no_range(annotated):
     assert by_id[page["id"]]["line_range"] is None
 
 
+def test_clicking_delete_with_no_comment_is_accepted_and_reads_back_the_instruction(annotated):
+    """The zero-typing `删减` path, observed from the wire: no `comment` key at all, and the
+    stored remark the next listing returns carries the canonical instruction."""
+    server, _ = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        posted = http.post(
+            "/v1/annotations",
+            json={
+                "path": NOTE_PATH,
+                "scope": "selection",
+                "tag": "delete",
+                "anchor": _anchor("需要删减的句子。", NOTE, 7, "小节"),
+            },
+        )
+        listed = _list(http, path=NOTE_PATH)
+
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["comment"] == "删除选中片段并理顺上下文衔接"
+    by_id = {item["id"]: item for item in listed["annotations"]}
+    assert by_id[posted.json()["id"]]["comment"] == "删除选中片段并理顺上下文衔接"
+
+
+def test_a_blank_comment_on_any_other_tag_is_refused_before_anything_is_written(annotated):
+    server, _ = annotated
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        refused = http.post(
+            "/v1/annotations",
+            json={"path": NOTE_PATH, "scope": "page", "tag": "verify", "comment": "   "},
+        )
+        listed = _list(http, path=NOTE_PATH)
+
+    assert refused.status_code == 422, refused.text
+    assert "comment" in refused.text
+    assert len(listed["annotations"]) == 1  # the fixture's own annotation, unchanged
+
+
 def test_two_notes_list_their_own_annotations_and_the_counts_of_both(annotated):
     server, _ = annotated
     _seed_note(server, "# 短文\n\n另一句。\n", "笔记/短文.md")

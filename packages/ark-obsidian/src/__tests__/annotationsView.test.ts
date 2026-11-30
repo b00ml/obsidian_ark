@@ -400,4 +400,38 @@ describe('AnnotationsView: management surface', () => {
     expect(view.problem).toContain('撤销失败');
     expect(view.problem).toContain('500');
   });
+
+  it('keeps the panel’s undo stack across the rebuild every write triggers', async () => {
+    /*
+     * The one thing jsdom hides best: the shell redraws its root after every write, so a fresh
+     * mount node would remount `AnnotationsPanel` and silently reset its hook state — the undo
+     * button would be dead on arrival in the real plugin while a mount-once test stays green.
+     * Here the delete goes through the shell (`remove` → `refresh` → `render`), and afterwards
+     * the very same panel instance must still offer the step it recorded.
+     */
+    const view = makeView();
+    await view.onOpen();
+
+    const row = container.querySelector('.ark-annotation-row') as HTMLElement;
+    expect(row).not.toBeNull();
+    (container.querySelector('.ark-annotation-delete') as HTMLButtonElement).click();
+    await vi.waitFor(() =>
+      expect(container.querySelector('.ark-annotation-undo')?.hasAttribute('disabled')).toBe(false),
+    );
+
+    const mountNodes = container.querySelectorAll('[data-ark-annotations-mount]');
+    expect(mountNodes).toHaveLength(1); // a rebuild reuses its node instead of stacking new ones
+    expect(container.querySelectorAll('.ark-annotations')).toHaveLength(1);
+
+    (container.querySelector('.ark-annotation-undo') as HTMLButtonElement).click();
+    await vi.waitFor(() =>
+      expect(calls.some((call) => (call.init?.method ?? 'GET') === 'POST')).toBe(true),
+    );
+    // The step was a delete, so undoing it recreates the remark.
+    const posted = calls.filter((call) => call.init?.method === 'POST');
+    expect(JSON.parse(String(posted[posted.length - 1].init?.body))).toMatchObject({
+      path: NOTE,
+      comment: '这句是废话，删掉。',
+    });
+  });
 });

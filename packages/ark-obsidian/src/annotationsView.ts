@@ -33,7 +33,10 @@ import {
   type AnnotationListPayload,
   type AnnotationTag,
 } from './annotationsClient';
-import { mountAnnotationsPanel } from './primitiveMount';
+import {
+  annotationsPanelMount,
+  renderAnnotationsPanel,
+} from './primitiveMount';
 import type { ArkSettings } from './settings';
 import { connectionProblem } from './settings';
 
@@ -370,17 +373,26 @@ export class AnnotationsView {
   private render(): void {
     const root = this.host;
     if (root === null) return;
-    root.empty();
     root.addClass('ark-annotations-view');
-    if (this.problem !== '') {
-      root.createEl('p', { text: this.problem, cls: 'mod-warning' });
+    // The panel owns hook state — its undo stack above all — so its mount node survives every
+    // rebuild. Everything else here is chrome this view throws away and redraws.
+    const panel = annotationsPanelMount(root);
+    for (const child of [...root.children]) if (child !== panel) child.remove();
+
+    const message = this.problem !== ''
+      ? this.problem
+      : this.notePath === null && this.scope === 'page'
+        ? '还没有打开的笔记。'
+        : null;
+    if (message !== null) {
+      panel.remove();
+      const para = root.createEl('p', { text: message });
+      para.addClass(this.problem !== '' ? 'mod-warning' : 'ark-annotations-idle');
       return;
     }
-    if (this.notePath === null && this.scope === 'page') {
-      root.createEl('p', { text: '还没有打开的笔记。', cls: 'ark-annotations-idle' });
-      return;
-    }
-    mountAnnotationsPanel(root, {
+    if (panel.parentElement !== root) root.appendChild(panel);
+
+    renderAnnotationsPanel(panel, {
       annotations: this.annotations,
       scope: this.scope,
       activeNotePath: this.notePath,

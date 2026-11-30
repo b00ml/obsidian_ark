@@ -200,6 +200,44 @@ def test_a_page_annotation_carries_no_anchor_while_a_selection_one_does(tmp_path
     assert selection["anchor"]["line_hint"] == [7, 7]
 
 
+def test_choosing_delete_without_typing_stores_the_canonical_instruction(tmp_path):
+    """`删减` is a one-click intent: one click has to be enough, so a blank comment is stored
+    as the canonical instruction instead of refused."""
+    vault = _committed_vault(tmp_path)
+
+    for blank in (None, "", "   "):
+        created = annotations.create(
+            vault,
+            NOTE_PATH,
+            scope="selection",
+            tag="delete",
+            anchor=_anchor("需要删减的句子。", NOTE, 7, "小节"),
+            comment=blank,
+        )
+        assert created["comment"] == annotations.DELETE_DEFAULT_COMMENT
+    # The default is stored, not synthesised at read time: three clicks, three readable rows.
+    stored = annotations.load(vault, NOTE_PATH)["annotations"]
+    assert [a["comment"] for a in stored] == [annotations.DELETE_DEFAULT_COMMENT] * 3
+
+
+def test_every_other_tag_still_needs_words_of_its_own(tmp_path):
+    """The `删减` exception is exactly one tag wide — a blank `查证` would be an instruction
+    nobody can act on."""
+    vault = _committed_vault(tmp_path)
+
+    for tag in ("rewrite", "expand", "verify", "idea"):
+        with pytest.raises(ValueError):
+            annotations.create(
+                vault,
+                NOTE_PATH,
+                scope="page",
+                tag=tag,
+                anchor=None,
+                comment="",
+            )
+    assert not (vault / annotations.annotation_rel(NOTE_PATH)).exists()
+
+
 # ------------------------------------------------------------------ line ranges
 
 
