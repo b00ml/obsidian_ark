@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnnotationsView, type MarkdownEditorView } from '../annotationsView';
+import { AnnotationOpenCounts } from '../annotationsCache';
 import { DEFAULT_SETTINGS } from '../settings';
 import { Notice } from './fixtures/obsidian';
 
@@ -72,6 +73,9 @@ let promptAnswer: string | null;
 /** The `MarkdownView` the workspace reports as active; null = no editor open. */
 let activeEditor: MarkdownEditorView | null;
 
+/** The plugin's live tally cache: the badge and the chat request both read this one object. */
+let counts: AnnotationOpenCounts;
+
 function setEditor(view: MarkdownEditorView | null): void {
   activeEditor = view;
 }
@@ -115,6 +119,7 @@ function makeView(): AnnotationsView {
     } as never,
     () => ({ ...DEFAULT_SETTINGS, serverUrl: 'http://127.0.0.1:8650', token: 'tok' }),
     (_initial, done) => done(promptAnswer),
+    counts,
   );
   view.host = container;
   return view;
@@ -128,6 +133,7 @@ beforeEach(() => {
   getActiveFile = () => ({ path: NOTE });
   activeEditor = null;
   Notice.shown.length = 0;
+  counts = new AnnotationOpenCounts();
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), init });
     if (String(input).includes('/v1/annotations/export')) {
@@ -243,6 +249,31 @@ describe('AnnotationsView', () => {
     await view.onOpen();
 
     expect(view.openCount()).toBe(1);
+    // The same answer feeds the plugin-wide cache, which is what the next chat request reads:
+    // one number, two surfaces, no way for them to disagree.
+    expect(counts.countFor(NOTE)).toBe(1);
+  });
+
+  it('counts a remark stored from the selection bar before the list has reloaded', async () => {
+    const view = makeView();
+    await view.onOpen();
+    expect(view.openCount()).toBe(1);
+
+    // The selection bar stores its remark through the same cache and then asks for the reload.
+    counts.increment(NOTE);
+    expect(view.openCount()).toBe(2);
+  });
+
+  it('drops the tally when no note is open, so switching notes leaves no stale count', async () => {
+    const view = makeView();
+    await view.onOpen();
+    expect(counts.countFor(NOTE)).toBe(1);
+
+    getActiveFile = () => null;
+    await view.onActiveNoteChanged();
+
+    expect(view.openCount()).toBe(0);
+    expect(counts.countFor(NOTE)).toBe(0);
   });
 
   it('locates a remark in the open editor, and refuses politely when the note is elsewhere', async () => {

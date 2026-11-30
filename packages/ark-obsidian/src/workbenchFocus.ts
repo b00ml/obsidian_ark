@@ -18,12 +18,23 @@ export interface WorkbenchDeps {
   readonly visibleRange: [number, number] | null;
   /** The editor's selected text (`editor.getSelection()`), or null when there is none. */
   readonly selection: string | null;
+  /**
+   * How many remarks still wait on `activePath`, from the shell's annotation cache. Omitted
+   * when the shell has no tally for the note at all — an unknown count is not `0`, and
+   * `- 未解决批注：0 条` in the prompt would tell the agent the review is finished.
+   */
+  readonly openAnnotationsCount?: number;
 }
 
 /**
  * The focus for this one send, or undefined when there is nothing to say: no note open and
- * no attachments. `open_annotations_count` is deliberately omitted — Ark has no annotation
- * system, and a field the host cannot fill must not ride the request.
+ * no attachments.
+ *
+ * `open_annotations_count` rides along only when it is a real, non-negative integer: the
+ * agent admits it (`ark_agent.projection.sanitize_workbench`) and renders it as one line of
+ * the ephemeral workbench block, which is what makes the private `annotations` toolset
+ * pre-mount for a note that still has review remarks on it. It is deliberately *not*
+ * persisted anywhere — it is rebuilt from the live cache at every send.
  */
 export function collectWorkbenchFocus(
   deps: WorkbenchDeps,
@@ -36,6 +47,10 @@ export function collectWorkbenchFocus(
     const note: WorkbenchActiveNote = { path: deps.activePath };
     if (deps.visibleRange) note.visible_range = deps.visibleRange;
     if (deps.selection) note.selection = deps.selection;
+    const count = deps.openAnnotationsCount;
+    if (typeof count === 'number' && Number.isInteger(count) && count >= 0) {
+      note.open_annotations_count = count;
+    }
     focus.active_note = note;
   }
   if (attachments.length > 0) {

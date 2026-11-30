@@ -54,6 +54,7 @@ export {
 export {
   ANNOTATION_STATUS_FILTERS,
   ANNOTATION_TAGS,
+  ANNOTATION_TAG_LABELS,
   ANNOTATION_UNDO_LIMIT,
   AnnotationsPanel,
   locateTargetOf,

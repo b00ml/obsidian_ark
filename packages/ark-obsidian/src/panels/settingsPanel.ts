@@ -92,6 +92,26 @@ export function renderSettingsPanel(container: Element, plugin: ArkPlugin): void
   }
   markActiveSwatch();
 
+  // 划词浮条: turning the automatic bar off leaves both other entry points working (the
+  // editor's right-click menu and Mod+Shift+M), so this is a preference about noise, not a
+  // switch that removes the feature. Saved with `saveData` rather than `saveSettings`: the
+  // latter also drops the MCP client and reloads every plugin view, which is far too much for
+  // one boolean (`rememberSession` sets the same precedent).
+  const selectionSection = panel.createDiv({ cls: 'ark-settings-section' });
+  selectionSection.createEl('h3', { text: '划词批注' });
+  new Setting(selectionSection)
+    .setName('划词自动显示快捷浮条')
+    .setDesc('关闭后划选不再自动弹出操作条；右键菜单与 Mod+Shift+M 仍可记录批注。')
+    .addToggle((toggle) => {
+      toggle.setValue(plugin.settings.selectionBar).onChange(async (value) => {
+        plugin.settings.selectionBar = value;
+        await plugin.saveOnly();
+        // A bar already on screen belongs to the old setting; drop it now instead of at the
+        // next selection change.
+        if (!value) plugin.hideSelectionBar();
+      });
+    });
+
   const pluginsSection = panel.createDiv({ cls: 'ark-settings-section' });
   pluginsSection.createEl('h3', { text: '插件' });
   pluginsSection.createEl('p', { text: '插件与 Ark 在同一进程运行，拥有相同权限。请仅启用已审查的代码。' });

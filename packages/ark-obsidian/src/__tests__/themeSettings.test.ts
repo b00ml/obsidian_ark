@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
 import ArkPlugin from '../main';
+import { AnnotationOpenCounts } from '../annotationsCache';
 import { ArkMainView } from '../mainView';
 import { renderSettingsPanel } from '../panels/settingsPanel';
 import { PluginViews } from '../pluginViews';
@@ -37,39 +38,39 @@ afterEach(() => {
    test drives the dropdown / color picker / reset button exactly like a user would. */
 interface StubComponent {
   options: Array<{ value: string; label: string }>;
-  value: string;
+  /** A dropdown/picker holds a string; the selection-bar toggle holds a boolean. */
+  value: string | boolean;
   buttonText?: string;
   inputEl: HTMLInputElement;
   addOption(value: string, label: string): StubComponent;
-  setValue(value: string): StubComponent;
-  onChange(cb: (value: string) => unknown): void;
+  setValue(value: string | boolean): StubComponent;
+  onChange(cb: (value: never) => unknown): void;
   onClick(cb: () => unknown): void;
   setButtonText(text: string): StubComponent;
   setCta(): StubComponent;
   setTooltip(): StubComponent;
   setPlaceholder(text: string): StubComponent;
-  change(value: string): Promise<unknown>;
+  change(value: string | boolean): Promise<unknown>;
   click(): Promise<unknown>;
 }
-
 const settingRegistry: Array<{ name: string; components: StubComponent[] }> = [];
 
 function stubComponent(): StubComponent {
-  const changes: Array<(value: string) => unknown> = [];
+  const changes: Array<(value: never) => unknown> = [];
   const clicks: Array<() => unknown> = [];
   const component: StubComponent = {
     options: [],
     value: '',
     inputEl: document.createElement('input'),
     addOption(value: string, label: string) { this.options.push({ value, label }); return this; },
-    setValue(value: string) { this.value = value; return this; },
-    onChange(cb: (value: string) => unknown) { changes.push(cb); },
+    setValue(value: string | boolean) { this.value = value; return this; },
+    onChange(cb: (value: never) => unknown) { changes.push(cb); },
     onClick(cb: () => unknown) { clicks.push(cb); },
     setButtonText(text: string) { this.buttonText = text; return this; },
     setCta() { return this; },
     setTooltip() { return this; },
     setPlaceholder() { return this; },
-    change(value: string) { return Promise.all(changes.map((cb) => cb(value))); },
+    change(value: string | boolean) { return Promise.all(changes.map((cb) => cb(value as never))); },
     click() { return Promise.all(clicks.map((cb) => cb())); },
   };
   return component;
@@ -110,6 +111,12 @@ Object.assign(Setting.prototype, {
     return this;
   },
   addText(this: { name?: string; components?: StubComponent[] }, cb: (c: StubComponent) => void) {
+    const c = stubComponent();
+    (this.components ??= []).push(c);
+    cb(c);
+    return this;
+  },
+  addToggle(this: { name?: string; components?: StubComponent[] }, cb: (c: StubComponent) => void) {
     const c = stubComponent();
     (this.components ??= []).push(c);
     cb(c);
@@ -221,11 +228,50 @@ it('offers the five palette swatches, marks the active one, and applies them lik
   await mainView.onClose();
 });
 
+it('offers the 划词浮条 toggle, saves it without tearing the session down, and retires a live bar', async () => {
+  const workspace = { on: vi.fn(), offref: vi.fn(), getActiveFile: () => null, getLeavesOfType: () => [] };
+  // The panel's server-status probe reads the vault's base path as soon as it renders.
+  const app = { workspace, vault: { on: vi.fn(), getName: () => 'test', adapter: { basePath: 'test-vault' } } };
+  const plugin = new ArkPlugin(app as never, {} as never);
+  plugin.settings = { ...DEFAULT_SETTINGS };
+  plugin.annotationCounts = new AnnotationOpenCounts();
+  plugin.pluginViews = new PluginViews(() => plugin.settings, vi.fn(), async () => new Response('', { status: 503 }));
+  const saved = vi.fn(async () => {});
+  const tornDown = vi.fn(async () => {});
+  (plugin as { saveOnly: unknown }).saveOnly = saved;
+  // `saveSettings` closes the MCP client and reloads every plugin view: a single preference
+  // boolean must not do that, so the toggle has to go through `saveOnly`.
+  (plugin as { saveSettings: unknown }).saveSettings = tornDown;
+  const hid = vi.fn();
+  (plugin as { hideSelectionBar: unknown }).hideSelectionBar = hid;
+
+  const container = document.createElement('div');
+  document.body.append(container);
+  renderSettingsPanel(container, plugin);
+
+  const toggle = setting('划词自动显示快捷浮条').components[0];
+  // On by default (spec: 默认开启).
+  expect(toggle.value).toBe(true);
+
+  await toggle.change(false);
+  expect(plugin.settings.selectionBar).toBe(false);
+  expect(saved).toHaveBeenCalled();
+  expect(tornDown).not.toHaveBeenCalled();
+  // A bar already on screen belongs to the old setting.
+  expect(hid).toHaveBeenCalled();
+
+  await toggle.change(true);
+  expect(plugin.settings.selectionBar).toBe(true);
+  expect(hid).toHaveBeenCalledTimes(1); // turning it back on hides nothing
+});
+
 it('opening a view with default settings writes nothing onto the root container', async () => {
   const workspace = { on: vi.fn(), offref: vi.fn(), getActiveFile: () => null, getLeavesOfType: () => [] };
   const app = { workspace, vault: { on: vi.fn(), getName: () => 'test' } };
   const plugin = new ArkPlugin(app as never, {} as never);
   plugin.settings = { ...DEFAULT_SETTINGS };
+  // The views read these two collaborators, which `onload` normally installs.
+  plugin.annotationCounts = new AnnotationOpenCounts();
   plugin.pluginViews = new PluginViews(() => plugin.settings, vi.fn(), async () => new Response('', { status: 503 }));
 
   const mainView = new ArkMainView({ app } as never, plugin);

@@ -35,10 +35,8 @@ import {
   type AnnotationListPayload,
   type AnnotationTag,
 } from './annotationsClient';
-import {
-  annotationsPanelMount,
-  renderAnnotationsPanel,
-} from './primitiveMount';
+import type { AnnotationOpenCounts } from './annotationsCache';
+import { annotationsPanelMount, renderAnnotationsPanel } from './primitiveMount';
 import type { ArkSettings } from './settings';
 import { connectionProblem } from './settings';
 
@@ -109,7 +107,6 @@ export class AnnotationsView {
   statusFilter: AnnotationStatusFilter = 'open';
 
   private annotations: AnnotationView[] = [];
-  private openCounts: Record<string, number> = {};
   private notePath: string | null = null;
   private busy = false;
   private readonly prompt: PageCommentPrompt;
@@ -118,6 +115,11 @@ export class AnnotationsView {
     private readonly app: AnnotationsViewApp,
     private readonly getSettings: () => ArkSettings,
     prompt?: PageCommentPrompt,
+    /**
+     * The plugin's shared tallies. Every list answer is absorbed here, so the number the badge
+     * shows and the number the next chat request carries can never disagree.
+     */
+    private readonly counts: AnnotationOpenCounts | null = null,
   ) {
     this.prompt = prompt ?? obsidianPrompt(app);
   }
@@ -129,11 +131,51 @@ export class AnnotationsView {
 
   /** How many remarks still wait on the note in front of the user (the tab badge). */
   openCount(): number {
-    return this.notePath === null ? 0 : this.openCounts[this.notePath] ?? 0;
+    if (this.counts !== null) return this.counts.countFor(this.notePath);
+    return 0;
+  }
+
+  /**
+   * The tallies the panel paints its filter row from.
+   *
+   * Read from the shared cache rather than a private copy: after a `全部笔记` refresh the cache
+   * holds every note's count, and after a `当前页` refresh it holds this note's — which is
+   * exactly what the filter row wants, and the same numbers the next chat request carries.
+   */
+  private get openCounts(): Record<string, number> {
+    return this.counts?.snapshot() ?? {};
   }
 
   async onOpen(): Promise<void> {
     await this.refresh();
+  }
+
+  /**
+   * Refresh the shared tallies without touching the panel.
+   *
+   * The chat request reports this note's open-remark count whether or not the `批注` tab has
+   * ever been opened, so the count has to be learned on a note switch too. This is the cheap
+   * half of `refresh()`: one request, absorbed into the cache, no DOM. It never blocks anything —
+   * until it answers, the cache reports what it already knew.
+   */
+  async refreshCounts(): Promise<void> {
+    this.notePath = this.activePath;
+    if (this.notePath === null) {
+      this.counts?.forget();
+      return;
+    }
+    const settings = this.getSettings();
+    try {
+      this.counts?.absorb(
+        await fetchAnnotations(settings.serverUrl, settings.token, {
+          path: this.notePath,
+          status: 'open',
+        }),
+      );
+    } catch {
+      // A count nobody could read is 0, which is what the badge shows anyway; the panel's own
+      // refresh is where a connection problem gets reported.
+    }
   }
 
   /**
@@ -164,7 +206,8 @@ export class AnnotationsView {
     const wantsNote = this.scope === 'page';
     if (this.notePath === null && wantsNote) {
       this.annotations = [];
-      this.openCounts = {};
+      // No note: no tally to keep. A leftover count would be the previous note's.
+      this.counts?.forget();
       this.render();
       return;
     }
@@ -179,8 +222,10 @@ export class AnnotationsView {
       );
       this.annotations = payload.annotations.map(toAnnotationView);
       // The badge counts every open remark in scope; the response carries the tallies, so the
-      // tab needs no second request just to paint its badge.
-      this.openCounts = payload.open_counts;
+      // tab needs no second request just to paint its badge. The same answer feeds the plugin's
+      // cache, which is what the next chat request reads — one source, so the badge and
+      // `ark.workbench.active_note.open_annotations_count` cannot disagree.
+      this.counts?.absorb(payload);
     } catch (error) {
       this.annotations = [];
       this.problem = connectionProblem(error, settings);

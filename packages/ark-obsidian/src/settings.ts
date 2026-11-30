@@ -19,6 +19,13 @@ export interface ArkSettings {
   themePreset: ArkThemePreset;
   /** Optional accent override as `#rrggbb`; empty string = preset/host default. */
   accentColor: string;
+  /**
+   * Show the selection bar when text is selected in Live Preview.
+   *
+   * On by default, because the bar is the only discovery path for the four actions. Off still
+   * leaves both other entry points working — the editor's right-click menu and `Mod+Shift+M`.
+   */
+  selectionBar: boolean;
 }
 
 export const DEFAULT_SETTINGS: ArkSettings = {
@@ -32,6 +39,7 @@ export const DEFAULT_SETTINGS: ArkSettings = {
   lastSessionId: '',
   themePreset: 'host',
   accentColor: '',
+  selectionBar: true,
 };
 
 export const TOKEN_SYNC_NOTICE =
@@ -44,6 +52,9 @@ export function mergeSettings(saved: Partial<ArkSettings> | null | undefined): A
   // falls back to host / no override instead of reaching the DOM as garbage.
   merged.themePreset = normalizePreset(merged.themePreset);
   merged.accentColor = normalizeAccent(merged.accentColor) ?? '';
+  // A data.json written before this field existed has no key at all, and one edited by hand may
+  // hold anything: only a real `false` turns the bar off, so the default stays "on".
+  merged.selectionBar = merged.selectionBar !== false;
   return merged;
 }
 

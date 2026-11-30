@@ -122,6 +122,12 @@ export class ChatView extends ItemView {
     private readonly openSettings?: () => void,
     /** Remember which conversation is open, so the next launch can point at it. */
     private readonly onSessionChange?: (sessionId: string) => void,
+    /**
+     * How many remarks still wait on the note in front, from the plugin's annotation cache.
+     * Absent when the chat runs without one (its own view), in which case the focus simply
+     * carries no count rather than a wrong `0`.
+     */
+    private readonly openAnnotations?: () => number,
   ) {
     super(leaf);
     this.state = initialChatState();
@@ -268,11 +274,17 @@ export class ChatView extends ItemView {
     const file = this.app.workspace.getActiveFile();
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
     const range = view ? view.editor.getVisibleRange() : null;
-    return {
+    const deps: WorkbenchDeps = {
       activePath: file?.path ?? null,
       visibleRange: range ? [range.from.line, range.to.line] : null,
       selection: view?.editor.getSelection() || null,
     };
+    // The count is read at send time from the live cache, so switching notes cannot carry the
+    // previous note's tally into this request; a chat without a cache carries no field at all.
+    if (this.openAnnotations !== undefined && deps.activePath !== null) {
+      return { ...deps, openAnnotationsCount: this.openAnnotations() };
+    }
+    return deps;
   }
 
   /**
