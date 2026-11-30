@@ -49,13 +49,11 @@ export interface AnnotationEditorWorkspace {
   offref(ref: EventRef): void;
 }
 
-/** The vault surface: the one event that can move the note being annotated. */
-export interface AnnotationEditorVault {
-  on(name: string, callback: () => unknown): EventRef;
-  offref(ref: EventRef): void;
-}
-
-/** The vault surface: the one event that can move the note being annotated. */
+/** The vault surface: the one event that can move the note being annotated.
+ *
+ * `rename` is typed literally so a caller cannot subscribe to an event this host never
+ * forwards (the migration hook only reacts to a rename); `EventRef` is Obsidian's own handle.
+ */
 export interface AnnotationEditorVault {
   on(name: 'rename', callback: () => unknown): EventRef;
   offref(ref: EventRef): void;

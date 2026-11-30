@@ -4,9 +4,10 @@ Two claims decide every design choice here.
 
 **They are not MCP tools.** `ark_core` publishes nothing annotation-shaped, so no external host
 (`ark mcp` client, a QQ bot, a terminal) ever sees them (ADR 0005). They live in this process, are
-declared in `confirmation.LOCAL_TOOLS`, and are offered to the model exactly like the meta tools —
-except that they are *not* meta tools: `toolsets.ON_DEMAND_GROUPS` keeps their group unmounted
-until something in the turn names it, so an ordinary conversation pays no schema for them.
+declared in `confirmation.INPROCESS_TOOLS`, and are offered to the model exactly like the meta
+tools — except that they are *not* meta tools: the `on_demand` flag in this module's disclosure
+keeps their group unmounted until something in the turn names it, so an ordinary conversation pays
+no schema for them.
 
 **`resolve` is a vault write, not a bookkeeping call.** It goes through `history.commit_paths`
 inside the turn's operation, which is what puts the note's new text and the annotation file's new
@@ -27,16 +28,20 @@ from ark_core import annotations, contract
 from ark_core.history import commit_paths
 from ark_core.paths import PathGuardError, resolve_in_vault
 
-#: The lazy private group both tools belong to. `tasksets.ON_DEMAND_GROUPS` names it.
+#: The lazy private group both tools belong to. `on_demand` in the disclosure below is what keeps
+#: it unmounted; the agent names no group anywhere.
 GROUP = "annotations"
 
 #: What the hidden group's one summary line says. The words are also the pre-mount signals the
 #: panel's two buttons produce ("把这几条批注改一下"), so a revise turn mounts the group before
-#: the model's first step instead of spending a step asking for it.
+#: the model's first step instead of spending a step asking for it. `on_demand` is the publisher
+#: (this module) declaring that the group must never mount by default — the agent reads that
+#: declaration instead of carrying a list of group names.
 DISCLOSURE = {
     "capability": "读取一篇笔记的审稿批注，并按条目核销或保留（可写 Agent 备注）",
     "keywords": ("批注", "改稿", "revise"),
     "patterns": (r"审稿(意见|批注)",),
+    "on_demand": True,
 }
 
 LIST_TOOL = "ark_annotations_list"
@@ -221,10 +226,16 @@ def resolve(
     """
     if not isinstance(resolutions, list) or not resolutions:
         return "Error: resolutions must be a non-empty list", False
+    # The same path guard `list` applies, for the same reason: a written path must be a real
+    # note inside the vault. `normalize_note_path` alone only normalises the string — it would
+    # happily accept `../outside.md` and let a resolution commit an envelope for a path that is
+    # not a note at all.
     try:
-        rel = annotations.normalize_note_path(note_path)
-    except ValueError as error:
+        rel = resolve_in_vault(vault, note_path.strip()).relative_to(vault.resolve()).as_posix()
+    except PathGuardError as error:
         return f"Error: {error}", False
+    if not (vault / rel).is_file():
+        return f"Error: note not found: {note_path}", False
     result: dict[str, Any] = {}
 
     def apply() -> None:

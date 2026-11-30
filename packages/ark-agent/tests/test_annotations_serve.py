@@ -717,3 +717,27 @@ def test_a_full_review_session_leaves_the_vault_head_exactly_where_it_was(annota
     assert after == before
     assert status_after == status_before
 
+
+def test_a_rename_that_missed_its_hook_is_not_listed_as_a_healthy_remark(annotated):
+    """An orphaned envelope is skipped, not shown under a path it no longer belongs to.
+
+    The shape a missed `vault.on('rename')` leaves behind: the note moved, the annotation file
+    kept its old name (the hash of the old path), but its inner `note_path` was rewritten — or
+    only the file moved without the envelope following. Listing it would render the remark with
+    `line_range: null, drifted: false`, which a reader takes as "fine, nothing to do" while the
+    range actually points nowhere. The scan therefore only trusts a file whose name hashes to the
+    note it claims.
+    """
+    server, created = annotated
+    envelope_path = server.vault / _annotation_rel(NOTE_PATH)
+    stored = json.loads(envelope_path.read_text(encoding="utf-8"))
+    # Claim a different note than the filename hashes to — the missed-hook shape.
+    stored["note_path"] = "归档/别处.md"
+    envelope_path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=20) as http:
+        vault_wide = _list(http, status="all")
+
+    assert vault_wide["annotations"] == []
+    assert vault_wide["open_counts"] == {}
+

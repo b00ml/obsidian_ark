@@ -308,6 +308,11 @@ def create(
     if scope == "page" and anchor is not None:
         raise ValueError("a page annotation carries no anchor: it is about the whole note")
     clean_anchor = normalize_anchor(anchor)
+    if clean_anchor is not None and not clean_anchor.get("base_hash"):
+        # Stamp the note's hash at capture time on the server, never trusting a caller to send
+        # it: the anchor's fast path (rule 1 in `locate`) compares this against the current
+        # bytes, so a blank value would silently cost every annotation that fast path.
+        clean_anchor["base_hash"] = content_hash(vault, rel)
     text = (comment or "").strip()
     if not text:
         if tag != "delete":
@@ -591,7 +596,12 @@ class Placement(NamedTuple):
 
 
 def _hash(text: str) -> str:
-    """The content hash an anchor's `base_hash` is compared against."""
+    """The content hash an anchor's `base_hash` is compared against.
+
+    Same definition as `history.content_hash` (SHA-256 of the note's raw bytes), so an anchor
+    stamped by `create()` matches what `locate()` recomputes from the file. If the two used
+    different definitions, anchoring rule 1 — the fast path — would never fire in production.
+    """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

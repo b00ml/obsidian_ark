@@ -1558,7 +1558,7 @@ class Agent:
         This process's own annotation tools are registered the same way, from their own
         declaration: they are a *publisher* like any other, so membership, side effect, the group's
         one summary line and its pre-mount keywords all come from `_meta.ark` rather than from a
-        table kept here. Their group is on-demand (`toolsets.ON_DEMAND_GROUPS`), so this costs no
+        table kept here. Their group declares `on_demand` in its own disclosure, so this costs no
         schema on an ordinary turn.
 
         Whatever was already requested this session is re-applied here: a slash Skill is mounted

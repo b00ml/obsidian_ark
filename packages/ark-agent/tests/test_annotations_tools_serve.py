@@ -350,8 +350,45 @@ def test_an_unmounted_annotation_tool_is_refused_with_the_fix(
     }) == {"refused": True, "names_group": True, "did_not_run": True}
 
 
-def test_the_list_tool_shares_an_all_read_batch_with_the_outline(
+def test_resolving_refuses_a_path_outside_the_vault_like_the_read_tool_does(
     start_serve, fake_model, save_manifest
+):
+    """`resolve` applies the same path guard as `list`.
+
+    Both tools name a note, so both must refuse a path that is not a real note inside the vault.
+    Without the guard, a resolution could commit an annotation envelope for `../outside.md` —
+    a file the vault never contained, and one no `undo` would ever surface to the user.
+    """
+    fake_model.script = [
+        tool_call(
+            RESOLVE,
+            call_id="call_escape",
+            path="../outside.md",
+            resolutions=[{"id": "a-1", "status": "resolved"}],
+        ),
+        {"content": "好。"},
+    ]
+    server = start_serve(
+        toml=CORE_TOML.format(api_base=fake_model.api_base) + MOUNT_ALL,
+        env=ENV,
+        files={NOTE_PATH: NOTE},
+    )
+    before = git_log(server.vault)
+
+    seen = run_turn(server, "把批注改一下")
+    receipt = results(seen)[0]["result"]
+
+    assert "Error" in receipt and "outside.md" in receipt
+    assert git_log(server.vault) == before  # nothing was committed for an unreal path
+
+    assert save_manifest({
+        "refused": "Error" in receipt,
+        "named_the_path": "outside.md" in receipt,
+        "no_commit": git_log(server.vault) == before,
+    }) == {"refused": True, "named_the_path": True, "no_commit": True}
+
+
+def test_the_list_tool_shares_an_all_read_batch_with_the_outline(    start_serve, fake_model, save_manifest
 ):
     """A read beside another read must batch, not serialize.
 

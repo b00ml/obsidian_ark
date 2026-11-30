@@ -32,15 +32,17 @@ from ark_core import contract
 #: Hiding any of them would leave the model no way to reach what it names.
 META_TOOL_NAMES = ("ark_load_skill", "ark_enable_toolset", "ark_plan")
 
-#: Groups a publisher declared *on demand*: their schemas cost nothing until something asks for
-#: them, and that stays true below the disclosure threshold. Progressive disclosure alone would
-#: mount them on a bare vault (nothing is disclosing there), which is exactly the cost this exists
-#: to avoid: an annotation toolset is two schemas plus two descriptions on every ordinary turn.
+#: The disclosure key a publisher uses to mark a group as "never mount by default": its schemas
+#: cost nothing until something asks for them, and that stays true below the disclosure threshold.
+#: Progressive disclosure alone would mount such a group on a bare vault (nothing is disclosing
+#: there), which is exactly the cost this exists to avoid.
 #:
-#: The group is still mounted by every ordinary path — `ark_enable_toolset`, a Skill's
-#: `metadata.ark_toolsets`, a declared keyword, or the caller's own explicit pre-mount — so nothing
-#: becomes unreachable; the model just has to be in a situation that names it.
-ON_DEMAND_GROUPS = frozenset({"annotations"})
+#: Membership is read from the registry declaration (`disclosure.on_demand`), never from a list of
+#: group names here: which group is optional is the publisher's decision, matching this module's
+#: rule that it knows no publisher's business by name. The group is still reachable by every
+#: ordinary path — `ark_enable_toolset`, a Skill's `metadata.ark_toolsets`, a declared keyword, or
+#: the caller's own explicit pre-mount — so nothing becomes unreachable.
+ON_DEMAND_KEY = "on_demand"
 
 #: Tools published by a vault with no extension and no plugin still mount in full below this.
 #: A bare vault publishes 18 Core tools plus the three local meta tools (21); adding the video and
@@ -196,7 +198,7 @@ class ToolDisclosure:
         return [
             name
             for group, names in self._groups.items()
-            if group not in ON_DEMAND_GROUPS
+            if not self.on_demand(group)
             for name in names
         ]
 
@@ -215,8 +217,17 @@ class ToolDisclosure:
         return any(self.on_demand(group) for group in self._groups)
 
     def on_demand(self, group: str) -> bool:
-        """Whether `group` may only ever be mounted by being asked for (see `ON_DEMAND_GROUPS`)."""
-        return group in ON_DEMAND_GROUPS
+        """Whether `group` may only ever be mounted by being asked for.
+
+        Read from the publishing registry's own declaration (`disclosure.on_demand`), never from
+        a list of group names in this module: which of its groups is optional is the publisher's
+        call, and a second optional group must not need an agent-side edit to work.
+        """
+        for name in self._groups.get(group, []):
+            declared = self._tools[name].disclosure or {}
+            if declared.get(ON_DEMAND_KEY):
+                return True
+        return False
 
     def tools_in(self, group: str) -> list[ToolRef]:
         return [self._tools[name] for name in self._groups.get(group, [])]

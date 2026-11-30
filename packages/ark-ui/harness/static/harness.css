@@ -2096,6 +2096,22 @@ button.ark-annotation-delete:hover {
   color: var(--text-normal);
 }
 
+/* A visible focus ring on every interactive control in our views. Individual rules below
+   (`button.ark-*`) only restate fill/height; without this block the annotation, inline-rewrite
+   and filter buttons fall back to the browser default `outline: auto 1px`, which DESIGN.md §6
+   rejects ("焦点环可见"). Declared after the resets above so it is not the reset that wins. */
+.ark-chat-view button:focus-visible,
+.ark-history button:focus-visible,
+.ark-memory button:focus-visible,
+.ark-nav button:focus-visible,
+.ark-annotations-view button:focus-visible,
+.ark-preview button:focus-visible,
+button.ark-btn:focus-visible,
+button.ark-empty-action:focus-visible {
+  outline: 2px solid var(--ark-accent);
+  outline-offset: 1px;
+}
+
 button.ark-nav-btn-active,
 button.ark-nav-btn-active:hover {
   color: var(--ark-text);
@@ -2128,6 +2144,11 @@ button.ark-send-btn--stop:hover:not(:disabled) {
 }
 
 button.ark-btn {
+  /* Restated here on purpose: the bare `.ark-btn` rule above cannot win against
+     Obsidian's own `button:not(.clickable-icon)`, which pins height to `--input-height`
+     (30px, off the 4px grid). Same trap ticket 04 measured on the inline-rewrite
+     presets; any button height declared on a bare class must be restated here. */
+  height: 28px;
   background: var(--ark-bg-raised);
   box-shadow: none;
   color: var(--ark-text);
@@ -2172,6 +2193,17 @@ button.ark-filter-danger:hover {
 button.ark-filter-chip[aria-pressed='true'] {
   background: color-mix(in srgb, var(--ark-accent) 10%, var(--ark-bg));
   color: var(--ark-text);
+}
+
+/* Height restated on the element-qualified selector for both chips: their authoring rules
+   (`.ark-ctx-chip`, `.ark-filter-chip`) are bare classes, so Obsidian's own
+   `button:not(.clickable-icon)` pins them to `--input-height` (30px, off the 4px grid) and the
+   container resets only fix background/colour. `min-height: 0` keeps the host floor from
+   re-inflating the box. */
+button.ark-ctx-chip,
+button.ark-filter-chip {
+  height: 24px;
+  min-height: 0;
 }
 
 button.ark-filter-danger {

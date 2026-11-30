@@ -84,6 +84,12 @@ def _stored_envelopes(config: Config) -> list[dict[str, Any]]:
 
     An unreadable file is skipped rather than failing the whole list: one corrupt review record
     must not make the panel useless for every other note. Writing remains the place that refuses.
+
+    A file whose name does not hash to the `note_path` it claims is skipped too. That shape only
+    arises from a rename the host hook missed (or a hand-edited file), and listing it would show
+    review work under a path the note no longer lives at — with `line_range: null, drifted:
+    false`, which reads as "healthy" while pointing at nothing. Skipping it keeps the panel
+    honest: the remark reappears as soon as the file matches its note again.
     """
     found: list[dict[str, Any]] = []
     directory = config.vault / annotations.ANNOTATIONS_DIR
@@ -92,8 +98,20 @@ def _stored_envelopes(config: Config) -> list[dict[str, Any]]:
             stored = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
-        if isinstance(stored, dict) and isinstance(stored.get("annotations"), list):
-            found.append(stored)
+        if not (isinstance(stored, dict) and isinstance(stored.get("annotations"), list)):
+            continue
+        claimed = stored.get("note_path")
+        if not isinstance(claimed, str) or not claimed:
+            continue
+        # The filename is the hash of the note path, so a mismatch means the envelope and the
+        # note it names have drifted apart (a rename that never reached the migration route).
+        try:
+            expected = annotations.annotation_rel(annotations.normalize_note_path(claimed))
+        except ValueError:
+            continue
+        if f"{annotations.ANNOTATIONS_DIR}/{file.name}" != expected:
+            continue
+        found.append(stored)
     return found
 
 

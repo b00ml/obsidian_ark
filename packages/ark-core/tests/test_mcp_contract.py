@@ -31,12 +31,14 @@ EXTENSION_TOOLS = {
     "collect_status",
 }
 
-#: Tools the *agent* publishes in its own process and never mounts on `/mcp` (ADR 0005), plus the
-#: fields and status words of their answers. A Skill that instructs a revision turn names them, and
-#: `/mcp` is the wrong place to look: `test_no_annotation_tool_is_published_on_the_external_mcp_surface`
-#: below is what keeps them off it. Their real contract — schema, side effect, lazy group — is
-#: checked in `packages/ark-agent/tests/test_annotations_tools_serve.py`.
-AGENT_TOOLS = {
+#: The *vocabulary* the agent's own in-process tools contribute and that a Skill may quote: the
+#: two tool names, plus the answer fields and status words they return. Deliberately a mixed set —
+#: the gate below asks "is this word a leaked implementation detail or a legitimate name?", which
+#: does not care which of the three kinds it is. The tools themselves are never on `/mcp` (ADR
+#: 0005): `test_no_annotation_tool_is_published_on_the_external_mcp_surface` below is what keeps
+#: them off it, and their real contract — schema, side effect, lazy group — is checked in
+#: `packages/ark-agent/tests/test_annotations_tools_serve.py`.
+AGENT_VOCABULARY = {
     "ark_annotations_list",
     "ark_annotations_resolve",
     "agent_note",
@@ -264,7 +266,7 @@ def test_every_ark_core_tool_a_shared_skill_names_is_actually_published(ark_serv
     params = set()
     for schema in schemas.values():
         params |= set(schema.get("properties", {}))
-    vocabulary = params | published_enums(schemas) | NON_TOOL_VOCABULARY | EXTENSION_TOOLS | AGENT_TOOLS
+    vocabulary = params | published_enums(schemas) | NON_TOOL_VOCABULARY | EXTENSION_TOOLS | AGENT_VOCABULARY
 
     dangling = {}
     for path in skill_files():
