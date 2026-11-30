@@ -37,3 +37,9 @@ export class Setting {
 export const MarkdownRenderer = {};
 export const setIcon = () => {};
 export const requestUrl = () => { throw Error('Unexpected Obsidian HTTP request'); };
+/**
+ * `editorInfoField` is Obsidian's own editor→file `StateField`. The double only has to exist:
+ * the extension reads it from inside a real CodeMirror editor, and the plugin's `onload` (the one
+ * place it is passed along) is never driven from jsdom.
+ */
+export const editorInfoField = {};

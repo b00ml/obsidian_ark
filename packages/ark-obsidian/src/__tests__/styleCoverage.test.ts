@@ -89,4 +89,22 @@ describe('ark-* class coverage in shipped CSS', () => {
         'splitDiff.css). Add host-side styles for them, or drop the class from the source.',
     ).toEqual([]);
   });
+
+  /* The CM6 underlines are painted from `src/annotationEditor.ts`, which this suite does not walk
+     (it collects `ark-ui` sources only). Their class names are built by concatenation
+     (`ark-ann-tag-` + tag), so the guardrail is stated directly: every tag the contract allows
+     must have a rule, or a remark of that intent paints an invisible line in Obsidian while every
+     unit test stays green — the exact failure this file was written for. */
+  it('every annotation intent has an underline rule in the shipped CSS', () => {
+    const intents = ['delete', 'rewrite', 'expand', 'verify', 'idea'];
+    const missing = ['ark-ann-underline', ...intents.map((tag) => `ark-ann-tag-${tag}`)].filter(
+      (token) => !shippedCss.includes(token),
+    );
+
+    expect(missing, 'add the missing rule to packages/ark-obsidian/styles.css').toEqual([]);
+  });
+
+  it('the highlighted annotation row is styled', () => {
+    expect(shippedCss).toContain('ark-annotation-row-active');
+  });
 });

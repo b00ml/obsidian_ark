@@ -74,6 +74,11 @@ export interface AnnotationsPanelProps {
   annotations: readonly AnnotationView[];
   /** `page` = the current note only, `all` = every note; a vault-wide list names each path. */
   scope?: AnnotationListScope;
+  /**
+   * The one remark the host wants the reader to see right now (an editor underline was clicked).
+   * Highlighting is the panel's job because the panel is what draws rows; scrolling is the host's.
+   */
+  highlightedId?: string | null;
   /** The note the panel follows; an empty list plus this path is a real empty state. */
   activeNotePath?: string | null;
   onAddPage: () => void;
@@ -112,6 +117,7 @@ function quoteOf(annotation: AnnotationView): string | null {
 export function AnnotationsPanel({
   annotations,
   scope = 'page',
+  highlightedId = null,
   activeNotePath = null,
   onAddPage,
   onLocate,
@@ -147,6 +153,7 @@ export function AnnotationsPanel({
               key={annotation.id}
               annotation={annotation}
               scope={scope}
+              highlighted={annotation.id === highlightedId}
               onLocate={onLocate}
               onToggleStatus={onToggleStatus}
               onDelete={onDelete}
@@ -161,12 +168,14 @@ export function AnnotationsPanel({
 function AnnotationRow({
   annotation,
   scope,
+  highlighted,
   onLocate,
   onToggleStatus,
   onDelete,
 }: {
   annotation: AnnotationView;
   scope: AnnotationListScope;
+  highlighted: boolean;
   onLocate?: (annotation: AnnotationView) => void;
   onToggleStatus?: (annotation: AnnotationView) => void;
   onDelete?: (annotation: AnnotationView) => void;
@@ -176,7 +185,16 @@ function AnnotationRow({
   const resolved = annotation.status === 'resolved';
 
   return (
-    <li class="ark-annotation-row" data-status={annotation.status} data-tag={annotation.tag}>
+    <li
+      class={['ark-annotation-row', highlighted ? 'ark-annotation-row-active' : ''].filter(Boolean).join(' ')}
+      data-status={annotation.status}
+      data-tag={annotation.tag}
+      /* The host scrolls this row into view after an editor underline is clicked, so the row has
+         to be findable by the annotation it draws — the id, never its position in the list. */
+      data-annotation-id={annotation.id}
+      /* A programmatic scroll must not trap the next Tab press; the row is a landmark, not a stop. */
+      tabIndex={highlighted ? -1 : undefined}
+    >
       <div class="ark-annotation-meta">
         <StatusBadge tone={TAG_TONES[annotation.tag] ?? 'neutral'} label={tagLabel(annotation.tag)} />
         {heading !== null && <span class="ark-annotation-heading">{heading}</span>}

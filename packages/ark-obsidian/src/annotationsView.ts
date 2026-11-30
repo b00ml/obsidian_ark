@@ -67,6 +67,22 @@ export class AnnotationsView {
   host: HTMLElement | null = null;
   /** The last failure, so the panel shows it instead of an empty list that looks like success. */
   problem = '';
+  /**
+   * `定位` from a card. The shell wires this to the editor; the view itself never knows which one
+   * is open. Returns whether the jump landed, so a miss can be reported instead of looking done.
+   */
+  onLocate: (annotation: AnnotationView) => boolean = () => false;
+  /**
+   * The load just finished. The editor layer reads this list instead of repeating the request:
+   * one source of truth per note, so a tab badge and an underline can never disagree.
+   */
+  onLoaded: (notePath: string | null, annotations: readonly AnnotationView[]) => void = () => {};
+
+  /**
+   * The remark an editor underline just sent us: switching to this tab must scroll its row into
+   * view and highlight it. Null means "nothing to jump to" — the tab renders plainly.
+   */
+  private highlightId: string | null = null;
 
   private annotations: AnnotationView[] = [];
   private openCounts: Record<string, number> = {};
@@ -92,6 +108,16 @@ export class AnnotationsView {
     return this.notePath === null ? 0 : this.openCounts[this.notePath] ?? 0;
   }
 
+  /** The list as last loaded; the editor layer reads it instead of asking the server again. */
+  get items(): readonly AnnotationView[] {
+    return this.annotations;
+  }
+
+  /** The note `items` belongs to — which is not necessarily the active note mid-switch. */
+  get loadedPath(): string | null {
+    return this.notePath;
+  }
+
   async onOpen(): Promise<void> {
     await this.refresh();
   }
@@ -104,6 +130,13 @@ export class AnnotationsView {
     await this.refresh();
   }
 
+  /** Show a new tab for a remark whose underline was clicked in the editor. */
+  async highlight(annotationId: string): Promise<void> {
+    this.highlightId = annotationId;
+    await this.refresh();
+    this.revealHighlighted();
+  }
+
   async refresh(): Promise<void> {
     this.problem = '';
     this.notePath = this.activePath;
@@ -111,6 +144,7 @@ export class AnnotationsView {
       this.annotations = [];
       this.openCounts = {};
       this.render();
+      this.onLoaded(null, []);
       return;
     }
     const settings = this.getSettings();
@@ -129,6 +163,44 @@ export class AnnotationsView {
       this.problem = connectionProblem(error, settings);
     }
     this.render();
+    this.revealHighlighted();
+    // Hand the list to the editor layer: the underlines and the badge must describe the same
+    // remarks, and a second request could answer differently (a write landed in between).
+    this.onLoaded(this.notePath, this.annotations);
+  }
+
+  /**
+   * Bring the highlighted row into view (and give it focus, so a screen reader reads it).
+   *
+   * Deliberately a no-op when the tab is not mounted or the remark is no longer in the list: the
+   * id may have been resolved or deleted between the click and the load, and scrolling to a row
+   * that does not exist is not an error worth reporting.
+   */
+  private revealHighlighted(): void {
+    const id = this.highlightId;
+    if (id === null) return;
+    const row = this.rowFor(id);
+    if (row === null) {
+      // Keep the id: a later render (the load that is still in flight) may carry the row.
+      return;
+    }
+    row.scrollIntoView({ block: 'nearest' });
+    row.focus({ preventScroll: true });
+  }
+
+  /** The rendered row for one annotation, or null when this tab is not showing it. */
+  rowFor(annotationId: string): HTMLElement | null {
+    const root = this.host;
+    if (root === null) return null;
+    for (const row of Array.from(root.querySelectorAll<HTMLElement>('.ark-annotation-row'))) {
+      if (row.dataset.annotationId === annotationId) return row;
+    }
+    return null;
+  }
+
+  /** Does the loaded list still contain this remark? (A stale id is not a failure.) */
+  has(annotationId: string): boolean {
+    return this.annotations.some((annotation) => annotation.id === annotationId);
   }
 
   /** `+ 整页`: type a remark about the whole note, then store it and reload. */
@@ -194,9 +266,20 @@ export class AnnotationsView {
     mountAnnotationsPanel(root, {
       annotations: this.annotations,
       scope: 'page',
+      highlightedId: this.highlightId,
       activeNotePath: this.notePath,
       onAddPage: () => this.addPageAnnotation(),
       onEmptyAction: () => this.addPageAnnotation(),
+      onLocate: (annotation) => this.locate(annotation),
     });
+  }
+
+  /**
+   * A card's `定位`: the editor scrolls to the passage and selects it. A miss is reported, not
+   * swallowed — "nothing happened" is the one outcome a `定位` button must never produce.
+   */
+  private locate(annotation: AnnotationView): void {
+    if (this.onLocate(annotation)) return;
+    new Notice(annotation.drifted === true ? '原文已变动，编辑器里找不到这段。' : '在编辑器里找不到这段原文。');
   }
 }

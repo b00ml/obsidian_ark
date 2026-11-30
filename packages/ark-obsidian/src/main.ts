@@ -1,7 +1,9 @@
-import { Notice, Plugin } from 'obsidian';
+import { Notice, Plugin, editorInfoField } from 'obsidian';
 import { ArkMcpClient } from './mcpClient';
 import { type ArkSettings, mergeSettings } from './settings';
 import { generatePrompt } from './currentNoteCommands';
+import { AnnotationEditorSync } from './annotationEditorHost';
+import { annotationUnderlineExtension } from './annotationEditor';
 import { ARK_MAIN_VIEW_TYPE, ArkMainView } from './mainView';
 import { PluginViews } from './pluginViews';
 import { notificationElement } from './notifications';
@@ -10,10 +12,27 @@ export default class ArkPlugin extends Plugin {
   declare settings: ArkSettings;
   private client: ArkMcpClient | null = null;
   declare pluginViews: PluginViews;
+  private editorSync: AnnotationEditorSync | null = null;
 
   private readonly openNote = (path: string): void => {
     void this.app.workspace.openLinkText(path, '', false);
   };
+
+  /**
+   * The editor side of the annotation feature: which note is open and its remarks, plus the one
+   * CM6 extension that paints them.
+   *
+   * Built on first use rather than in `onload`, for the same reason `mcp()` is: the panel and the
+   * editor are both optional, and a session that never opens a note should not pay for either.
+   * One instance per plugin, so the extension and the 批注 tab read the same store.
+   */
+  get annotations(): AnnotationEditorSync {
+    this.editorSync ??= new AnnotationEditorSync(
+      { workspace: this.app.workspace, vault: this.app.vault },
+      () => this.settings,
+    );
+    return this.editorSync;
+  }
 
   async onload(): Promise<void> {
     this.settings = mergeSettings(await this.loadData());
@@ -33,6 +52,28 @@ export default class ArkPlugin extends Plugin {
     this.addCommand({ id: 'summarize-current-note', name: 'Summarize this note', callback: () => void this.summarizeCurrentNote() });
     this.addCommand({ id: 'organize-current-note', name: 'Organize this note', callback: () => void this.organizeCurrentNote() });
     this.addCommand({ id: 'ask-about-current-note', name: 'Ask about this note', callback: () => void this.askAboutCurrentNote() });
+    this.attachAnnotationUnderlines();
+  }
+
+  /**
+   * Register the one editor extension and start following the active note.
+   *
+   * `registerEditorExtension` is Obsidian's own lifecycle: it applies to every markdown editor,
+   * including ones opened later, and unregisters on unload. The shared object behind it owns the
+   * listening, so a second call (a plugin reload) cannot double it.
+   */
+  private attachAnnotationUnderlines(): void {
+    const sync = this.annotations;
+    this.registerEditorExtension(
+      annotationUnderlineExtension({
+        store: sync.store,
+        // Obsidian's own editor→note field: the one way to know which note an editor shows.
+        noteField: editorInfoField,
+        onSelect: (annotationId) => sync.select(annotationId),
+      }),
+    );
+    this.register(() => sync.stop());
+    sync.start();
   }
 
   async onunload(): Promise<void> {

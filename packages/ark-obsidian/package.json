@@ -9,6 +9,10 @@
     "test": "vitest run",
     "lint": "tsc --noEmit"
   },
+  "dependencies": {
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.13"
+  },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/jsdom": "^30.0.0",

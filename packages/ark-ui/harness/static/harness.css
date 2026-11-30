@@ -2535,6 +2535,88 @@ button.ark-inline-rewrite-apply:disabled {
   filter: none;
 }
 
+/* ------------------------------------------- inline annotation underlines -- */
+
+/*
+ * The CM6 extension (`src/annotationEditor.ts`) paints `span.ark-ann-underline.ark-ann-tag-<tag>`
+ * over the passage an open annotation points at. These rules live here, not in ark-ui, because the
+ * mark's DOM belongs to Obsidian's editor (`.cm-content`), not to a shared primitive.
+ *
+ * Two design rules shape them (DESIGN.md §2): colour marks *meaning* only, and every colour is a
+ * token. So an intent is carried by a 2px underline in a low-saturation hue — no background tint,
+ * no text colour change. The prose must stay readable as prose; six tinted highlights would turn a
+ * review of a long note into a paint chart.
+ *
+ * The five intents are the contract's vocabulary (`annotationsClient.ANNOTATION_TAGS`). `查证` is
+ * the one intent that is also a *status* — something is unverified — so it takes the warning token
+ * the panel's drift line already uses; the other four take one accent-family hue each.
+ */
+.ark-ann-underline {
+  /* Baseline decoration for any tag: quiet, present, never loud enough to fight the text. */
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+  cursor: pointer;
+}
+
+/* 删减 — pruning: the disabled-family grey. Deleting is a subtraction, not an addition. */
+.ark-ann-tag-delete {
+  text-decoration-color: var(--ark-text-faint);
+}
+
+/* 改文案 — rephrasing: the theme's own accent, the "this is being worked on" colour. */
+.ark-ann-tag-rewrite {
+  text-decoration-color: var(--ark-accent);
+}
+
+/* 补充 — adding: the success family, used for "material to put in", not for "done". */
+.ark-ann-tag-expand {
+  text-decoration-color: var(--ark-ok);
+}
+
+/* 查证 — needs verification: the warning family, the same token the drift line wears. */
+.ark-ann-tag-verify {
+  text-decoration-color: var(--ark-warn);
+}
+
+/* 想法 — a thought, not an instruction: the quietest of the five. */
+.ark-ann-tag-idea {
+  text-decoration-color: var(--ark-text-muted);
+}
+
+/* The line under a remark you are looking at in the panel: the intent colour thickened, so the
+   card and the passage stay linked without tinting either. */
+.ark-ann-underline.ark-ann-active {
+  text-decoration-thickness: 3px;
+  background: color-mix(in srgb, var(--ark-accent) 8%, transparent);
+}
+
+/* ---------------------------------------- annotation row, jumped to from the editor -- */
+
+/*
+ * Clicking an underline switches to the 批注 tab and brings that row into view. The row has to be
+ * findable in a list of identical rows, and the indication must survive a theme swap: a tinted
+ * background plus an accent left rule, no border, no card (DESIGN.md §1 — the row already sits in
+ * a flat list, a highlight is a state, not a container).
+ *
+ * `scroll-margin-block` is the other half of the jump: without it the row lands flush against the
+ * top edge and reads as clipped.
+ */
+.ark-annotation-row-active {
+  background: color-mix(in srgb, var(--ark-accent) 8%, transparent);
+  box-shadow: inset 2px 0 0 var(--ark-accent);
+  scroll-margin-block: var(--ark-space-3);
+  border-radius: var(--ark-radius-sm);
+  transition: background 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ark-annotation-row-active {
+    transition: none;
+  }
+}
+
 /* ==== appended from ../src/tokens.css ==== */
 /*
  * ark-ui — shared design tokens for both Ark shells (Obsidian plugin + future standalone /app).
