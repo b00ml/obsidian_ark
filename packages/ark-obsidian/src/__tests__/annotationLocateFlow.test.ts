@@ -296,4 +296,21 @@ describe('AnnotationEditorSync fallbacks', () => {
 
     expect(() => sync.select('a-1')).not.toThrow();
   });
+
+  it('re-reads the list after an undo instead of trusting the ids it had cached', async () => {
+    // Ticket 02's undo recreates a deleted remark under a *new* id, so the editor layer must never
+    // diff against what it last saw — it takes whatever the reload produced, ids included.
+    const fixture = makeView();
+    await fixture.view.onOpen();
+    await fixture.sync.refresh();
+    const first = fixture.sync.store.candidates.map((item) => item.id);
+    expect(first).toEqual(['a-1']);
+
+    globalThis.fetch = vi.fn(async () =>
+      listBody(NOTE, [{ ...SELECTION, id: 'a-fresh-id-after-undo' }]),
+    ) as unknown as typeof fetch;
+    await fixture.sync.refresh();
+
+    expect(fixture.sync.store.candidates.map((item) => item.id)).toEqual(['a-fresh-id-after-undo']);
+  });
 });
