@@ -81,7 +81,30 @@ def test_a_contract_carries_the_optional_disclosure_of_its_group():
         "capability": "读取 B 站视频元信息与字幕",
         "keywords": ("视频", "字幕"),
         "patterns": (r"\bBV[0-9A-Za-z]{10}\b",),
+        # Always present, defaulting to False: a disclosure says either way whether its group
+        # may mount by default, so a publisher that never mentions it gets the ordinary answer.
+        "on_demand": False,
     }
+
+
+def test_a_disclosure_can_declare_its_group_on_demand():
+    """`on_demand` is how a publisher keeps a group unmounted, and the agent reads it there.
+
+    The alternative — the agent carrying a list of group names — is exactly what the module
+    forbids ("nothing here knows any publisher's business by name"), so the flag has to survive
+    the round trip and has to be strictly boolean.
+    """
+    meta = contract.contract(
+        contract.READ, "annotations",
+        disclosure={"capability": "读批注", "keywords": ["批注"], "on_demand": True},
+    )
+    assert contract.parse(meta)["disclosure"]["on_demand"] is True
+
+    with pytest.raises(ValueError, match="on_demand"):
+        contract.contract(
+            contract.READ, "annotations",
+            disclosure={"capability": "读批注", "keywords": ["批注"], "on_demand": "yes"},
+        )
 
 
 def test_a_contract_without_a_disclosure_declares_none():

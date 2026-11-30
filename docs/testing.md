@@ -205,3 +205,13 @@ python -m uv run --all-packages --group dev python evals/retrieval.py --vault <v
 ## 在 Windows 上被跳过的测试
 
 创建符号链接需要权限（WinError 1314），相关用例用 `pytest.skip` 跳过：`test_path_guard.py`、`test_path_guard_hidden.py`、`test_review_fixes_low.py`。它们只在 CI 的 ubuntu 和 macos 上真正执行（`.github/workflows/test.yml`）。Windows 文件系统不区分大小写，`readonly` 的大小写测试在这里无论修复与否都通过，同样依赖 macOS 的 CI。
+
+## 本机已验证的基线失败（2026-11-30 复核）
+
+下列三条在**未改动的干净基线上隔离复跑同样失败**（复核基线 `e6d152d`，与 Spec 3b 合并后的 `dce6c86` 表现一致），属本机环境形态而非回归。全量里再次出现时按既有失败对号入座，不要追查到当前改动头上；判定方法就是回到干净基线 isolated 复跑同一用例。
+
+- `packages/ark-article/tests/test_fetch.py::test_unreachable_site_fails_without_the_url_in_the_reason`——上游 502 与 locale 相关的断言形态。
+- `packages/ark-agent/tests/test_plugins_serve.py::test_plugin_security_and_current_markdown_validation`——MCP `Server returned an error response` 的状态码分歧（421 vs 502）。
+- `packages/ark-core/tests/test_inspect_cli.py::test_inspect_says_so_when_the_service_is_not_listening`——Windows `WSAEWOULDBLOCK` 连接拒绝形态。
+
+**另有一类非确定性失败**：`test_collect_background_transcription_serve.py` 的调度/重启用例在高负载下会时序超时（`time.monotonic` 断言），同一 commit 上时而全绿时而失败 1–2 条，隔离运行通过。判定方式同上：基线对照 + 隔离复跑。
