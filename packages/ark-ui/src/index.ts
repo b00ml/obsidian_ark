@@ -33,6 +33,7 @@ export {
 } from './components/ActionConfirmBox';
 export {
   FilterBar,
+  type FilterBarGroup,
   type FilterBarProps,
   type FilterBarSegment,
 } from './components/FilterBar';
@@ -48,14 +49,21 @@ export {
 } from './components/EmptyState';
 
 // AnnotationsPanel (Spec 3b): a note's review remarks as a flat list with the `+ 整页` action.
-// The tag vocabulary is exported so a host maps stored tags and intent styles through one source.
+// The tag vocabulary is exported so a host maps stored tags and intent styles through one source,
+// and so are the status filter and the undo-step descriptor the host replays backwards.
 export {
+  ANNOTATION_STATUS_FILTERS,
   ANNOTATION_TAGS,
   ANNOTATION_TAG_LABELS,
+  ANNOTATION_UNDO_LIMIT,
   AnnotationsPanel,
+  pushUndoStep,
   type AnnotationAnchorView,
+  type AnnotationEdit,
   type AnnotationListScope,
+  type AnnotationStatusFilter,
   type AnnotationTag,
+  type AnnotationUndoStep,
   type AnnotationView,
   type AnnotationsPanelProps,
 } from './annotations/AnnotationsPanel';

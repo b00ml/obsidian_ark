@@ -55,6 +55,9 @@ const LIST_BODY = {
   open_counts: { [NOTE]: 1 },
 };
 
+/** What `GET /v1/annotations/export` answers; the shell must copy this text verbatim. */
+const EXPORT_MARKDOWN = `请根据以下审稿批注修改文档 \`${NOTE}\`（共 1 条未解决）：\n\n1. **[删减]**（位于：\`小节\` · 约第 7 行）\n   > 原文：「需要删减的句子。」\n   - 批注：这句是废话，删掉。\n`;
+
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 interface FetchCall {
@@ -99,6 +102,16 @@ beforeEach(() => {
   counts = new AnnotationOpenCounts();
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), init });
+    if (String(input).includes('/v1/annotations/export')) {
+      return jsonResponse({ note_path: NOTE, status: 'open', count: 1, markdown: EXPORT_MARKDOWN });
+    }
+    if (String(input).includes('/v1/annotations/clear-resolved')) {
+      return jsonResponse({ note_path: NOTE, removed: 2 });
+    }
+    if (init?.method === 'DELETE') {
+      return jsonResponse({ note_path: NOTE, annotation_id: 'a-1', file_removed: false, open_remaining: 1 });
+    }
+    if (init?.method === 'PATCH') return jsonResponse({ ...OPEN_ANNOTATION, status: 'resolved' });
     if (init?.method === 'POST') {
       return jsonResponse({ ...OPEN_ANNOTATION, id: 'a-20261130-new999', scope: 'page', tag: 'idea', anchor: null, comment: '整页想法。', line_range: null });
     }
@@ -224,5 +237,231 @@ describe('AnnotationsView', () => {
 
     expect(view.openCount()).toBe(0);
     expect(counts.countFor(NOTE)).toBe(0);
+  });
+});
+
+/**
+ * The management surface (ticket 02). Every case below observes HTTP: which route and method the
+ * shell reached for, and what body it sent. The panel's own rendering is covered in `ark-ui`; what
+ * matters here is that one intent becomes exactly one correct request.
+ */
+describe('AnnotationsView: management surface', () => {
+  function callsFor(method: string): FetchCall[] {
+    return calls.filter((call) => (call.init?.method ?? 'GET') === method);
+  }
+
+  it('filters by scope and status on the list request rather than refetching everything', async () => {
+    const view = makeView();
+    await view.onOpen();
+    expect(calls[0].url).toContain('status=open');
+    expect(calls[0].url).toContain('path=');
+
+    await view.setStatusFilter('all');
+    expect(calls[1].url).toContain('status=all');
+
+    await view.setScope('all');
+    // A vault-wide list omits the path entirely; the server then answers every note.
+    expect(calls[2].url).toContain('status=all');
+    expect(calls[2].url).not.toContain('path=');
+  });
+
+  it('does not refetch when the filter did not actually change', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const before = calls.length;
+
+    await view.setStatusFilter('open');
+    await view.setScope('page');
+
+    expect(calls).toHaveLength(before);
+  });
+
+  it('settles a remark with a PATCH carrying only the status', async () => {
+    const view = makeView();
+    await view.onOpen();
+
+    await view.toggleStatus({
+      id: OPEN_ANNOTATION.id,
+      note_path: NOTE,
+      scope: 'selection',
+      tag: 'delete',
+      status: 'open',
+      anchor: null,
+      comment: '这句是废话，删掉。',
+      created_at: 'c',
+      updated_at: 'u',
+    });
+
+    const patched = callsFor('PATCH');
+    expect(patched).toHaveLength(1);
+    expect(patched[0].url).toContain(`/v1/annotations/${OPEN_ANNOTATION.id}`);
+    const body = JSON.parse(String(patched[0].init?.body));
+    // Only what changed travels: a whole-object write from a stale row could clobber a comment.
+    expect(body).toEqual({ path: NOTE, status: 'resolved' });
+  });
+
+  it('edits words and intent together, and reopens a settled remark', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const row = { ...OPEN_ANNOTATION, status: 'resolved' as const };
+
+    await view.edit(row, { comment: '换个说法。', tag: 'rewrite' });
+    await view.toggleStatus(row);
+
+    const [edited, reopened] = callsFor('PATCH');
+    expect(JSON.parse(String(edited.init?.body))).toEqual({
+      path: NOTE,
+      comment: '换个说法。',
+      tag: 'rewrite',
+    });
+    expect(JSON.parse(String(reopened.init?.body))).toEqual({ path: NOTE, status: 'open' });
+  });
+
+  it('deletes one remark with the note in the body, then reloads', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const before = calls.length;
+
+    await view.remove({ ...OPEN_ANNOTATION, id: 'a-1' } as never);
+
+    const deleted = callsFor('DELETE');
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0].url).toContain('/v1/annotations/a-1');
+    expect(JSON.parse(String(deleted[0].init?.body))).toEqual({ path: NOTE });
+    expect(calls.length).toBeGreaterThan(before + 1); // the write, then a reload
+  });
+
+  it('prunes settled remarks and tells the user how many went', async () => {
+    const view = makeView();
+    await view.onOpen();
+
+    await view.clearResolvedHere();
+
+    const pruned = calls.find((call) => call.url.includes('/v1/annotations/clear-resolved'));
+    expect(pruned).toBeDefined();
+    expect(pruned?.init?.method).toBe('POST');
+    expect(JSON.parse(String(pruned?.init?.body))).toEqual({ path: NOTE });
+  });
+
+  it('copies the server-built export text rather than assembling its own', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const written: string[] = [];
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text: string) => { written.push(text); } },
+    });
+
+    await view.copyExport();
+
+    const exported = calls.find((call) => call.url.includes('/v1/annotations/export'));
+    expect(exported?.url).toContain(`path=${encodeURIComponent(NOTE)}`);
+    expect(exported?.url).toContain('status=open');
+    expect(written).toEqual([EXPORT_MARKDOWN]);
+  });
+
+  it('replays a delete backwards by recreating the remark with its content', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const before = calls.filter((call) => call.init?.method === 'POST').length;
+
+    await view.undo({
+      kind: 'delete',
+      annotation: {
+        id: 'a-gone',
+        note_path: NOTE,
+        scope: 'selection',
+        tag: 'delete',
+        status: 'open',
+        anchor: OPEN_ANNOTATION.anchor,
+        comment: '这句是废话，删掉。',
+        created_at: 'c',
+        updated_at: 'u',
+      },
+    });
+
+    const posted = callsFor('POST').slice(before);
+    expect(posted).toHaveLength(1);
+    expect(JSON.parse(String(posted[0].init?.body))).toMatchObject({
+      path: NOTE,
+      scope: 'selection',
+      tag: 'delete',
+      comment: '这句是废话，删掉。',
+      anchor: OPEN_ANNOTATION.anchor,
+    });
+  });
+
+  it('replays a create by deleting what it made, and an update by restoring the old row', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const row = { ...OPEN_ANNOTATION } as never;
+
+    await view.undo({ kind: 'create', annotation: row });
+    await view.undo({
+      kind: 'update',
+      before: { ...OPEN_ANNOTATION, comment: '旧的。' } as never,
+      after: { ...OPEN_ANNOTATION, comment: '新的。' } as never,
+    });
+
+    expect(callsFor('DELETE').map((call) => call.url)).toEqual([
+      `${'http://127.0.0.1:8650'}/v1/annotations/${OPEN_ANNOTATION.id}`,
+    ]);
+    const restored = JSON.parse(String(callsFor('PATCH')[0].init?.body));
+    expect(restored).toEqual({
+      path: NOTE,
+      comment: '旧的。',
+      tag: 'delete',
+      status: 'open',
+    });
+  });
+
+  it('reports a failed undo instead of pretending it worked', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const created = String(`${'http://127.0.0.1:8650'}/v1/annotations`);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      if (String(input) === created) return jsonResponse({ detail: 'boom' }, 500);
+      return jsonResponse(LIST_BODY);
+    }) as unknown as typeof fetch;
+
+    await view.undo({ kind: 'delete', annotation: { ...OPEN_ANNOTATION } as never });
+
+    expect(view.problem).toContain('撤销失败');
+    expect(view.problem).toContain('500');
+  });
+
+  it('keeps the panel’s undo stack across the rebuild every write triggers', async () => {
+    /*
+     * The one thing jsdom hides best: the shell redraws its root after every write, so a fresh
+     * mount node would remount `AnnotationsPanel` and silently reset its hook state — the undo
+     * button would be dead on arrival in the real plugin while a mount-once test stays green.
+     * Here the delete goes through the shell (`remove` → `refresh` → `render`), and afterwards
+     * the very same panel instance must still offer the step it recorded.
+     */
+    const view = makeView();
+    await view.onOpen();
+
+    const row = container.querySelector('.ark-annotation-row') as HTMLElement;
+    expect(row).not.toBeNull();
+    (container.querySelector('.ark-annotation-delete') as HTMLButtonElement).click();
+    await vi.waitFor(() =>
+      expect(container.querySelector('.ark-annotation-undo')?.hasAttribute('disabled')).toBe(false),
+    );
+
+    const mountNodes = container.querySelectorAll('[data-ark-annotations-mount]');
+    expect(mountNodes).toHaveLength(1); // a rebuild reuses its node instead of stacking new ones
+    expect(container.querySelectorAll('.ark-annotations')).toHaveLength(1);
+
+    (container.querySelector('.ark-annotation-undo') as HTMLButtonElement).click();
+    await vi.waitFor(() =>
+      expect(calls.some((call) => (call.init?.method ?? 'GET') === 'POST')).toBe(true),
+    );
+    // The step was a delete, so undoing it recreates the remark.
+    const posted = calls.filter((call) => call.init?.method === 'POST');
+    expect(JSON.parse(String(posted[posted.length - 1].init?.body))).toMatchObject({
+      path: NOTE,
+      comment: '这句是废话，删掉。',
+    });
   });
 });
