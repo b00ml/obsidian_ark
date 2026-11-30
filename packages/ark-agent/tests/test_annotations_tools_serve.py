@@ -182,16 +182,20 @@ def test_an_ordinary_turn_on_a_bare_vault_mounts_no_annotation_schema(
     names = offered(request)
     assert "mcp__ark-core__read" in names  # the ordinary surface is unchanged
     assert LIST not in names and RESOLVE not in names
-    assert LIST not in system_prompt(request)
-    assert "annotations" not in group_summary(request)
+    # Not one byte of it: no schema, no summary line, no word in the system area. "Zero cost" has
+    # to include the prompt text, or a group that mounts nothing still spends a line every turn.
+    assert "annotation" not in system_prompt(request).casefold()
+    assert "annotations" not in " ".join(names)
 
     assert save_manifest({
         "annotation_tools_mounted": sorted({LIST, RESOLVE} & names),
         "annotation_group_summarised": "annotations" in group_summary(request),
+        "annotation_words_in_prompt": "annotation" in system_prompt(request).casefold(),
         "core_still_mounted": "mcp__ark-core__read" in names,
     }) == {
         "annotation_tools_mounted": [],
         "annotation_group_summarised": False,
+        "annotation_words_in_prompt": False,
         "core_still_mounted": True,
     }
 
@@ -375,17 +379,30 @@ def test_the_list_tool_shares_an_all_read_batch_with_the_outline(
     )
     calls = [data["tool"] for event, data in seen if event == "ark.tool_call"]
     settled = results(seen)
+    ordered = [(event, data.get("tool")) for event, data in seen
+               if event in ("ark.tool_call", "ark.tool_result")]
 
     assert calls == [LIST, "mcp__ark-core__outline"]
+    # The batch's defining shape: both call frames go out before either result. A serial step
+    # would interleave call → result → call → result, which is what this asserts against.
+    assert [event for event, _ in ordered[:2]] == ["ark.tool_call", "ark.tool_call"]
+    assert [tool for event, tool in ordered[:2]] == [LIST, "mcp__ark-core__outline"]
     assert "需要删减的句子" in settled[0]["result"]
     assert "小节" in settled[1]["result"]
     assert all(row["ok"] for row in settled)
 
     assert save_manifest({
         "one_step_two_calls": calls == [LIST, "mcp__ark-core__outline"],
+        "both_dispatched_before_any_result": [event for event, _ in ordered[:2]]
+        == ["ark.tool_call", "ark.tool_call"],
         "list_found_the_remark": "需要删减的句子" in settled[0]["result"],
         "outline_ran": "小节" in settled[1]["result"],
-    }) == {"one_step_two_calls": True, "list_found_the_remark": True, "outline_ran": True}
+    }) == {
+        "one_step_two_calls": True,
+        "both_dispatched_before_any_result": True,
+        "list_found_the_remark": True,
+        "outline_ran": True,
+    }
 
 
 def test_a_revise_turn_commits_note_and_statuses_together_and_undo_reopens_both(
