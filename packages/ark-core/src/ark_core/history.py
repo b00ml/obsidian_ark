@@ -368,8 +368,11 @@ def revert_in_progress(vault: Path) -> bool:
 
 def _commit(vault: Path, message: str, rels: list[str]) -> None:
     """Commit only `rels`; other files' staged or unstaged changes are left alone."""
-    _git(vault, "add", "--", *rels)
-    _git(vault, "commit", "-q", "-m", message, "--only", "--", *rels)
+    staged = _stageable(vault, rels)
+    if not staged:
+        return
+    _git(vault, "add", "--", *staged)
+    _git(vault, "commit", "-q", "-m", message, "--only", "--", *staged)
 
 
 def _dirty(vault: Path, rels: list[str]) -> list[str]:
@@ -383,6 +386,27 @@ def _dirty(vault: Path, rels: list[str]) -> list[str]:
             dirty.append(entries[i])
         i += 1
     return dirty
+
+
+def _tracked(vault: Path, rels: list[str]) -> set[str]:
+    """The subset of `rels` git already knows: in the index, or in the last commit.
+
+    A write's file set may name a file that ends up neither on disk nor in the index — a
+    migration that found nothing to move, say. `git add` refuses such a pathspec outright
+    ("did not match any files") and would fail the whole commit around it, so the set handed
+    to git is narrowed to what git can actually act on. Nothing is lost: a path in neither
+    place has no change to commit.
+    """
+    out = proc.run(
+        [*_GIT, "ls-files", "-z", "--", *rels], cwd=vault, capture_output=True
+    ).stdout.decode("utf-8", "surrogateescape")
+    return {item for item in out.split("\0") if item}
+
+
+def _stageable(vault: Path, rels: list[str]) -> list[str]:
+    """`rels` minus the paths git can neither add nor commit (see `_tracked`)."""
+    known = _tracked(vault, rels)
+    return [rel for rel in rels if rel in known or (vault / rel).exists()]
 
 
 def _restore(vault: Path, rels: list[str]) -> None:

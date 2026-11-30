@@ -277,6 +277,49 @@
           "title": "AnnotationListResponse",
           "type": "object"
         },
+        "AnnotationMigrateRequest": {
+          "description": "Body of POST /v1/annotations/migrate: the host renamed a note, follow it.\n\nBoth paths are vault-relative. Neither note has to exist at call time — the host renames\nthe file first and tells the server afterwards — so this is a plain \"carry whatever the\nold path holds to the new one\", not a lookup that could 404 on a note that just moved.",
+          "properties": {
+            "from_path": {
+              "title": "From Path",
+              "type": "string"
+            },
+            "to_path": {
+              "title": "To Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from_path",
+            "to_path"
+          ],
+          "title": "AnnotationMigrateRequest",
+          "type": "object"
+        },
+        "AnnotationMigrateResponse": {
+          "description": "POST /v1/annotations/migrate: what moved, in the paths the caller used.\n\n`moved` is the number of annotations carried over, and is 0 when the old path held none —\na host may call this after every rename without first asking whether it needs to.",
+          "properties": {
+            "from_path": {
+              "title": "From Path",
+              "type": "string"
+            },
+            "moved": {
+              "title": "Moved",
+              "type": "integer"
+            },
+            "to_path": {
+              "title": "To Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from_path",
+            "to_path",
+            "moved"
+          ],
+          "title": "AnnotationMigrateResponse",
+          "type": "object"
+        },
         "AnnotationScope": {
           "description": "What a review remark attaches to: one selected passage, or the whole note.",
           "enum": [
@@ -1329,6 +1372,45 @@
             }
           },
           "summary": "Create Annotation"
+        }
+      },
+      "/v1/annotations/migrate": {
+        "post": {
+          "description": "Carry a note's annotations to the path the host just renamed it to.\n\nThis is the `vault.on('rename')` hook's route: Obsidian's file tree renames a note and\nthe panel only then tells the server, so the two writes cannot share a transaction. The\ncall is therefore commit-free on purpose — a human renaming a file is not an Ark\noperation (ADR 0005) — and it is safe to call when the note had no annotations at all.\n\nAfterwards the new path lists the remarks and the old path lists nothing. A destination\nthat already has its own annotation file is a 409: two notes' review records must never\nmerge, and silently dropping either would lose work.",
+          "operationId": "migrate_annotations_v1_annotations_migrate_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationMigrateRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AnnotationMigrateResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Migrate Annotations"
         }
       },
       "/v1/chat/completions": {

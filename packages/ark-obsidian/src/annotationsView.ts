@@ -9,11 +9,13 @@
  * directly, per ADR 0005. This tab also never touches the note's own bytes.
  */
 
-import { Modal, Notice } from 'obsidian';
+import { MarkdownView, Modal, Notice } from 'obsidian';
 import type { AnnotationView } from '../../ark-ui/src/index';
+import { editorTargetOf, type EditorTarget } from './annotationLocate';
 import {
   createAnnotation,
   fetchAnnotations,
+  migrateAnnotations,
   toAnnotationView,
   type AnnotationAnchor,
   type AnnotationListPayload,
@@ -27,6 +29,24 @@ import { connectionProblem } from './settings';
 export interface AnnotationsViewApp {
   workspace: {
     getActiveFile(): { path: string } | null;
+    /**
+     * The open view of a type, if any. Deliberately untyped in and out: Obsidian's own signature
+     * is generic over a view constructor and returns a `View`, and this shell only wants the two
+     * members `MarkdownEditorView` names. Narrowing happens once, in `editorViewFor`, so the
+     * interface stays assignable from the real `Workspace` without a cast at the call site.
+     */
+    getActiveViewOfType?(type: unknown): unknown;
+  };
+}
+
+/** The one part of `MarkdownView` a `定位` needs: an editor that can scroll and select. */
+export interface MarkdownEditorView {
+  file: { path: string } | null;
+  editor: {
+    setCursor(pos: { line: number; ch: number }): void;
+    /** Not in every published typing; the runtime editor has it (see `chatView.ts:7-11`). */
+    scrollIntoView?(range: { from: { line: number; ch: number }; to: { line: number; ch: number } }, center?: boolean): void;
+    getLine?(line: number): string;
   };
 }
 
@@ -143,6 +163,57 @@ export class AnnotationsView {
     });
   }
 
+  /**
+   * `定位`: bring the remark's range into view, selecting the passage when it still exists.
+   *
+   * A drifted remark's range is the section the server fell back to, so it is scrolled to but
+   * never selected — selecting lines whose text is no longer the original would tell the user
+   * "this is the sentence you annotated" when it is not. When the note is not the one in the
+   * editor the button says so instead of silently scrolling the wrong file.
+   */
+  locate(annotation: AnnotationView): void {
+    const target = editorTargetOf(annotation);
+    if (target === null) {
+      new Notice('这条批注没有可定位的位置。');
+      return;
+    }
+    const view = this.editorViewFor(annotation.note_path);
+    if (view === null) {
+      new Notice('请先在编辑器里打开这篇笔记。');
+      return;
+    }
+    moveEditorTo(view, target);
+  }
+
+  /** The open editor for `notePath`, or null when that note is not what the editor shows. */
+  private editorViewFor(notePath: string): MarkdownEditorView | null {
+    const look = this.app.workspace.getActiveViewOfType;
+    if (typeof look !== 'function') return null;
+    return editorViewOf(look.call(this.app.workspace, MarkdownView), notePath);
+  }
+
+  /**
+   * The workspace renamed a note: carry its annotations to the new path.
+   *
+   * Called from `vault.on('rename')` through the main view, which owns the listener. A failure
+   * is reported, never swallowed — an annotation file left behind is the orphan this exists to
+   * prevent, and the user should know it happened.
+   */
+  async migrate(fromPath: string, toPath: string): Promise<void> {
+    const settings = this.getSettings();
+    try {
+      await migrateAnnotations(settings.serverUrl, settings.token, { fromPath, toPath });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.problem = `批注迁移失败：${message}`;
+      new Notice(this.problem);
+      this.render();
+      return;
+    }
+    // The note's own path changed, so a tab following the active note must reload.
+    await this.refresh();
+  }
+
   /** Store one remark on this note and reload the list; a failure is shown, never swallowed. */
   async create(body: {
     scope: 'page' | 'selection';
@@ -197,6 +268,44 @@ export class AnnotationsView {
       activeNotePath: this.notePath,
       onAddPage: () => this.addPageAnnotation(),
       onEmptyAction: () => this.addPageAnnotation(),
+      onLocate: (annotation) => this.locate(annotation),
     });
   }
+}
+
+/**
+ * Narrow whatever Obsidian handed back to the one editor surface `定位` uses, or refuse it.
+ *
+ * The workspace returns a `View`, and nothing about the type says it is a Markdown editor with a
+ * `file` and an `editor`. Checking for the two members here keeps that single unchecked step in
+ * one function, instead of a cast at every call site or a crash on a non-Markdown view.
+ */
+export function editorViewOf(
+  candidate: unknown,
+  notePath: string,
+): MarkdownEditorView | null {
+  if (candidate === null || typeof candidate !== 'object') return null;
+  const view = candidate as Partial<MarkdownEditorView>;
+  const path = view.file?.path;
+  if (typeof path !== 'string' || path !== notePath) return null;
+  if (view.editor === undefined || typeof view.editor.setCursor !== 'function') return null;
+  return view as MarkdownEditorView;
+}
+
+/**
+ * Put the editor on `target`: select the passage, or only scroll to a fallback range.
+ *
+ * `setCursor` is what makes the selection real (the editor's own `scrollIntoView` only moves the
+ * viewport), so a `passage` target does both and a `section` target does neither — it scrolls,
+ * which is all a section can honestly offer. Line numbers are 1-based on the server and 0-based
+ * in CodeMirror, which is the one conversion this function exists to keep in one place.
+ */
+export function moveEditorTo(view: MarkdownEditorView, target: EditorTarget): void {
+  const from = { line: target.start - 1, ch: 0 };
+  const lastLine = target.end - 1;
+  const to = { line: lastLine, ch: view.editor.getLine?.(lastLine)?.length ?? 0 };
+  if (target.kind === 'passage') {
+    view.editor.setCursor(from);
+  }
+  view.editor.scrollIntoView?.({ from, to }, true);
 }

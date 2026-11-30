@@ -1,7 +1,8 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AnnotationsView } from '../annotationsView';
+import { AnnotationsView, type MarkdownEditorView } from '../annotationsView';
 import { DEFAULT_SETTINGS } from '../settings';
+import { Notice } from './fixtures/obsidian';
 
 /**
  * The `批注` tab as the shell runs it: it reads the active note from the workspace, asks
@@ -65,6 +66,31 @@ let calls: FetchCall[];
 let container: HTMLElement;
 let getActiveFile: () => { path: string } | null;
 let promptAnswer: string | null;
+/** The `MarkdownView` the workspace reports as active; null = no editor open. */
+let activeEditor: MarkdownEditorView | null;
+
+function setEditor(view: MarkdownEditorView | null): void {
+  activeEditor = view;
+}
+
+/** A recording stand-in for the editor surface `定位` touches. */
+function fakeEditor(lines: string[] = []): {
+  view: MarkdownEditorView;
+  cursors: Array<{ line: number; ch: number }>;
+  scrolls: Array<{ from: { line: number; ch: number }; to: { line: number; ch: number } }>;
+} {
+  const cursors: Array<{ line: number; ch: number }> = [];
+  const scrolls: Array<{ from: { line: number; ch: number }; to: { line: number; ch: number } }> = [];
+  const view: MarkdownEditorView = {
+    file: { path: NOTE },
+    editor: {
+      setCursor(pos) { cursors.push(pos); },
+      scrollIntoView(range) { scrolls.push(range); },
+      getLine(line) { return lines[line] ?? '需要删减的句子。'; },
+    },
+  };
+  return { view, cursors, scrolls };
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -78,7 +104,12 @@ function makeView(): AnnotationsView {
   const view = new AnnotationsView(
     // The workspace is re-read on every refresh, exactly as Obsidian's is: switching notes
     // between two calls must be visible, so the file is looked up through the variable.
-    { workspace: { getActiveFile: () => getActiveFile() } } as never,
+    {
+      workspace: {
+        getActiveFile: () => getActiveFile(),
+        getActiveViewOfType: () => activeEditor,
+      },
+    } as never,
     () => ({ ...DEFAULT_SETTINGS, serverUrl: 'http://127.0.0.1:8650', token: 'tok' }),
     (_initial, done) => done(promptAnswer),
   );
@@ -92,9 +123,14 @@ beforeEach(() => {
   calls = [];
   promptAnswer = '整页想法。';
   getActiveFile = () => ({ path: NOTE });
+  activeEditor = null;
+  Notice.shown.length = 0;
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), init });
     if (init?.method === 'POST') {
+      if (String(input).endsWith('/v1/annotations/migrate')) {
+        return jsonResponse({ from_path: NOTE, to_path: '归档/长文.md', moved: 1 });
+      }
       return jsonResponse({ ...OPEN_ANNOTATION, id: 'a-20261130-new999', scope: 'page', tag: 'idea', anchor: null, comment: '整页想法。', line_range: null });
     }
     return jsonResponse(LIST_BODY);
@@ -194,5 +230,70 @@ describe('AnnotationsView', () => {
     await view.onOpen();
 
     expect(view.openCount()).toBe(1);
+  });
+
+  it('locates a remark in the open editor, and refuses politely when the note is elsewhere', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const { view: editor, cursors, scrolls } = fakeEditor();
+    setEditor(editor);
+
+    view.locate({ ...OPEN_ANNOTATION });
+    expect(cursors).toEqual([{ line: 6, ch: 0 }]);
+    expect(scrolls).toHaveLength(1);
+
+    // The editor shows another note: scrolling it would put the user in the wrong document.
+    setEditor({ ...editor, file: { path: '笔记/另一篇.md' } });
+    cursors.length = 0;
+    scrolls.length = 0;
+    view.locate({ ...OPEN_ANNOTATION });
+    expect(cursors).toEqual([]);
+    expect(scrolls).toEqual([]);
+    expect(Notice.shown.join(' ')).toContain('请先在编辑器里打开这篇笔记。');
+  });
+
+  it('scrolls to the section of a drifted remark instead of selecting its lines', async () => {
+    const view = makeView();
+    await view.onOpen();
+    const { view: editor, cursors, scrolls } = fakeEditor();
+    setEditor(editor);
+
+    view.locate({ ...OPEN_ANNOTATION, line_range: [5, 5], drifted: true });
+
+    expect(cursors).toEqual([]);
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0].from.line).toBe(4);
+  });
+
+  it('carries the annotations to the new path after a host rename, with no commit in the tab', async () => {
+    const view = makeView();
+    await view.onOpen();
+    calls.length = 0;
+
+    await view.migrate('笔记/长文.md', '归档/长文.md');
+
+    const migrate = calls.find((call) => call.url.endsWith('/v1/annotations/migrate'));
+    expect(migrate?.init?.method).toBe('POST');
+    expect(JSON.parse(String(migrate?.init?.body))).toEqual({
+      from_path: '笔记/长文.md',
+      to_path: '归档/长文.md',
+    });
+    // The tab reloaded against the note the workspace now has in front, not the old path.
+    expect(calls.some((call) => call.url.includes('/v1/annotations?'))).toBe(true);
+  });
+
+  it('reports a failed migration instead of leaving an orphan behind', async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      if (init?.method === 'POST') return jsonResponse({ detail: 'annotations already exist' }, 409);
+      return jsonResponse(LIST_BODY);
+    }) as unknown as typeof fetch;
+    const view = makeView();
+    await view.onOpen();
+
+    await view.migrate('笔记/长文.md', '归档/长文.md');
+
+    expect(view.problem).toContain('409');
+    expect(container.textContent).toContain('409');
   });
 });

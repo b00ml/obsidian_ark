@@ -9,7 +9,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
-import { AnnotationsPanel, type AnnotationView } from '../annotations/AnnotationsPanel';
+import { AnnotationsPanel, locateTargetOf, type AnnotationView } from '../annotations/AnnotationsPanel';
 
 const SELECTION: AnnotationView = {
   id: 'a-20261130-aaa111',
@@ -153,6 +153,45 @@ describe('AnnotationsPanel', () => {
     const { container } = mount({ annotations: [drifted] });
 
     expect(container.querySelector('.ark-annotation-drift')?.textContent).toContain('原文已变动');
+  });
+
+  it('sends 定位 to the section for a drifted remark and to the passage for a live one', () => {
+    // The two cases are told apart by the button itself, so a host never has to re-derive the
+    // rule from `drifted` — and the tooltip says which of the two it is about to do.
+    const live = mount({ annotations: [SELECTION] });
+    const liveButton = live.container.querySelector('.ark-annotation-locate') as HTMLButtonElement;
+    expect(liveButton.getAttribute('data-locate-kind')).toBe('passage');
+    expect(liveButton.title).toBe('跳到原文');
+
+    document.body.replaceChildren();
+    const drifted = mount({ annotations: [{ ...SELECTION, line_range: [5, 5], drifted: true }] });
+    const driftedButton = drifted.container.querySelector('.ark-annotation-locate') as HTMLButtonElement;
+    expect(driftedButton.getAttribute('data-locate-kind')).toBe('section');
+    expect(driftedButton.title).toContain('小节');
+    expect(driftedButton.title).toContain('原文已变动');
+  });
+
+  it('locates a page remark nowhere, because it points at no passage', () => {
+    const { container } = mount({ annotations: [PAGE] });
+
+    const button = container.querySelector('.ark-annotation-locate') as HTMLButtonElement;
+    expect(button.getAttribute('data-locate-kind')).toBe('none');
+    expect(button.title).toContain('没有可定位的位置');
+  });
+
+  it('reports the exact range a host should select, or none at all', () => {
+    expect(locateTargetOf(SELECTION)).toEqual({ start: 7, end: 7, kind: 'passage' });
+    expect(locateTargetOf({ ...SELECTION, line_range: [5, 5], drifted: true })).toEqual({
+      start: 5,
+      end: 5,
+      kind: 'section',
+    });
+    // A remark the server could not place, or a range that is not a range, gets no target:
+    // an invalid line would make the host scroll somewhere arbitrary.
+    expect(locateTargetOf(PAGE)).toBeNull();
+    expect(locateTargetOf({ ...SELECTION, line_range: null })).toBeNull();
+    expect(locateTargetOf({ ...SELECTION, line_range: [0, 3] })).toBeNull();
+    expect(locateTargetOf({ ...SELECTION, line_range: [5, 2] })).toBeNull();
   });
 
   it('renders the Agent note when a revision left one, and nothing when it did not', () => {

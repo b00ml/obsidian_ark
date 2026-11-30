@@ -307,10 +307,12 @@ class AnnotationItem(BaseModel):
     resolved_at: str | None = None
     resolved_commit: str | None = None
     agent_note: str | None = None
-    #: The 1-based inclusive lines the passage occupies right now; null for a page
-    #: annotation and for one whose passage is no longer findable.
+    #: The 1-based inclusive lines the passage occupies right now. A drifted remark still has
+    #: one — its section's heading, or line 1 — because `定位` always needs somewhere to go.
     line_range: list[int] | None = None
-    #: True when the passage itself is gone and the range fell back to its heading.
+    #: True when the passage itself is gone and the range fell back to its section (or the top
+    #: of the note). The panel shows `原文已变动` and the revision turn treats it as context,
+    #: never as the sentence to edit.
     drifted: bool = False
 
 
@@ -328,6 +330,39 @@ class AnnotationListResponse(BaseModel):
     content_hash: str | None = None
     annotations: list[AnnotationItem]
     open_counts: dict[str, int]
+
+
+class AnnotationMigrateRequest(BaseModel):
+    """Body of POST /v1/annotations/migrate: the host renamed a note, follow it.
+
+    Both paths are vault-relative. Neither note has to exist at call time — the host renames
+    the file first and tells the server afterwards — so this is a plain "carry whatever the
+    old path holds to the new one", not a lookup that could 404 on a note that just moved.
+    """
+
+    from_path: str
+    to_path: str
+
+    @field_validator("from_path", "to_path")
+    @classmethod
+    def path_is_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("a path must not be empty")
+        return cleaned
+
+
+class AnnotationMigrateResponse(BaseModel):
+    """POST /v1/annotations/migrate: what moved, in the paths the caller used.
+
+    `moved` is the number of annotations carried over, and is 0 when the old path held none —
+    a host may call this after every rename without first asking whether it needs to.
+    """
+
+    from_path: str
+    to_path: str
+    moved: int
+
 
 
 # ---------------------------------------------------------------------- inline rewriting

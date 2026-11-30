@@ -6,11 +6,15 @@ vault-relative POSIX path: the Markdown file stays byte-identical, the derived i
 graph never walk into `ark/`, and two notes never share a file, so review work on note B cannot
 disturb note A.
 
-This module owns the storage half only — the envelope, ids, timestamps, validation and the
-line range an anchor currently points at. Writing files here is a workspace write: the human
-UI's edits must not manufacture Git commits (ADR 0005), so nothing in this module commits.
-The relocation rules that survive hand edits, and the reserved-write path the Agent's revision
-turn uses, are separate concerns layered on this one.
+This module owns the storage half — the envelope, ids, timestamps, validation — and the elastic
+anchoring that keeps a remark on its sentence after the note is hand-edited. Writing files here
+is a workspace write: the human UI's edits must not manufacture Git commits (ADR 0005), so
+nothing in this module commits. The reserved-write path the Agent's revision turn uses is a
+separate concern layered on this one.
+
+Anchoring is deliberately a pure function of (note text, anchor): the caller supplies the bytes
+as they are now, and gets back the range they map to, whether that is the passage itself or a
+fallback the caller must label as drifted.
 
 Envelope, exactly:
 
@@ -34,9 +38,12 @@ import os
 import re
 import secrets
 import string
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
+
+from ark_core import editing
 
 VERSION = 1
 ANNOTATIONS_DIR = "ark/annotations"
@@ -112,15 +119,10 @@ def load(vault: Path, note_path: str) -> dict[str, Any]:
     }
 
 
-def save(vault: Path, note_path: str, annotations: list[dict[str, Any]]) -> None:
-    """Write the note's envelope atomically — and delete it when nothing is left to hold."""
-    rel = annotation_rel(note_path)
+def write_envelope(vault: Path, rel: str, payload: dict[str, Any]) -> None:
+    """Write one envelope to `rel` atomically: a reader never sees a half-written file."""
     target = vault / rel
-    if not annotations:
-        target.unlink(missing_ok=True)
-        return
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"version": VERSION, "note_path": normalize_note_path(note_path), "annotations": annotations}
     scratch = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
     scratch.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
@@ -130,6 +132,16 @@ def save(vault: Path, note_path: str, annotations: list[dict[str, Any]]) -> None
     os.replace(scratch, target)
 
 
+def save(vault: Path, note_path: str, annotations: list[dict[str, Any]]) -> None:
+    """Write the note's envelope atomically — and delete it when nothing is left to hold."""
+    target = path_of(vault, note_path)
+    if not annotations:
+        target.unlink(missing_ok=True)
+        return
+    payload = {"version": VERSION, "note_path": normalize_note_path(note_path), "annotations": annotations}
+    write_envelope(vault, annotation_rel(note_path), payload)
+
+
 def new_id(vault: Path, note_path: str) -> str:
     """A fresh annotation id, unique inside its note's file. Callers never choose one."""
     taken = {a.get("id") for a in load(vault, note_path)["annotations"]}
@@ -137,6 +149,82 @@ def new_id(vault: Path, note_path: str) -> str:
         candidate = f"a-{datetime.now():%Y%m%d}-{''.join(secrets.choice(ID_ALPHABET) for _ in range(6))}"
         if candidate not in taken:
             return candidate
+
+
+# ------------------------------------------------------------------------ migration
+
+
+@dataclass(frozen=True)
+class Migration:
+    """What renaming one note path does to the annotations filed under it.
+
+    Computed before any byte moves, so the same plan can be (a) applied as a plain workspace
+    write by the host's rename hook and (b) folded into `move`'s single committed file set.
+    `payload` is the envelope as it will be stored at `dst_rel`; None means the note had no
+    annotations worth keeping, so there is nothing to write and nothing to delete.
+    """
+
+    src_rel: str | None
+    dst_rel: str
+    payload: dict[str, Any] | None
+
+    @property
+    def touched(self) -> list[str]:
+        """The vault-relative files this migration changes: the old one, then the new one."""
+        if self.payload is None or self.src_rel is None:
+            return []
+        return [self.src_rel, self.dst_rel]
+
+    def apply(self, vault: Path) -> None:
+        """Move the annotations: write the new envelope, then drop the old file.
+
+        Written before deleted on purpose — a failure between the two leaves the annotations
+        readable under the new path, which is recoverable; the reverse would lose them.
+        """
+        if self.payload is None or self.src_rel is None:
+            return
+        write_envelope(vault, self.dst_rel, self.payload)
+        (vault / self.src_rel).unlink(missing_ok=True)
+
+
+def plan_migration(vault: Path, from_path: str, to_path: str) -> Migration:
+    """What renaming `from_path` to `to_path` does to that note's annotations.
+
+    A rename is not a copy: the review record belongs to the note, so it follows the note. The
+    envelope's own `note_path` is rewritten with it — a file whose header still named the old
+    path would be invisible to every later read and would resurrect itself on the next move.
+    """
+    src_note = normalize_note_path(from_path)
+    dst_note = normalize_note_path(to_path)
+    if src_note == dst_note:
+        raise ValueError("from_path and to_path name the same note")
+    src_rel = annotation_rel(src_note)
+    dst_rel = annotation_rel(dst_note)
+    if not (vault / src_rel).is_file():
+        return Migration(None, dst_rel, None)
+    if (vault / dst_rel).is_file():
+        # Two notes' review records must never merge: the destination already has its own.
+        raise ValueError(f"annotations already exist for {dst_note}")
+    stored = load(vault, src_note)
+    if not stored["annotations"]:
+        return Migration(src_rel, dst_rel, None)
+    return Migration(
+        src_rel,
+        dst_rel,
+        {"version": VERSION, "note_path": dst_note, "annotations": stored["annotations"]},
+    )
+
+
+def migrate(vault: Path, from_path: str, to_path: str) -> Migration:
+    """Rename a note's annotations to the note's new path, as a plain workspace write.
+
+    This is the host-facing entry (`vault.on('rename')` → `POST /v1/annotations/migrate`): it
+    commits nothing, because a human renaming a file in Obsidian's tree is not an Ark operation
+    (ADR 0005). `move` does not go through here — it folds the same plan into its own commit.
+    """
+    plan = plan_migration(vault, from_path, to_path)
+    plan.apply(vault)
+    return plan
 
 
 def _check_choice(value: Any, allowed: tuple[str, ...], what: str) -> str:
@@ -223,6 +311,33 @@ def create(
 
 # ------------------------------------------------------------------ anchoring
 
+#: A section match is worth half of a perfect two-sided context match: the user's own words
+#: either side of the passage are the strongest evidence, the surrounding section the next,
+#: and the remembered line only breaks ties. One scale, so the ranking stays explainable.
+CONTEXT_WEIGHT = 2
+SECTION_WEIGHT = CONTEXT_CHARS * CONTEXT_WEIGHT
+#: How far a line may drift before the distance term stops growing: a passage that moved
+#: across the whole note is not *more* wrong than one that moved 32 lines.
+DISTANCE_CAP = CONTEXT_CHARS
+
+
+class Placement(NamedTuple):
+    """Where an anchor lands in the note as it is now.
+
+    `drifted` is the one fact the panel and the revision turn both need: it means the passage
+    itself is no longer in the note, so the range below points at its section (or the top of
+    the document) and must never be drawn as a highlight over the user's text.
+    """
+
+    start_line: int
+    end_line: int
+    drifted: bool
+
+
+def _hash(text: str) -> str:
+    """The content hash an anchor's `base_hash` is compared against."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
 
 def _line_starts(text: str) -> list[int]:
     """The character offset at which each 1-based line starts, plus the end offset."""
@@ -243,28 +358,182 @@ def _line_of(starts: list[int], offset: int) -> int:
     return line
 
 
-def locate(text: str, anchor: Any) -> tuple[int, int] | None:
-    """The (start, end) character offsets the anchor's passage occupies now, or None.
+def _span(text: str, starts: list[int], start: int, end: int) -> tuple[int, int]:
+    """The 1-based line range a character span covers; the last character decides the end."""
+    return _line_of(starts, start), _line_of(starts, max(start, end - 1))
 
-    Ticket 03 owns the elastic part (prefix/suffix disambiguation, heading fallback, `drifted`);
-    this is the exact-match step every richer rule starts from.
+
+def _occurrences(text: str, exact: str) -> list[int]:
+    """Every character offset where `exact` starts. Overlapping occurrences all count."""
+    found: list[int] = []
+    at = text.find(exact)
+    while at >= 0:
+        found.append(at)
+        at = text.find(exact, at + 1)
+    return found
+
+
+def _heading_title(raw: Any) -> str | None:
+    """A section title in the one spelling comparisons use: no `#` level, no stray space.
+
+    The editor stores what it parsed (`小节`); a hand-written anchor may carry `## 小节`. Both
+    name the same section, so the comparison normalizes instead of silently never matching.
+    """
+    if not isinstance(raw, str):
+        return None
+    title = raw.strip().lstrip("#").strip()
+    return title or None
+
+
+def _headings(text: str) -> list[tuple[int, int, str]]:
+    """(0-based line index, level, title) of every ATX heading outside code fences.
+
+    The same parser `outline` and `patch` navigate by (`ark_core.editing._headings`), so a
+    fenced `#` line is quoted code here exactly as it is there — an annotation can never be
+    relocated under a section heading that is itself inside a code block.
+    """
+    return editing._headings(text.splitlines(keepends=True))
+
+
+def _section_at(headings: list[tuple[int, int, str]], line: int) -> str | None:
+    """The title of the last heading at or above 1-based `line`; None above the first heading."""
+    nearest = None
+    for index, _level, title in headings:
+        if index + 1 > line:
+            break  # headings are in document order, so every later one is below the line
+        nearest = title
+    return nearest
+
+
+def _hint(anchor: dict[str, Any]) -> tuple[int, int]:
+    """The remembered 1-based line range, or the document start when it is missing."""
+    hint = anchor.get("line_hint")
+    if (
+        isinstance(hint, (list, tuple))
+        and len(hint) == 2
+        and all(isinstance(n, int) and not isinstance(n, bool) for n in hint)
+        and 1 <= hint[0] <= hint[1]
+    ):
+        return hint[0], hint[1]
+    return 1, 1
+
+
+def _shared_before(text: str, at: int, prefix: str) -> int:
+    """How many characters of `prefix` — the text just before the passage then — still precede it."""
+    limit = min(len(prefix), at, CONTEXT_CHARS)
+    shared = 0
+    while shared < limit and prefix[-1 - shared] == text[at - 1 - shared]:
+        shared += 1
+    return shared
+
+
+def _shared_after(text: str, at: int, suffix: str) -> int:
+    """How many characters of `suffix` — the text just after the passage then — still follow it."""
+    limit = min(len(suffix), len(text) - at, CONTEXT_CHARS)
+    shared = 0
+    while shared < limit and suffix[shared] == text[at + shared]:
+        shared += 1
+    return shared
+
+
+def _evidence(
+    text: str,
+    at: int,
+    exact: str,
+    anchor: dict[str, Any],
+    starts: list[int],
+    headings: list[tuple[int, int, str]],
+    hint: tuple[int, int],
+) -> tuple[int, int]:
+    """(score, line distance) for one candidate occurrence of `exact`.
+
+    Score is context overlap (`prefix` + `suffix`, at most 64 characters) weight-doubled, plus a
+    section match, minus the line distance capped at 32 — so a candidate carrying the user's
+    neighbouring words at distance wins over a nearer stranger, and the remembered line settles
+    two otherwise identical occurrences.
+    """
+    context = _shared_before(text, at, str(anchor.get("prefix") or "")) + _shared_after(
+        text, at + len(exact), str(anchor.get("suffix") or "")
+    )
+    wanted = _heading_title(anchor.get("heading"))
+    line = _line_of(starts, at)
+    section = _section_at(headings, line)
+    same_section = wanted is not None and _heading_title(section) == wanted
+    distance = abs(line - hint[0])
+    score = (
+        CONTEXT_WEIGHT * context
+        + (SECTION_WEIGHT if same_section else 0)
+        - min(distance, DISTANCE_CAP)
+    )
+    return score, distance
+
+
+def locate(text: str, anchor: Any, *, current_hash: str | None = None) -> Placement | None:
+    """Where the anchor's passage sits in `text` now — or the section it fell back to.
+
+    The rules, in the order they are tried, are the four facts in one anchor paying for each
+    other's failure:
+
+    1. `base_hash` still matches: the note is byte-for-byte what it was, so `line_hint` *is* the
+       answer. Verifying `exact` at the hint keeps a corrupt hint from becoming a wrong range.
+    2. Otherwise the passage is looked up. One occurrence is the answer wherever it moved to.
+       Several are disambiguated by `prefix`/`suffix` overlap, the matching `heading`, and the
+       distance from `line_hint` — never by "first one wins", which is how a highlight ends up
+       on an unrelated paragraph.
+    3. Zero occurrences: the passage is gone. The range degrades to its section's heading line,
+       or to the first line when even that heading is gone, and `drifted` says so. A drifted
+       range is a place to read from, never a claim about the user's text.
+
+    `current_hash` is the note's hash as the caller computed it (the HTTP response already
+    reports one); when omitted, the hash of `text` is used.
     """
     if not isinstance(anchor, dict):
         return None
     exact = anchor.get("exact")
     if not isinstance(exact, str) or not exact:
         return None
-    at = text.find(exact)
-    if at < 0:
-        return None
-    return at, at + len(exact)
-
-
-def line_range(text: str, anchor: Any) -> list[int] | None:
-    """The 1-based inclusive lines the anchor's passage covers in `text`, or None."""
-    found = locate(text, anchor)
-    if found is None:
-        return None
     starts = _line_starts(text)
-    start, end = found
-    return [_line_of(starts, start), _line_of(starts, max(start, end - 1))]
+    hint = _hint(anchor)
+    headings = _headings(text)
+
+    base_hash = str(anchor.get("base_hash") or "")
+    if base_hash and base_hash == (current_hash or _hash(text)):
+        # Unchanged note: the remembered range only has to be confirmed, not searched.
+        low, high = starts[hint[0] - 1], starts[min(hint[1], len(starts) - 1)]
+        at = text.find(exact, low, high)
+        if at >= 0 and at + len(exact) <= high:
+            start, end = _span(text, starts, at, at + len(exact))
+            return Placement(start, end, False)
+
+    candidates = _occurrences(text, exact)
+    if candidates:
+        # Score every candidate once, then take the best: highest evidence, then the nearest
+        # remembered line, then the earliest occurrence so an exact tie is still deterministic.
+        scored = [
+            (*_evidence(text, at, exact, anchor, starts, headings, hint), at) for at in candidates
+        ]
+        _score, _distance, best = min(scored, key=lambda row: (-row[0], row[1], row[2]))
+        start, end = _span(text, starts, best, best + len(exact))
+        return Placement(start, end, False)
+
+    wanted = _heading_title(anchor.get("heading"))
+    if wanted is not None:
+        near = [index for index, _level, title in headings if _heading_title(title) == wanted]
+        if near:
+            line = min((index + 1 for index in near), key=lambda n: (abs(n - hint[0]), n))
+            return Placement(line, line, True)
+    return Placement(1, 1, True)
+
+
+def line_range(
+    text: str, anchor: Any, *, current_hash: str | None = None
+) -> list[int] | None:
+    """The 1-based inclusive lines the annotation points at now, or None for a page remark.
+
+    A drifted anchor still has a range — its section, or the top of the note — because the panel
+    needs somewhere to send `定位`. `drifted` is what tells the two apart, not `None`.
+    """
+    placed = locate(text, anchor, current_hash=current_hash)
+    if placed is None:
+        return None
+    return [placed.start_line, placed.end_line]

@@ -99,6 +99,38 @@ function headingOf(annotation: AnnotationView): string | null {
 }
 
 /**
+ * What `定位` should do, in the one place both the tooltip and the host read it.
+ *
+ * A drifted remark's range is the server's fallback — its section's heading, or the top of the
+ * document — so the target is a place to read from, never the sentence to select. A live one
+ * targets exactly the passage. A page remark targets nothing at all.
+ */
+export interface LocateTarget {
+  start: number;
+  end: number;
+  /** `passage` = select the exact range; `section` = scroll there, select nothing. */
+  kind: 'passage' | 'section';
+}
+
+export function locateTargetOf(annotation: AnnotationView): LocateTarget | null {
+  const range = annotation.line_range;
+  if (annotation.scope === 'page' || !Array.isArray(range) || range.length !== 2) return null;
+  const [start, end] = range;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) return null;
+  return { start, end, kind: annotation.drifted === true ? 'section' : 'passage' };
+}
+
+/** The one sentence `定位`'s tooltip says: where it goes, and why it goes there. */
+function locateTitle(annotation: AnnotationView, target: LocateTarget | null): string {
+  if (target === null) return '这篇笔记没有可定位的位置';
+  if (target.kind === 'section') {
+    const heading = headingOf(annotation);
+    return heading === null ? '原文已变动，跳到笔记开头' : `原文已变动，跳到章节「${heading}」`;
+  }
+  return '跳到原文';
+}
+
+/**
  * The passage a remark is about, trimmed to one readable line. The quote is a pointer, not the
  * content: the comment underneath is what the user wrote.
  */
@@ -174,6 +206,8 @@ function AnnotationRow({
   const heading = headingOf(annotation);
   const quote = quoteOf(annotation);
   const resolved = annotation.status === 'resolved';
+  const target = locateTargetOf(annotation);
+  const drifted = annotation.drifted === true;
 
   return (
     <li class="ark-annotation-row" data-status={annotation.status} data-tag={annotation.tag}>
@@ -181,7 +215,7 @@ function AnnotationRow({
         <StatusBadge tone={TAG_TONES[annotation.tag] ?? 'neutral'} label={tagLabel(annotation.tag)} />
         {heading !== null && <span class="ark-annotation-heading">{heading}</span>}
         {scope === 'all' && <span class="ark-annotation-path">{annotation.note_path}</span>}
-        {annotation.drifted === true && (
+        {drifted && (
           <span class="ark-annotation-drift">原文已变动（按章节参考）</span>
         )}
       </div>
@@ -199,8 +233,9 @@ function AnnotationRow({
           <button
             type="button"
             class="ark-annotation-locate"
+            data-locate-kind={target?.kind ?? 'none'}
             onClick={() => onLocate(annotation)}
-            title={annotation.drifted === true ? `跳到章节「${heading ?? ''}」` : '跳到原文'}
+            title={locateTitle(annotation, target)}
           >
             定位
           </button>

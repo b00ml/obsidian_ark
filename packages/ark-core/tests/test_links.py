@@ -1,5 +1,6 @@
 """`links`, observed through the tool result."""
 
+import hashlib
 import json
 import subprocess
 
@@ -285,3 +286,125 @@ def assert_move_refused(ark_server, **call):
 
 def test_move_only_handles_markdown_notes(ark_server):
     assert_move_refused(ark_server, src="收件箱.md", dst="收件箱.txt")
+
+
+# ------------------------------------------------------- annotations ride along (ticket 03)
+
+
+def _annotate(vault, note_path: str, exact: str, heading: str | None, line: int) -> dict:
+    """One review remark on `note_path`, anchored the way the editor captures it."""
+    from ark_core import annotations
+
+    text = (vault / note_path).read_text(encoding="utf-8")
+    before, _, after = text.partition(exact)
+    return annotations.create(
+        vault,
+        note_path,
+        scope="selection",
+        tag="delete",
+        anchor={
+            "exact": exact,
+            "prefix": before[-32:],
+            "suffix": after[:32],
+            "heading": heading,
+            "line_hint": [line, line],
+            "base_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        },
+        comment="这句要删。",
+    )
+
+
+def test_move_carries_the_notes_annotations_to_the_new_path(ark_server):
+    from ark_core import annotations
+
+    vault = ark_server.vault
+    created = _annotate(vault, "笔记/方舟计划.md", "第三行：风险", None, 4)
+
+    ark_server.text("move", src="笔记/方舟计划.md", dst="归档/方舟路线.md")
+
+    # The review record is where the note is, and it names the new path.
+    assert not (vault / annotations.annotation_rel("笔记/方舟计划.md")).exists()
+    moved = annotations.load(vault, "归档/方舟路线.md")
+    assert moved["note_path"] == "归档/方舟路线.md"
+    assert [a["id"] for a in moved["annotations"]] == [created["id"]]
+    # Reading the old path answers "nothing", not a stale copy.
+    assert annotations.load(vault, "笔记/方舟计划.md")["annotations"] == []
+
+
+def test_move_puts_the_note_and_its_annotations_in_one_undoable_commit(ark_server):
+    """One `git revert HEAD` must restore the note's location *and* its annotations together.
+
+    This is the whole reason the annotation file joins `move`'s file set instead of committing
+    itself: a second operation commit would let an undo restore the note while leaving the
+    annotations orphaned under the old hash — exactly the state this feature exists to prevent.
+    The annotation file here is uncommitted (a human UI write, ADR 0005), so `history` also
+    saves it as a pre-write user snapshot; that is not an Ark operation and `undo` skips it.
+    """
+    from ark_core import annotations
+
+    vault = ark_server.vault
+    add_notes(vault, {"收件箱.md": "[[方舟计划]] [x](笔记/方舟计划.md)\n"})
+    _annotate(vault, "笔记/方舟计划.md", "第三行：风险", None, 4)
+
+    def snapshot():  # git revert may check files out with CRLF on Windows
+        return {
+            p.relative_to(vault): p.read_bytes().replace(b"\r\n", b"\n")
+            for p in vault.rglob("*")
+            if p.is_file() and ".git" not in p.parts and ".ark" not in p.parts
+        }
+
+    def operations() -> list[str]:
+        """The undoable commits: every Ark subject except the pre-write user snapshots."""
+        return [s for s in git_log(vault) if s.startswith("ark(") and ": snapshot " not in s]
+
+    before = snapshot()
+    operations_before = operations()
+
+    ark_server.text("move", src="笔记/方舟计划.md", dst="归档/方舟路线.md")
+
+    # Exactly one undoable operation, and both annotation paths ride in it (as a rename pair:
+    # git's rename detection folds `old → new`, so `--no-renames` is what lists both ends).
+    assert len(operations()) == len(operations_before) + 1
+    touched = git(
+        vault, "show", "--no-renames", "--name-only", "--format=", "-z", "HEAD"
+    ).split("\0")
+    assert annotations.annotation_rel("归档/方舟路线.md") in touched
+    assert annotations.annotation_rel("笔记/方舟计划.md") in touched
+
+    git(vault, "-c", "user.name=t", "-c", "user.email=t@e", "revert", "--no-edit", "HEAD")
+
+    assert snapshot() == before
+    restored = annotations.load(vault, "笔记/方舟计划.md")
+    assert [a["comment"] for a in restored["annotations"]] == ["这句要删。"]
+    assert annotations.load(vault, "归档/方舟路线.md")["annotations"] == []
+
+
+def test_move_of_a_note_without_annotations_still_commits_only_the_note(ark_server):
+    """No annotation file means no extra path in the commit — the common case stays as it was."""
+    vault = ark_server.vault
+
+    ark_server.text("move", src="笔记/方舟计划.md", dst="归档/方舟路线.md")
+
+    touched = git(vault, "show", "--name-only", "--format=", "-z", "HEAD").split("\0")
+    assert not [rel for rel in touched if "annotations" in rel]
+
+
+def test_move_refuses_when_the_destination_already_has_annotations(ark_server):
+    """Two notes' review records never merge: the move is refused and nothing changes."""
+    from ark_core import annotations
+
+    vault = ark_server.vault
+    _annotate(vault, "笔记/方舟计划.md", "第三行：风险", None, 4)
+    # A stale record for the destination: the note is gone, its annotations were never cleaned.
+    annotations.create(
+        vault, "归档/方舟路线.md", scope="page", tag="idea", anchor=None, comment="旧的想法。"
+    )
+
+    result = ark_server.call("move", src="笔记/方舟计划.md", dst="归档/方舟路线.md")
+
+    assert result.is_error
+    assert "annotations" in result.content[0].text
+    assert (vault / "笔记/方舟计划.md").is_file()
+    assert annotations.load(vault, "笔记/方舟计划.md")["annotations"]
+    assert len(annotations.load(vault, "归档/方舟路线.md")["annotations"]) == 1
+

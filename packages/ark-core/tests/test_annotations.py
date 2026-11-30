@@ -213,12 +213,22 @@ def test_a_selection_annotation_reports_the_line_range_it_is_anchored_to(tmp_pat
     assert annotations.line_range(NOTE, anchor) == [3, 5]
 
 
-def test_a_page_annotation_and_a_vanished_anchor_report_no_line_range(tmp_path):
+def test_a_page_annotation_has_no_range_while_a_vanished_passage_degrades_to_its_section(tmp_path):
+    """A page remark points at nothing, so it has no range at all.
+
+    A selection remark whose passage was deleted is a different case: it keeps *a* range — its
+    section's heading — because `定位` must still take the user somewhere useful. `drifted` is
+    what marks that range as a place to read from rather than the sentence itself.
+    """
     vault = _committed_vault(tmp_path)
     page = annotations.create(vault, NOTE_PATH, scope="page", tag="idea", anchor=None, comment="整页想法。")
 
-    assert annotations.line_range(NOTE, page["anchor"]) is None
-    assert annotations.line_range(NOTE, _anchor("这句原文已经不在笔记里了。", NOTE, 7)) is None
+    assert annotations.locate(NOTE, page["anchor"]) is None
+
+    vanished = _anchor("这句原文已经不在笔记里了。", NOTE, 7, "小节")
+    placed = annotations.locate(NOTE, vanished)
+    assert placed == annotations.Placement(5, 5, True)  # the `## 小节` heading line
+    assert annotations.line_range(NOTE, vanished) == [5, 5]
 
 
 def test_the_line_range_follows_the_anchor_after_the_note_shifts(tmp_path):
@@ -228,6 +238,173 @@ def test_the_line_range_follows_the_anchor_after_the_note_shifts(tmp_path):
     shifted = "# 长文\n\n新加的一行。\n\n" + NOTE.split("\n", 2)[2]
 
     assert annotations.line_range(shifted, created["anchor"]) == [9, 9]
+
+
+# ------------------------------------------------------- elastic anchoring (ticket 03)
+
+
+def test_an_unchanged_note_answers_from_the_hash_and_the_remembered_hint(tmp_path):
+    """Rule 1: `base_hash` still matches, so `line_hint` is simply true — verified, not assumed."""
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+
+    placed = annotations.locate(NOTE, created["anchor"])
+
+    assert placed == annotations.Placement(7, 7, False)
+    # Confirmed against the passage: a hint pointing at the wrong line is not believed.
+    lying = dict(created["anchor"], line_hint=[2, 2])
+    assert annotations.locate(NOTE, lying) == annotations.Placement(7, 7, False)
+
+
+def test_a_unique_passage_that_moved_is_not_drifted(tmp_path):
+    """Rule 2: edits elsewhere shift the lines; the passage is still the passage."""
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+    inserted = NOTE.replace("第一段，用来做引言。", "第一段，用来做引言。\n\n新插的一段。\n\n又多一行。")
+
+    placed = annotations.locate(inserted, created["anchor"])
+
+    assert placed == annotations.Placement(11, 11, False)
+    assert placed.drifted is False
+
+
+def test_repeated_passages_are_disambiguated_by_context_not_by_which_comes_first(tmp_path):
+    """Rule 2, several hits: 32 characters either side and the section decide, not the offset.
+
+    `同上。` appears under both sections. The anchor remembers the passage that sits after
+    `## 小节`, so relocation must pick that one even though the other comes first in the file.
+    """
+    note = "# 长文\n\n## 小节\n\n第一处引用，同上。\n\n## 另一节\n\n第二处引用，同上。\n"
+    anchor = _anchor("同上。", note, 5, "小节")
+
+    assert annotations.locate(note, anchor) == annotations.Placement(5, 5, False)
+
+    # Move the later occurrence to the top: context still wins over document order.
+    reordered = "# 长文\n\n## 另一节\n\n第二处引用，同上。\n\n## 小节\n\n第一处引用，同上。\n"
+    assert annotations.locate(reordered, anchor) == annotations.Placement(9, 9, False)
+
+
+def test_a_repeated_passage_with_identical_context_falls_back_to_the_nearest_line(tmp_path):
+    """When the words either side are identical too, the remembered line is the last argument.
+
+    Both `同一句。` occurrences sit in byte-identical surroundings under the same heading, so
+    neither context overlap nor the section can separate them; the distance from `line_hint`
+    is what picks the right one.
+    """
+    note = "# 长文\n\n甲\n\n同一句。\n\n甲\n\n同一句。\n"
+    surroundings = {"exact": "同一句。", "prefix": "甲\n\n", "suffix": "\n", "heading": "长文"}
+    first = {**surroundings, "line_hint": [5, 5]}
+    second = {**surroundings, "line_hint": [9, 9]}
+
+    assert annotations.locate(note, first) == annotations.Placement(5, 5, False)
+    assert annotations.locate(note, second) == annotations.Placement(9, 9, False)
+
+
+def test_a_vanished_passage_degrades_to_its_heading_and_says_it_drifted(tmp_path):
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+
+    rewritten = NOTE.replace("需要删减的句子。", "换成了完全不同的一整句。")
+    placed = annotations.locate(rewritten, created["anchor"])
+
+    assert placed == annotations.Placement(5, 5, True)  # the `## 小节` heading line
+    assert placed.drifted is True
+
+
+def test_a_vanished_passage_whose_heading_is_gone_too_falls_back_to_the_top(tmp_path):
+    """Rule 3's second half: no passage, no section — the document start, still drifted."""
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+
+    gutted = NOTE.replace("需要删减的句子。", "换掉了。").replace("## 小节", "（这一节被删了）")
+    placed = annotations.locate(gutted, created["anchor"])
+
+    assert placed == annotations.Placement(1, 1, True)
+    assert placed.drifted is True
+
+
+def test_a_section_title_matches_whether_or_not_the_anchor_carries_its_hashes(tmp_path):
+    """An editor stores `小节`; a hand-written anchor may carry `## 小节`. Same section."""
+    note = "# 长文\n\n## 小节\n\n甲\n\n## 另一节\n\n同上。\n\n## 小节\n\n同上。\n"
+    written = {**_anchor("同上。", note, 9), "heading": "## 小节"}
+
+    assert annotations.locate(note, written) == annotations.Placement(9, 9, False)
+
+
+def test_a_fenced_heading_is_never_a_section_to_fall_back_to(tmp_path):
+    """`#` inside a code fence is quoted code, exactly as `outline` and `patch` treat it."""
+    note = "# 长文\n\n```\n## 假标题\n```\n\n## 真标题\n\n要删的句子。\n"
+    anchor = _anchor("要删的句子。", note, 8, "假标题")
+
+    gone = note.replace("要删的句子。", "换掉了。")
+    placed = annotations.locate(gone, anchor)
+
+    # The only `## 假标题` is quoted, so no section matches; the fallback is the document top.
+    assert placed == annotations.Placement(1, 1, True)
+
+
+# ------------------------------------------------------- workspace migration (ticket 03)
+
+
+def test_migrating_carries_the_annotations_and_commits_nothing(tmp_path):
+    """The host renamed the note; the review record follows, and the vault's history does not grow."""
+    vault = _committed_vault(tmp_path)
+    created = _one_annotation(vault)
+    before_log = _git(vault, "log", "--oneline")
+
+    plan = annotations.migrate(vault, NOTE_PATH, "归档/长文.md")
+
+    assert plan.payload is not None and plan.touched == [
+        annotations.annotation_rel(NOTE_PATH),
+        annotations.annotation_rel("归档/长文.md"),
+    ]
+    assert not (vault / annotations.annotation_rel(NOTE_PATH)).exists()
+    moved = annotations.load(vault, "归档/长文.md")
+    assert moved["note_path"] == "归档/长文.md"
+    assert [a["id"] for a in moved["annotations"]] == [created["id"]]
+    assert annotations.load(vault, NOTE_PATH)["annotations"] == []
+    assert _git(vault, "log", "--oneline") == before_log
+
+
+def test_migrating_a_note_with_no_annotations_writes_nothing(tmp_path):
+    vault = _committed_vault(tmp_path)
+
+    plan = annotations.migrate(vault, NOTE_PATH, "归档/长文.md")
+
+    assert plan.payload is None and plan.touched == []
+    assert not (vault / annotations.annotation_rel("归档/长文.md")).exists()
+
+
+def test_migrating_onto_a_path_that_already_has_annotations_is_refused(tmp_path):
+    """Never merge two notes' review records, and never silently drop one of them."""
+    vault = _committed_vault(tmp_path)
+    (vault / "归档").mkdir()
+    (vault / "归档/长文.md").write_text(NOTE, encoding="utf-8", newline="\n")
+    _one_annotation(vault)
+    _one_annotation(vault)  # second remark on the same note; both move together
+    annotations.create(
+        vault,
+        "归档/长文.md",
+        scope="page",
+        tag="idea",
+        anchor=None,
+        comment="另一篇的想法。",
+    )
+
+    with pytest.raises(ValueError, match="annotations already exist"):
+        annotations.migrate(vault, NOTE_PATH, "归档/长文.md")
+
+    assert len(annotations.load(vault, NOTE_PATH)["annotations"]) == 2
+    assert len(annotations.load(vault, "归档/长文.md")["annotations"]) == 1
+
+
+def test_migrating_to_the_same_path_is_refused(tmp_path):
+    vault = _committed_vault(tmp_path)
+    _one_annotation(vault)
+
+    with pytest.raises(ValueError, match="same note"):
+        annotations.migrate(vault, NOTE_PATH, NOTE_PATH)
+    assert annotations.load(vault, NOTE_PATH)["annotations"]
 
 
 # ------------------------------------------------------------------ isolation

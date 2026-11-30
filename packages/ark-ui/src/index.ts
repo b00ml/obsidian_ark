@@ -52,11 +52,13 @@ export {
 export {
   ANNOTATION_TAGS,
   AnnotationsPanel,
+  locateTargetOf,
   type AnnotationAnchorView,
   type AnnotationListScope,
   type AnnotationTag,
   type AnnotationView,
   type AnnotationsPanelProps,
+  type LocateTarget,
 } from './annotations/AnnotationsPanel';
 // InlineRewriteDialog (Spec 3b ticket 04): the 微伴写 fast-track rewrite. Its `request` prop is
 // the host's own `/v1/creation/inline` call, so this primitive stays free of server knowledge.
