@@ -54,6 +54,16 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 
 - 部署完成后按功能工单的验收清单逐项确认，结果（含截图）记入 tracker 对应票的 Comments；不符合预期的按缺陷流程处理，不记为通过。
 
+### 本次实机验收记录（2026-11-30，Spec 3b `coauthoring-and-annotations` @ `51aa10a`）
+
+- **部署方式：只部署插件 dist，不启动服务**（用户从面板自行启动）。`python scripts/deploy_local.py --vault ../accept-vault`（不带 `--restart`）：build → 拷贝 `main.js`/`styles.css` → `data.json` 保留未动（主题 `host` + 强调色 `#4f8a8b` 原样）。
+- 部署前环境核验：**无 `ark serve` 在跑**（`Win32_Process` 查无 `ark_core.*serve`），端口 8650 空闲——从面板启动不会走 adopt 分支拿旧代码。
+- 产物核验（`main.js` 3.21 MB / `styles.css` 89 KB，均 23:03 新写）：十项特性标识全部命中——批注 Tab（`ark-annotations-view`）、稳定挂载节点（`annotationsPanelMount`）、批注行（`ark-annotation-row`）、CM6 下划线（`ark-ann-underline`）、选区浮条（`ark-selection-bar`）、微伴写（`ark-inline-rewrite`）、改稿双栏 Diff（`ark-turn-diff`）、改稿提示构造（`revisePrompt`）、工作台焦点计数（`open_annotations_count`）、`SplitDiffView`（`ark-diff`）；`styles.css` 含 `focus-visible` 共享焦点环与 `ark-ctx-chip` 栅格修复。
+- 自动化证据（部署前于 `main` 上跑）：后端 `pytest packages -n 4` = **1629 passed / 9 skipped / 3 failed**（3 条为基线环境失败，见 `docs/testing.md`「本机已验证的基线失败」）；ark-obsidian **706/706**、ark-ui **141/141**、`tsc` 0、`npm run build` 绿；ruff 与三个检查脚本全绿。
+- 工装级（真实 Chromium）：宽 898px / 窄 318px 零水平溢出；15 个交互按钮全部落在 4px 栅格；焦点环 `2px solid var(--ark-accent)` 全部可见（disabled 态除外，属正确行为）。
+- 双轴审查修掉的 6 个真实缺陷（详见提交 `185387e`）：`base_hash` 从未写入导致锚定快路径失效、`resolve` 缺路径守卫、改名漏钩子产生的孤儿信封被当成健康项、`.ark-btn`/两个 chip 的 30px 越格、13 个按钮无焦点环。
+- **挂起待用户实机确认**（本轮只能给到 jsdom/工装证据）：① 真实 Obsidian 里点击行内下划线的端到端路径（Live Preview 自身点击处理是否吞掉未验证，ticket 05 自评最高残余风险）；② 选区浮条不抢焦点与 `Ctrl+C` 仍可复制；③ `查看双栏 Diff` 的 Obsidian `Modal` 外壳（仅纯数据半有测试）；④ `一键交给 Agent 改稿` 全链路（由 `FakeModel` 脚本驱动，未过真实模型）。
+
 ### 本次实机验收记录（2026-11-29，Spec 3a `ui-foundation-and-contract` @ `41b8d60`）
 
 - 部署链：六票 TDD 并行实现（`616ce6f`…`c108fb2`）→ 双轴 code-review（Standards 5 项 / Spec 4 项，9 项发现）修复收口 `41b8d60`；`deploy_local.py --vault ../accept-vault --restart` 一键部署，旧实例（pid 11348）停止，启动行哈希 `code 41b8d60` == HEAD 校验通过，`data.json` 保留。首次部署暴露新前提：`packages/ark-ui` 依赖未装时 esbuild 相对导入解析不到 `preact` 构建即失败——部署前先 `npm install --prefix packages/ark-ui`。
