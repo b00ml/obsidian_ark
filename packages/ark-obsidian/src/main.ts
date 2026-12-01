@@ -52,7 +52,9 @@ export default class ArkPlugin extends Plugin {
     // shown as an Obsidian notice whose location opens the note
     this.pluginViews.onNotification = record => {
       const fragment = document.createDocumentFragment();
-      fragment.append(notificationElement(record, this.openNote));
+      fragment.append(notificationElement(record, this.openNote, (viewId, payload) => {
+        void this.openPluginView(viewId, payload);
+      }));
       new Notice(fragment);
     };
     this.registerInterval(window.setInterval(() => { void this.pluginViews.refresh(); }, 15000));
@@ -251,5 +253,20 @@ export default class ArkPlugin extends Plugin {
     await this.openMainView();
     const leaf = this.app.workspace.getLeavesOfType(ARK_MAIN_VIEW_TYPE)[0];
     return leaf?.view instanceof ArkMainView ? leaf.view : null;
+  }
+
+  /**
+   * A notification's location named a plugin view: open the Ark panel on it, positioned.
+   *
+   * The panel is opened first (the notice may arrive with Ark closed, which is exactly when a
+   * background job finishes), then the view is shown and told what to locate. The view is looked
+   * up in the live catalog rather than trusted from the notice: the plugin may have been
+   * disabled since, and the honest answer there is a notice saying the page is gone.
+   */
+  private async openPluginView(viewId: string, payload: Record<string, string>): Promise<void> {
+    const mainView = await this.getMainView();
+    if (mainView === null || !mainView.revealPluginView(viewId, payload)) {
+      new Notice(`Ark 页面已不可用：${viewId}（插件可能已停用）`);
+    }
   }
 }

@@ -90,6 +90,9 @@ parent: null
 - 来源只读：所有来源笔记在整理后字节不变。Skill 明令禁止改动来源，宿主侧也没有为它们提供任何写路径；测试逐字节比对整理前后的文件。
 - 插件 HTTP（`GET/POST`，沿用既有 Bearer 与 Host/Origin 校验）：`POST /v1/plugins/gardener/jobs` 提交一次整理，body 为 `{"entry": "folder"|"tag"|"paths", "folder"?, "tag"?, "paths"?, "target"?}`——`entry` 决定用哪个字段，缺来源、路径不存在、目标笔记不存在、标签/目录查不到任何笔记都是 400 `{"error": ...}` 且**不落作业记录**（空材料不该先花掉一次模型调用）。成功返回 `{"id", "entry", "folder", "source_count", "sources", "target"}`。`GET /v1/plugins/gardener/jobs` 列出本插件的作业（最新在前）与当前 `folder`；`GET /v1/plugins/gardener/job?id=<作业 id>` 单条（走 query 参数，因为插件路由按字面量路径匹配）。每条作业含 `id`、`kind`、`status`、`entry`、`folder`、`material`、`target`、`sources`、`source_count`、`report`、`report_is_valid`、`result_text`、`error`、`commit`、`usage`、三个时间戳；`report` 在回调已写入时取 `result`，否则由 `result_text` 现算（同一个纯函数，所以轮询落在哪一刻都不会把一份好报告读成「格式无效」）。`GET /v1/plugins/gardener/notes` 列出库内笔记 `{path, title}` 供手动多选——只读、走索引，被 AI 排除的笔记天然不出现。所有路由返回 vault 相对路径，前端不反拼数据目录前缀。
 - 依赖：需要聊天模型与 `[budget.agent]` 预算；作业默认用 `deep` 档，未配置时按既有回退规则用对话模型。
+- 通知：作业进入 `succeeded` / `failed` / `interrupted` 时经 `ctx.notify` 投递到 Obsidian，记录恰好是 `{id, body, path}` 三个字段。`id` 是 `<作业 id>:<终态>`——每个终态的通知身份唯一，所以「同一作业同一终态只弹一次」由通道自身的 pending/confirmed 状态保证，插件不再维护第二份去重。`body` 说明是哪次整理（材料入口）与结果如何；失败与中断的正文带上记录里的 `error` 原文，所以预算用尽读作「预算用尽」。`path` 是 `ark://plugin/gardener/workbench?job=<作业 id>`：通知的位置若只是笔记路径，接收端只能用 `workspace.openLinkText` 打开**笔记**，打不开插件页面，所以这个 scheme 是接收端合同的一部分（见下条）。投递轮由 `* * * * *` 的定时任务驱动（`catch_up=True`），不是挂在插件 HTTP 请求上：作业在提交它的那个请求结束很久之后才完成，人可能根本不在页面旁，而 Obsidian 壳每 15 秒轮询一次通道；停机窗口由 `catch_up` 合并成一次补投，重启变 `interrupted` 的作业就是这样被报出来的。**先**在 `setup` 里跑一次投递轮，顺带注册接收协议 `GET/POST /v1/plugins/gardener/notifications`。
+- 通知的位置路由（shell 合同）：`ark://plugin/<插件名>/<视图 id>?<key>=<value>` 表示「打开这个插件视图并定位到 `key`」。Obsidian 壳在 `notifications.ts` 的 `viewTargetOf` 里解析这个 scheme，`PluginViews` 把它交给 `ArkMainView.revealPluginView`：先 `switchTab` 到该视图（挂载即开始取数），再调视图可选的 `reveal(payload)`。园丁视图据此选中 `job` 指的那条作业并渲染它的报告。`notificationElement` 的第三个参数 `openView` 是**可选**的，两参调用保持既有行为（仍走 `openNote`），所以 tasks 的提醒不受影响。视图无法解析、插件已停用或视图没有 `reveal` 时，壳弹出提示而不是静默失败。
+- 作业列表：每一行显示状态（含 `failed` / `interrupted`）、材料入口与创建时间、**该作业的模型用量**（`usage` 的 `输入 入 / 输出 出`，两者都为零时不显示）；失败与中断的行另显示失败原因原文。`interrupted` / `failed` 的行有「重跑」按钮：`POST /v1/plugins/gardener/jobs/<作业 id>/rerun` 返回 `{"id"}`，页面重新读取列表并选中新作业。三种拒绝都是 400 `{"error"}`，页面翻译成中文提示：`unknown job`（找不到这个作业）、`already succeeded`（已经成功，没有可重跑的）、`still running`（还没结束）。
 
 ## 插件设置
 
@@ -119,7 +122,7 @@ patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：�
 - `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存于 Git 忽略的 `.ark/schedules/<插件>.json`，每次成功运行后持久化，不产生笔记或 Git 快照；旧版 `scheduler.md` 只在首次迁移时读取且不再更新；优雅退出不收束有过失败运行的注册（失败窗口的游标不动），丢失的窗口在重启后合并补跑一次（幂等）。
 - `await ctx.startup(callback, summary=...)`：供异步 `setup` 在注册调度任务前执行启动写入，回调在一个 `plugin:<name>` 操作内运行；`summary` 用于快照说明，无写入不提交。
 - `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。
-- `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
+- `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。记录恰好是 `id`、`body`、`path` 三个字段，`path` 可以是笔记的 vault 相对路径或 `null`，也可以是 `ark://plugin/<插件名>/<视图 id>?<key>=<value>`——后者让 Obsidian 壳打开该插件页面并定位到 `key`（见「gardener 插件」一节的通知路由）。
 - `ctx.settings({...})`：声明设置项并获得 settings 路由。
 - `ctx.llm.complete(system, prompt)`：一次预算内的非流式模型补全（共享对话模型配置与 `[budget.agent]`）。返回文本已经统一 think 净化：推理模型输出里的 `<think>` 思考块不会出现在插件拿到的结果里。
 - `ctx.jobs`：提交与查询后台异步作业（ADR 0007），见下节。
@@ -188,4 +191,4 @@ POST /v1/plugins/<插件名>/jobs/<作业 id>/rerun   →  200 {"id": "<新作�
 
 这是宿主统一提供的路由（不是 `ctx.http`——插件路由是字面量路径，带不了 `<id>`），鉴权与其它插件接口相同；`<插件名>` 必须是已启用的插件，且作业必须属于它：别人的 id 报 `unknown job: <id>`，`succeeded` 与未结束的作业各自说明原因。返回的是新作业 id，原记录不变。
 
-前端是独立 ES module，导出 `setup(ctx)`。`ctx.registerView({id,label,icon,mount})` 返回撤回函数，`mount(container)` 可返回视图清理函数；`ctx.request(path)` 访问自己的已鉴权接口，`ctx.openNote(path)` 打开笔记。后端与前端加载失败均撤回该次注册。插件清单、接口与声明资产使用同一 Bearer、Host/Origin 校验，不公开后端源码。
+前端是独立 ES module，导出 `setup(ctx)`。`ctx.registerView({id,label,icon,mount,reveal?})` 返回撤回函数，`mount(container)` 可返回视图清理函数；可选的 `reveal(target)` 由壳在切到本视图后调用（`target` 是 `ark://plugin/...` 位置里的查询参数对象），用来定位到通知指的东西，没有可定位的东西就不实现它。`ctx.request(path)` 访问自己的已鉴权接口，`ctx.openNote(path)` 打开笔记。后端与前端加载失败均撤回该次注册。插件清单、接口与声明资产使用同一 Bearer、Host/Origin 校验，不公开后端源码。

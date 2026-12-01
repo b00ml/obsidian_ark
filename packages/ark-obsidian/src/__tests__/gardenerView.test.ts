@@ -394,8 +394,153 @@ describe('the gardener workbench view', () => {
     });
   });
 
-  it('does not poll once every job is settled, and stops everything on dispose', async () => {
-    const h = harness(served({ folder: '整理/', jobs: [reported] }));
+  it('shows each row’s model usage, so a run’s cost is readable without opening it', async () => {
+    const h = harness(served(library));
+    const container = await mounted(h);
+    const subs = [...container.querySelectorAll('.ark-gardener-job-sub')].map(node => node.textContent);
+
+    // `reported` spent 10 in / 5 out, `merged` 8 in / 4 out, `invalidReport` 3 in / 2 out, and
+    // the running job and the failed one have spent nothing yet - zero renders no column.
+    expect(saveResult('gardener-view-usage', {
+      reported: subs.find(text => String(text).includes('手动多选 2 篇')),
+      running: subs[0],
+      hasUsagePerRow: subs.filter(text => String(text).includes('入 /')).length,
+    })).toEqual({
+      reported: '手动多选 2 篇 · 2026-12-01 09:00 · 10 入 / 5 出',
+      running: '目录 笔记 · 2026-12-01 10:00',
+      hasUsagePerRow: 3,
+    });
+  });
+
+  it('shows the failure reason on the row and the 预算用尽 sentence verbatim', async () => {
+    const budget = {
+      ...failed, id: 'job-budget', entry: 'paths', material: null, source_count: 1,
+      error: '预算用尽，作业以失败结束：当天的模型预算已用完，明天再跑或调高 [budget.agent] daily_tokens'
+        + '（Daily token limit reached (500/1)）',
+    };
+    const h = harness(served({ folder: '整理/', jobs: [budget] }));
+    const container = await mounted(h);
+
+    expect(saveResult('gardener-view-budget', {
+      rowReason: container.querySelector('.ark-gardener-job-reason')?.textContent,
+      saysBudget: container.textContent!.includes('预算用尽'),
+    })).toEqual({ rowReason: budget.error, saysBudget: true });
+  });
+
+  it('offers 重跑 on failed and interrupted rows only, and adds the new job on click', async () => {
+    const interrupted = {
+      ...failed, id: 'job-interrupted', status: 'interrupted',
+      error: '服务重启，作业被中断（原状态 running）',
+    };
+    const rerunJob = {
+      ...failed, id: 'job-rerun', status: 'running', error: null, sources: failed.sources,
+      created_at: '2026-12-01T11:00:00+08:00',
+    };
+    const posted: string[] = [];
+    let submitted = false;
+    const h = harness(async (url, init) => {
+      if (init?.method === 'POST' && url.includes('/rerun')) {
+        posted.push(url);
+        submitted = true;
+        return new Response(JSON.stringify({ id: 'job-rerun' }));
+      }
+      const jobs = [...library.jobs, interrupted, ...(submitted ? [rerunJob] : [])];
+      return new Response(JSON.stringify({ folder: '整理/', jobs }));
+    });
+    const container = await mounted(h);
+    const buttons = [...container.querySelectorAll('.ark-gardener-rerun')];
+    const rowsWithButton = buttons.map(button =>
+      (button.closest('.ark-gardener-job-row')!.querySelector('.ark-gardener-status') as HTMLElement).textContent);
+
+    click(buttons[0]);
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+    // A rerun opens on the new run's report, which needs the list to be re-read first.
+    await vi.waitFor(() => expect(container.querySelector('.ark-gardener-job-on')).not.toBeNull());
+
+    expect(saveResult('gardener-view-rerun', {
+      offeredOn: rowsWithButton,
+      url: posted[0],
+      openedRowStatus: (container.querySelector('.ark-gardener-job-on .ark-gardener-status') as HTMLElement).textContent,
+      // `succeeded` and the running job never offer it
+      allButtons: buttons.length,
+    })).toEqual({
+      offeredOn: ['失败', '已中断'],
+      url: 'http://localhost:8650/v1/plugins/gardener/jobs/job-failed/rerun',
+      openedRowStatus: '运行中',
+      allButtons: 2,
+    });
+  });
+
+  it('shows each rerun refusal as the reason in the user’s words', async () => {
+    const reasons = {
+      'job-failed': 'job job-failed already succeeded: its writes are one committed snapshot, so there is nothing to rerun - submit a new job instead',
+    };
+    const h = harness(async (url, init) => {
+      if (init?.method === 'POST' && url.includes('/rerun')) {
+        const id = url.split('/jobs/')[1]!.replace('/rerun', '');
+        return new Response(JSON.stringify({ error: reasons[id as keyof typeof reasons] }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ folder: '整理/', jobs: [failed] }));
+    });
+    const container = await mounted(h);
+    click(container.querySelector('.ark-gardener-rerun'));
+    await vi.waitFor(() => expect(container.querySelector('.ark-gardener-problem')?.textContent).toContain('重跑失败'));
+
+    // The route's own English reason is mapped to the user's words; the HTTP suffix the shell
+    // appends is dropped with it, because the status is not the interesting part here.
+    expect(saveResult('gardener-view-rerun-refusal', {
+      problem: container.querySelector('.ark-gardener-problem')?.textContent,
+      stillOneRow: jobRows(container).length,
+    })).toEqual({
+      problem: '重跑失败：这个作业已经成功，没有可重跑的',
+      stillOneRow: 1,
+    });
+  });
+
+  it('opens the report of the job a routed notification names, before or after the mount', async () => {
+    const h = harness(served(library));
+    await h.views.refresh();
+    const view = h.views.views[0]!;
+
+    // The shell's order: the tab is switched (mount happens), then the view is revealed.
+    const container = dom.window.document.createElement('div');
+    dom.window.document.body.append(container);
+    disposeMount = view.mount(container) || null;
+    await vi.waitFor(() => expect(container.querySelectorAll('.ark-gardener-job').length).toBe(5));
+    view.reveal?.({ job: 'job-merged' });
+    await vi.waitFor(() => expect(container.querySelector('.ark-gardener-job-on')).not.toBeNull());
+
+    const reportText = container.querySelector('.ark-gardener-report')!.textContent!;
+    const afterMount = {
+      pickedStatus: (container.querySelector('.ark-gardener-job-on .ark-gardener-status') as HTMLElement).textContent,
+      reportForThatJob: reportText.includes('整理/已有成熟笔记.md'),
+    };
+
+    // The other order: the reveal arrives while the view is unmounted (the shell had not
+    // switched to it yet), and the mount that follows opens where the notice pointed.
+    disposeMount?.();
+    disposeMount = null;
+    dom.window.document.body.replaceChildren();
+    view.reveal?.({ job: 'job-failed' });
+    const second = dom.window.document.createElement('div');
+    dom.window.document.body.append(second);
+    disposeMount = view.mount(second) || null;
+    await vi.waitFor(() => expect(second.querySelectorAll('.ark-gardener-job').length).toBe(5));
+    await vi.waitFor(() => expect(second.querySelector('.ark-gardener-job-on')).not.toBeNull());
+
+    expect(saveResult('gardener-view-reveal', {
+      afterMount,
+      beforeMount: {
+        pickedStatus: (second.querySelector('.ark-gardener-job-on .ark-gardener-status') as HTMLElement).textContent,
+        reportForThatJob: second.querySelector('.ark-gardener-report')!.textContent!.includes('model 调用失败：503'),
+      },
+    })).toEqual({
+      afterMount: { pickedStatus: '已完成', reportForThatJob: true },
+      beforeMount: { pickedStatus: '失败', reportForThatJob: true },
+    });
+  });
+
+  it('does not poll once every job is settled, and stops everything on dispose', async () => {    const h = harness(served({ folder: '整理/', jobs: [reported] }));
     const container = await mounted(h);
     const callsAfterMount = h.fetcher.mock.calls.length;
     // A settled job arms no poll: the page's only requests are the ones the mount made.
