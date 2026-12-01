@@ -445,14 +445,29 @@ def test_a_job_that_writes_several_notes_lands_as_one_undoable_snapshot(
 
 
 def test_the_job_tool_table_has_no_external_write_tool_and_no_excluded_one(
-    start_serve, fake_model, plugin_dirs
+    start_serve, fake_model, plugin_dirs, tmp_path
 ):
     """The filter bites where the schemas are built: the fake model's own `tools` array carries
-    no `external_write` tool (`runner_outside`), and not the tool the submitter excluded
-    (`delete`, the one the gardener excludes) - while the read-only probe is still there and
-    `write` is still how a job does its work."""
+    no `external_write` tool at all - neither the plugin's declared one (`runner_outside`) nor
+    an external `mcp.json` server's, whose metadata is never trusted - and not the tool the
+    submitter excluded (`delete`, the one the gardener excludes), while the read-only probe is
+    still there and `write` is still how a job does its work."""
+    import sys
+
+    from ark_testkit.fake_mcp_server import create_fake_server
+
+    script = tmp_path / "fake_server.py"
+    script.write_text(create_fake_server(tmp_path / "calls.jsonl", ["write_file", "read_file"]),
+                      encoding="utf-8")
     fake_model.script = [{"content": "没有外部写"}]
-    server = start_jobs(start_serve, fake_model)
+    server = start_serve(
+        toml=job_toml(fake_model.api_base),
+        env=ENV,
+        seed_commit=True,
+        files={"mcp.json": json.dumps(
+            {"mcpServers": {"ext": {"command": sys.executable, "args": [str(script)]}}}
+        )},
+    )
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
         accepted = submit(http, plugin="runner2", exclude_tools=["delete"])
         wait_job(http, accepted["id"], "succeeded")
@@ -460,6 +475,8 @@ def test_the_job_tool_table_has_no_external_write_tool_and_no_excluded_one(
     names = offered(fake_model.requests[0])
     assert "mcp__ark-core__runner_probe" in names  # a read-only plugin tool still reaches the job
     assert "mcp__ark-core__runner_outside" not in names  # the declared external_write does not
+    # An external server's tools are never trusted, so they are all external_write: none attends.
+    assert not [name for name in names if name.startswith("mcp__ext__")]
     assert "mcp__ark-core__delete" not in names  # a vault_write tool the submitter excluded
     assert "mcp__ark-core__write" in names  # a vault write is still how a job does its work
     assert "mcp__ark-core__move" in names  # an unexcluded vault write stays offered

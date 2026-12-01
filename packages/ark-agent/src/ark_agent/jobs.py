@@ -365,6 +365,7 @@ class JobEngine:
                 except asyncio.CancelledError:
                     # The service is stopping. Ticket 03 records this as `interrupted`; until
                     # then the record stays `running`, which is the truth a later start reads.
+                    self._tasks.pop(record["id"], None)
                     raise
                 except Exception as error:  # a job must never fail silently into the task log
                     log.warning("job %s raised: %s", record["id"], error)
