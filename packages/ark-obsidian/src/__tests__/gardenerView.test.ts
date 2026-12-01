@@ -599,7 +599,12 @@ describe('the gardener workbench view', () => {
     const h = harness(served(library));
     const container = await mounted(h);
     click(jobRows(container)[1]);
-    await vi.waitFor(() => expect(container.textContent).toContain('整理报告'));
+    // Wait inside the report section for the note link the report branch builds, and not on any
+    // string or class the shell already carries: 整理报告 is in the static empty-state sentence
+    // (选择一个作业查看整理报告。), and `.ark-gardener-report-title` is *also* the plan section's
+    // heading (`view.js:418`), which renders at mount. Either target would return before the click's
+    // repaint, so the wait could not fail for the reason it means to test.
+    await vi.waitFor(() => expect(container.querySelector('.ark-gardener-report .ark-gardener-note-path')).not.toBeNull());
 
     const text = container.textContent!;
     const path = container.querySelector('.ark-gardener-note-path') as HTMLButtonElement;
@@ -680,7 +685,12 @@ describe('the gardener workbench view', () => {
     const h2 = harness(served({ folder: '整理/', jobs: [queued] }));
     const container2 = await mounted(h2);
     click(jobRows(container2)[0]);
-    await vi.waitFor(() => expect(container2.textContent).toContain('排队'));
+    // Scoped to the report section: 排队中 is also the static STATUS_TEXT.queued label
+    // (`view.js:167`), and `.ark-gardener-progress` is also the plan section's in-progress line
+    // (`view.js:876`), which renders at mount. Either one satisfied a whole-container wait before the
+    // click's repaint, so the wait could not fail for the reason it means to test.
+    await vi.waitFor(() =>
+      expect(container2.querySelector('.ark-gardener-report .ark-gardener-progress')).not.toBeNull());
 
     expect(saveResult('gardener-view-states', {
       failedReason: container.querySelector('.ark-gardener-failed')?.textContent,
