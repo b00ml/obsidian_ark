@@ -192,7 +192,7 @@ describe('the gardener workbench view', () => {
   });
 
   it('sends the target note with the submission when the field is filled', async () => {
-    const posted: unknown[] = [];
+    const posted: Array<Record<string, unknown>> = [];
     const h = harness(async (url, init) => {
       if (url.endsWith('/jobs') && init?.method === 'POST') {
         posted.push(JSON.parse(String(init.body)));
@@ -212,7 +212,7 @@ describe('the gardener workbench view', () => {
   });
 
   it('loads the note list and submits the hand-picked paths', async () => {
-    const posted: unknown[] = [];
+    const posted: Array<Record<string, unknown>> = [];
     const h = harness(async (url, init) => {
       if (url.endsWith('/notes')) return new Response(JSON.stringify(notes));
       if (url.endsWith('/jobs') && init?.method === 'POST') {

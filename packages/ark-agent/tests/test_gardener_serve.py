@@ -435,6 +435,61 @@ def test_a_report_missing_one_of_the_three_arrays_is_refused(start_serve, fake_m
     assert record["status"] == "succeeded"
 
 
+def test_a_terminal_record_a_dead_process_owed_is_replayed_into_its_report(start_serve, fake_model):
+    """The durable callback's payoff, on its own seam: a job ended in a process that never got to
+    call back, so its record holds the report text but an empty `result`. The next start registers
+    the parser again and the engine replays the one delivery it owed - which is exactly what a
+    submit-time `on_finish` could never do, because it only lives in the submitting process."""
+    # `<vault>/.ark/jobs/<id>.json` is the documented record format and the engine's own input, so
+    # seeding one is how "the previous process died" is spelled without racing a hang. Every field
+    # the record carries is spelled out, so this cannot pass on a record the engine would reject.
+    orphan_id = "11111111-2222-3333-4444-555555555555"
+    orphan = {
+        "id": orphan_id,
+        "plugin": "gardener",
+        "kind": "synthesize",
+        "input": {"prompt": "整理", "entry": "paths", "folder": FOLDER,
+                  "material": None, "target": None,
+                  "sources": [{"path": SOURCE_A, "content_hash": "a"}]},
+        "status": "interrupted",
+        "created_at": "2026-12-01T00:00:00+08:00",
+        "started_at": "2026-12-01T00:00:01+08:00",
+        "ended_at": "2026-12-01T00:00:02+08:00",
+        "result_text": "已整理。\n\n" + report_block(REPORT),
+        "result": None,
+        "error": "服务重启，作业被中断（原状态 running）",
+        "commit": None,
+        "usage": {"input": 0, "output": 0},
+        "session_id": f"job-{orphan_id}",
+    }
+    server = start_serve(
+        toml=gardener_toml(fake_model.api_base),
+        env=ENV,
+        files={
+            **VAULT_FILES,
+            f".ark/jobs/{orphan_id}.json": json.dumps(orphan, ensure_ascii=False),
+        },
+        seed_commit=True,
+    )
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        deadline = time.monotonic() + 30
+        while True:
+            record = plugin_job(http, orphan_id)
+            if record["report"] is not None:
+                break
+            assert time.monotonic() < deadline, f"the replayed report never landed: {record['status']}"
+            time.sleep(0.02)
+
+    assert record["report"] == REPORT
+    assert record["report_is_valid"] is True
+    # The replay did not invent a run: the record's status and reason are the dead process's own.
+    assert record["status"] == "interrupted"
+    assert "服务重启" in (record["error"] or "")
+    # And the engine wrote the parsed report to the record's structured slot, not just to the view.
+    stored = json.loads((server.vault / ".ark" / "jobs" / f"{orphan_id}.json").read_text(encoding="utf-8"))
+    assert stored["result"] == REPORT
+
+
 def test_an_empty_material_selection_is_refused_before_a_job_exists(start_serve, fake_model):
     """A folder with no notes in it is the user's typo, not a job that burns tokens finding out."""
     server = start_gardener(start_serve, fake_model)

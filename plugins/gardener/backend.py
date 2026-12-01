@@ -355,6 +355,13 @@ def setup(ctx):
         """Fill the record's structured `result` from the Skill's report fence, or leave it null."""
         return parse_report(record.get("result_text"))
 
+    # The *durable* registration, not a submit-time argument: a submit-time callback lives only
+    # in the process that submitted the job, so an `interrupted` run (the service restarted
+    # while it was working) would never have its report parsed. Registered here, the engine
+    # replays every terminal job this plugin is still owed on the next start (ADR 0007), and
+    # delivers each of this process's own runs too.
+    ctx.jobs.on_finish(on_finish)
+
     async def json_object(request):
         try:
             data = await request.json()
@@ -392,7 +399,6 @@ def setup(ctx):
             SYNTHESIZE,
             payload,
             exclude_tools=("delete",),
-            on_finish=on_finish,
         )
         return {"id": job_id, "entry": entry, "folder": folder, "source_count": len(sources),
                 "sources": sources, "target": target}
