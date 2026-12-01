@@ -206,10 +206,15 @@ def run(names: list[str], keep: bool = False) -> list[dict]:
         try:
             records.append(run_case(name, case_set.CASES[name], keep=keep))
         except Exception as exc:  # a crashed case is a failed case, never a silent pass
+            # `CASES.get`, not `CASES[name]`: this handler exists to turn *any* crash into a
+            # failed row, so it cannot itself be the thing that crashes. An unknown name reaches
+            # here as a KeyError from the line above, and reading the entry again here would
+            # raise a second time and lose the whole run - which is exactly what happened when
+            # `--only gardener` was named on a machine that had a key.
             records.append(
                 {
                     "case": name,
-                    "entry": case_set.CASES[name]["entry"],
+                    "entry": case_set.CASES.get(name, {}).get("entry", ""),
                     "passed": False,
                     "results": [],
                     "errors": [repr(exc)],

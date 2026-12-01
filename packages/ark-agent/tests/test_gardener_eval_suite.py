@@ -51,10 +51,18 @@ def test_naming_the_gardener_is_selected_and_skips_without_a_key(gate, monkeypat
 
     Exit 2 would mean "unknown suite", which is the regression this guards: the manual suite has
     to be *selectable* even though it is never selected for you.
+
+    The missing key is *stated*, not inherited from the machine. Without this patch the test only
+    held on a checkout with no `.env.eval`: on a keyed machine - the dev box, and CI's `evals`
+    job - the gate really ran the suite, and `runner.run` crashed on the fabricated case name
+    instead of skipping. A test whose subject is "no model configured" has to remove the model
+    itself; `test_eval_gate_report.py` patches `missing_keys` the same way.
     """
     monkeypatch.setattr(gate, "gardener_case_names", lambda: ["only-this-one"])
+    monkeypatch.setattr(
+        gate.handwritten, "missing_keys", lambda: "ARK_CHAT_MODEL is not set"
+    )
     assert gate.main(["--only", "gardener"]) == 0
-    # The suite was chosen and then skipped for the missing key, like the other model suites.
     assert gate.main(["--only", "gardener", "--filter", "no-such-case-anywhere"]) == 2
 
 
@@ -69,6 +77,28 @@ def test_a_run_that_does_not_name_it_never_imports_it(gate, monkeypatch):
 
 def test_an_unknown_suite_is_still_an_error(gate):
     assert gate.main(["--only", "gardenerr"]) == 2
+
+
+def test_a_crashed_case_is_a_failed_row_not_a_lost_run(monkeypatch):
+    """`runner.run` turns any crash into a failed row - including its own unknown-name KeyError.
+
+    This is the regression the keyed-machine failure left behind: the handler read
+    `CASES[name]["entry"]` again, so an unknown case name raised a *second* KeyError out of
+    `run()` and the whole suite vanished instead of reporting one red row.
+    """
+    if str(EVALS / "gardener") not in sys.path:
+        sys.path.insert(0, str(EVALS / "gardener"))
+    if str(EVALS) not in sys.path:
+        sys.path.insert(0, str(EVALS))
+    runner = load("gardener_runner_under_test", EVALS / "gardener" / "runner.py")
+    # The evidence file is a run artefact, not something a unit test should leave behind.
+    monkeypatch.setattr(runner, "_write_evidence", lambda records: Path("not-written"))
+
+    records = runner.run(["no-such-case"])
+
+    assert [record["case"] for record in records] == ["no-such-case"]
+    assert records[0]["passed"] is False
+    assert records[0]["errors"], "the crash has to be reported, not swallowed"
 
 
 def test_the_gardener_case_list_covers_all_three_entry_points(gate):
