@@ -26,6 +26,7 @@ report was unusable. Ticket 05 fills in the deletion semantics; this ticket only
 shape, and `deletions` is where it will land.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -580,10 +581,32 @@ def current_notices(ctx):
     return current
 
 
+#: One lock per job id, for the length of one 执行删除. The idempotency key is the deletions note,
+#: and it can only be written *after* the `delete` call (the note is part of the same snapshot, so
+#: writing it first would record an execution that a refused delete never performed). That leaves a
+#: window two simultaneous requests could both pass: both read "no note yet", both call `delete`,
+#: and the vault ends up with two snapshots - the second one deleting notes whose recorded outcome
+#: the first one already wrote as `未选`. The Core operation guard does not close it, because it
+#: only refuses a *shared* file: two disjoint ticks write different notes. This lock does, by making
+#: read-note → delete → write-note atomic within the process. Keyed by job id so that executions of
+#: different jobs never wait on each other. Single-process only by construction: a plugin backend
+#: lives in the Ark service process, so there is no second process to race (unlike the job engine's
+#: cross-restart concerns).
+_DELETE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _delete_lock(job_id):
+    """The lock for one job id, created on first use and kept (ids are one-per-job, so this is bounded)."""
+    lock = _DELETE_LOCKS.get(job_id)
+    if lock is None:
+        lock = _DELETE_LOCKS.setdefault(job_id, asyncio.Lock())
+    return lock
+
+
 async def execute_delete(ctx, job_id, selected):
     """Delete the ticked suggestions of one job, as one snapshot, and record what happened.
 
-    Four properties, each of which is the ticket's wording:
+    Five properties, each of which is the ticket's wording:
 
     - **Only ticks delete.** `selected` names what the user checked; a suggestion whose path is
       absent from it is recorded as `未选` and never reaches the tool.
@@ -593,11 +616,20 @@ async def execute_delete(ctx, job_id, selected):
       mature note that absorbed it instead of dangling.
     - **A second click deletes nothing.** The execution is recorded before the answer returns, and
       a job that already has a record is answered from it - so the second click is a read.
+    - **Simultaneous clicks behave like the second one.** The read-check-delete-write sequence runs
+      under a per-job lock, so a request that arrives while another is mid-execution waits and then
+      reads the completed record instead of racing it (`_DELETE_LOCKS`).
     - **Only suggestions the report actually holds, and the vault still allows.** The selection is
       intersected with the stored report, so a request naming an arbitrary path cannot turn this
       route into an unrestricted delete - and `report_is_valid` is required, because an unusable
       report means there is nothing to tick (the refusal says the spec's sentence).
     """
+    async with _delete_lock(job_id):
+        return await _execute_delete_locked(ctx, job_id, selected)
+
+
+async def _execute_delete_locked(ctx, job_id, selected):
+    """`execute_delete`'s body; only ever entered holding that job's lock."""
     record = ctx.jobs.get(job_id)
     if record.get("status") != "succeeded":
         raise ValueError(f"作业 {job_id} 还没有成功结束，没有可执行的删除建议")

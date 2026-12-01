@@ -17,6 +17,7 @@ import hashlib
 import json
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 from test_confirmation import ENV
@@ -763,6 +764,80 @@ def test_a_second_execution_deletes_nothing_and_answers_the_recorded_outcomes(
     assert second["execution"]["results"] == first["execution"]["results"]
     assert not (server.vault / SOURCE_A).exists()
     assert (server.vault / SOURCE_B).is_file()  # the second request's tick did not delete it
+
+
+def test_simultaneous_executions_delete_one_snapshot_and_agree_on_what_happened(
+    start_serve, fake_model
+):
+    """The idempotency key is written *after* the `delete` call, so two clicks can race it.
+
+    If they did, each would read "no execution yet", both would reach the tool, and the vault would
+    end up with two snapshots: one note deleted by the call the record credits with `未选`, and the
+    outcome note describing only the loser's tick. The property is therefore not "the second click
+    is a read" (that is the sequential case, pinned above) but "**all** concurrent clicks collapse
+    into one execution": exactly one commit, one `executed: true`, and a record that agrees with the
+    disk.
+
+    Two ticks with *disjoint* paths and *distinct* absorbers on purpose, in their own vault with no
+    note linking to both: they share no file for the Core operation guard ("file is being modified
+    by active operation") to refuse, which is what made this a real hole rather than a cosmetic one.
+    A vault where both deletions rewrite one shared note would only prove the older guard.
+    """
+    absorbed_a = f"{FOLDER}吸收甲的笔记.md"
+    absorbed_b = f"{FOLDER}吸收乙的笔记.md"
+    report = {
+        "created": [
+            {"path": absorbed_a, "sources": [SOURCE_A]},
+            {"path": absorbed_b, "sources": [SOURCE_B]},
+        ],
+        "modified": [],
+        "deletions": [
+            {"path": SOURCE_A, "absorbed_by": absorbed_a, "reason": "已并入"},
+            {"path": SOURCE_B, "absorbed_by": absorbed_b, "reason": "已并入"},
+        ],
+    }
+    fake_model.script = [reply("整理好了。\n\n" + report_block(report))]
+    server = start_deleting(
+        start_serve,
+        fake_model,
+        files={
+            SOURCE_A: "---\ntags: [结论, 甲]\n---\n\n# 甲\n\n## 结论\n\n甲的结论。\n",
+            SOURCE_B: "---\ntags: [结论, 乙]\n---\n\n# 乙\n\n## 结论\n\n乙的结论。\n",
+            absorbed_a: "# 吸收甲\n\n甲的结论已成篇。\n",
+            absorbed_b: "# 吸收乙\n\n乙的结论已成篇。\n",
+        },
+    )
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        wait_plugin_job(http, accepted["id"])
+        before_execute = len(commits(server))
+
+        def tick(path):
+            with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as client:
+                return client.post(
+                    "/v1/plugins/gardener/delete",
+                    json={"job": accepted["id"], "selected": [path]},
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(tick, [SOURCE_A, SOURCE_B]))
+        listed = http.get("/v1/plugins/gardener/job", params={"id": accepted["id"]}).json()["job"]
+
+    assert [response.status_code for response in responses] == [200, 200], [
+        response.text for response in responses
+    ]
+    # One of the two requests performed the execution; the other found it done and answered from it.
+    answered = [response.json() for response in responses]
+    assert sorted(item["executed"] for item in answered) == [False, True], answered
+    # Exactly one snapshot covers both calls, so one `undo` is still the whole story.
+    assert len(commits(server)) == before_execute + 1
+
+    # And the record tells the truth about the disk: whatever it says was deleted is gone, and
+    # whatever it says was not ticked is still there. This is the assertion the race broke.
+    outcomes = {row["path"]: row["outcome"] for row in listed["report"]["deletions"]}
+    assert outcomes[SOURCE_A] in ("已删除", "未选")
+    for path, outcome in outcomes.items():
+        assert (server.vault / path).is_file() is (outcome == "未选"), (path, outcome)
 
 
 def test_an_invalid_report_keeps_the_job_succeeded_and_offers_no_suggestion(
