@@ -27,9 +27,12 @@ shape, and `deletions` is where it will land.
 """
 
 import json
+import logging
 import re
 
 import yaml
+
+LOG = logging.getLogger("ark.plugins.gardener")
 
 #: The one setting the ticket pins: where new mature notes go (the spec's `整理/` default).
 #: Declared as `folder` because a setting key must match `[A-Za-z][A-Za-z0-9_-]*`.
@@ -340,8 +343,100 @@ def job_view(record):
     }
 
 
-def setup(ctx):
-    """Register the setting, the two job routes, and the finish callback's report parse."""
+#: The terminal states that are news to the user. A notice is produced per *record*, and the
+#: record has exactly one terminal state, so this tuple is also the guarantee that a state is
+#: announced once: `interrupted` is here on purpose - a run a restart killed is the one outcome
+#: nobody is watching the page for.
+NOTIFIED_STATES = ("succeeded", "failed", "interrupted")
+
+#: The location a notice opens. `ctx.notify`'s record shape says "the openable location", and a
+#: receiver that only knows vault notes opens this as one - so the scheme is the receiver's
+#: contract: the Obsidian shell routes `ark://plugin/<name>/<view>?job=<id>` to that plugin view
+#: instead of calling `workspace.openLinkText`. It is a URL rather than a note path because the
+#: ticket asks for the page positioned at the report, and no note *is* that page.
+PAGE_ROUTE = "ark://plugin/gardener/workbench"
+
+
+def notice_path(job_id):
+    """The notice's `path`: the gardener page, positioned at that job's report."""
+    return f"{PAGE_ROUTE}?job={job_id}"
+
+
+def notice_id(record):
+    """The notice's stable identity: the job id plus its terminal state.
+
+    This is what "each terminal state notifies exactly once" is built on - the channel retires a
+    *confirmed* id forever (`ark_agent.plugins.merge_notifications`), so the identity alone gives
+    the once-per-state guarantee and no second dedup store is needed here.
+    """
+    return f"{record.get('id')}:{record.get('status')}"
+
+
+def job_material_label(record):
+    """Which material the run was given, in the words the page's job rows use."""
+    kind_input = record.get("input") if isinstance(record.get("input"), dict) else {}
+    entry = kind_input.get("entry")
+    material = kind_input.get("material")
+    if entry == "folder":
+        return f"目录 {material or '—'}"
+    if entry == "tag":
+        return f"标签 {material or '—'}"
+    if entry == "paths":
+        sources = kind_input.get("sources")
+        return f"手动多选 {len(sources) if isinstance(sources, list) else 0} 篇"
+    return "整理"
+
+
+def _outcome_text(result):
+    """`，新建 2 篇，修改 1 篇` for a parsed report, or "" when there is none to count."""
+    if not isinstance(result, dict):
+        return ""
+    counts = []
+    for key, verb in (("created", "新建"), ("modified", "修改")):
+        rows = result.get(key)
+        if isinstance(rows, list) and rows:
+            counts.append(f"{verb} {len(rows)} 篇")
+    return "，" + "，".join(counts) if counts else ""
+
+
+def notice_body(record):
+    """The notice's display text: which run it was, and how it ended.
+
+    The ending is the record's own `error` verbatim - the same sentence the page shows - so a
+    budget-exhausted failure reads as 预算用尽 in the notice without this function knowing what
+    a budget is (`jobs.BUDGET_EXHAUSTED` already wrote the user-facing wording).
+    """
+    kind = "规划" if record.get("kind") == "plan" else "整理"
+    status = record.get("status")
+    subject = f"作业 {str(record.get('id'))[:8]}（{job_material_label(record)}）"
+    if status == "succeeded":
+        return f"{kind}完成：{subject}{_outcome_text(record.get('result'))}"
+    if status == "failed":
+        return f"{kind}失败：{subject}：{record.get('error') or '没有原因记录'}"
+    return f"{kind}中断：{subject}：{record.get('error') or '没有原因记录'}"
+
+
+def current_notices(ctx):
+    """The producer callback for `ctx.notify`: every terminal run this plugin ended, right now.
+
+    Recomputed from the job records at every delivery round and every fetch, exactly like the
+    tasks plugin's reminders: the record is the authority, so a job that ends (or one a restart
+    turned `interrupted`) becomes pending on the next round with no bookkeeping of ours. The
+    records are only ever *asserted*; `ctx.notify` owns the pending/confirmed state and therefore
+    the once-per-identity delivery.
+    """
+    async def current():
+        return [
+            {"id": notice_id(record), "body": notice_body(record), "path": notice_path(record["id"])}
+            for record in ctx.jobs.list()
+            if record.get("status") in NOTIFIED_STATES
+        ]
+
+    return current
+
+
+async def setup(ctx):
+    """Register the setting, the job routes, the finish callback's report parse, and the notices."""
 
     ctx.settings({
         "folder": {
@@ -433,3 +528,30 @@ def setup(ctx):
         return {"notes": [{"path": row["path"], "title": row["title"]} for row in rows]}
 
     ctx.http("/notes", list_notes)
+
+    # --------------------------------------------------------------------- notifications (07) --
+    # The channel is producer-driven: `ctx.notify(current)` runs one delivery round, and the
+    # producing plugin is the one that calls it. Arming it here also registers the receiving
+    # protocol (GET/POST /v1/plugins/gardener/notifications) the Obsidian shell polls, so the
+    # first round at startup is both "announce whatever a dead process owed" and "open the
+    # channel" - `ctx.startup` is not needed for that: the round itself is the plugin operation.
+    current = current_notices(ctx)
+    try:
+        await ctx.notify(current)
+    except Exception as error:
+        # A refused write must not disable the plugin: the scans below keep trying, and the
+        # receiving routes are registered before the round writes anything.
+        LOG.warning("gardener start notification round failed: %s", error)
+
+    async def scan_notices():
+        """One delivery round, on the minute.
+
+        A cron rather than a hook on each plugin request: a job finishes minutes after the
+        request that submitted it, with nobody looking at the page - and the shell polls the
+        channel every 15 s, so a round that only ran while the page was open would leave the
+        notice undelivered exactly when it matters. `catch_up` folds downtime into one round,
+        which is what reports a job the restart interrupted.
+        """
+        await ctx.notify(current)
+
+    ctx.schedule("notifications", "* * * * *", scan_notices, catch_up=True)
