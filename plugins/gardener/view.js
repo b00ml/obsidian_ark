@@ -111,6 +111,21 @@ button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-acc
 @container (min-width:640px){
   .ark-gardener-report-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--ark-space-4);align-items:start}
 }
+
+/* ------- ticket 07: usage per row, the failure reason, and 重跑 ------- */
+/* One row = the job button plus whatever actions it owns; the button keeps its own rule above,
+   so the row only gains a flex context (the wrapper is not a card: no border, no background). */
+.ark-gardener-job-row{display:flex;align-items:center;gap:var(--ark-space-1)}
+.ark-gardener-job-row>button.ark-gardener-job{flex:1;min-width:0}
+.ark-gardener-job-usage{flex:none;color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);white-space:nowrap}
+.ark-gardener-job-reason{color:var(--ark-danger);font-size:var(--ark-text-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* DESIGN.md §3 would hide a row-level secondary action until hover. This one stays visible on
+   purpose: it is the only recovery affordance a broken row has, and a user who has just been
+   told a run failed must be able to see how to retry it. It is styled quiet instead. */
+button.ark-gardener-rerun{flex:none;border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-rerun:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
+button.ark-gardener-rerun:disabled{opacity:.6;cursor:default}
+button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-color:var(--ark-border)}
 `;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -161,9 +176,51 @@ function jobSubject(job) {
   return materialLine(job);
 }
 
+/* --------------------------------------------------- ticket 07: usage and 重跑 -- */
+
+/** One job's model spend, as the record carries it (`{input, output}`). Zero is a real answer. */
+function usageLine(job) {
+  const usage = job && typeof job.usage === 'object' && job.usage !== null ? job.usage : {};
+  const input = Number(usage.input) || 0;
+  const output = Number(usage.output) || 0;
+  if (!input && !output) return '';
+  return `${input} 入 / ${output} 出`;
+}
+
+/** Why a row cannot be rerun, in the user's words: the route's three 400 reasons, mapped. */
+function rerunProblem(error) {
+  const text = error instanceof Error ? error.message : String(error);
+  if (text.includes('already succeeded')) return '重跑失败：这个作业已经成功，没有可重跑的';
+  if (text.includes('still running') || text.includes('still queued')) {
+    return '重跑失败：作业还没结束，等它结束（或被中断）再试';
+  }
+  if (text.includes('unknown job')) return '重跑失败：找不到这个作业';
+  return `重跑失败：${text}`;
+}
+
+/** Only a run whose work never landed may be repeated: `succeeded` is already a snapshot. */
+function canRerun(job) {
+  return job.status === 'failed' || job.status === 'interrupted';
+}
+
 export function setup(ctx) {
-  return ctx.registerView({
+  // What a routed notification asked this page to open (`ark://plugin/gardener/workbench?job=<id>`,
+  // routed by the shell). It lives on the view rather than in the mount closure because the shell
+  // may reveal before or after the mount: before, `load()` consumes it; after, `onReveal` does.
+  let revealTarget = null;
+
+  const view = {
     id: 'workbench', label: '知识园丁', icon: 'sprout',
+
+    reveal(target) {
+      if (!target || typeof target.job !== 'string' || !target.job) return;
+      revealTarget = target.job;
+      if (view.onReveal) view.onReveal(target.job);
+    },
+
+    /** Set by `mount` while mounted, cleared on unmount; null when nothing is on screen. */
+    onReveal: null,
+
     mount(container) {
       const style = el('style');
       style.textContent = VIEW_CSS;
@@ -326,17 +383,54 @@ export function setup(ctx) {
           const row = btn('ark-gardener-job');
           if (job.id === picked) row.classList.add('ark-gardener-job-on');
           const main = el('div', 'ark-gardener-job-main');
+          const usage = usageLine(job);
           main.append(
             el('span', 'ark-gardener-job-title', jobSubject(job)),
             el('span', 'ark-gardener-job-sub',
-              `${materialLine(job)} · ${(job.created_at || '').replace('T', ' ').slice(0, 16)}`),
+              `${materialLine(job)} · ${(job.created_at || '').replace('T', ' ').slice(0, 16)}`
+              + (usage ? ` · ${usage}` : '')),
           );
+          // `interrupted` and `failed` rows carry their reason in the list, not only in the
+          // report: the one sentence that explains a dead run is worth reading without a click.
+          if (canRerun(job) && job.error) {
+            main.append(el('span', 'ark-gardener-job-reason', job.error));
+          }
           const status = el('span', `ark-gardener-status ark-gardener-status-${job.status}`,
             STATUS_TEXT[job.status] || job.status);
           row.append(main, status);
           row.onclick = () => { picked = job.id; renderJobs(); renderReport(); };
-          jobList.append(row);
+          const wrapper = el('div', 'ark-gardener-job-row');
+          wrapper.append(row);
+          if (canRerun(job)) wrapper.append(rerunButton(job));
+          jobList.append(wrapper);
         }
+      }
+
+      /** The 重跑 button of one dead run: submit the same input again, then re-read the list. */
+      function rerunButton(job) {
+        const button = btn('ark-gardener-rerun', '重跑');
+        button.title = '用相同的输入再跑一次';
+        button.onclick = async event => {
+          event.stopPropagation();  // the row's own click opens the report; this is not that
+          button.disabled = true;
+          problem.textContent = '';
+          try {
+            const accepted = await ctx.request(`/jobs/${encodeURIComponent(job.id)}/rerun`, {
+              method: 'POST',
+              headers: JSON_HEADERS,
+            });
+            if (disposed) return;
+            // The new run opens on its own report: the user asked for it, and watching the
+            // new row is the only reason to press the button.
+            picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
+            await load();
+          } catch (error) {
+            if (!disposed) problem.textContent = rerunProblem(error);
+          } finally {
+            if (!disposed) button.disabled = false;
+          }
+        };
+        return button;
       }
 
       function noteRow(path, sources) {
@@ -491,12 +585,27 @@ export function setup(ctx) {
         };
       }
 
+      /** Open one job's report by id, from a routed notification. */
+      function revealJob(jobId) {
+        revealTarget = null;
+        picked = jobId;
+        renderJobs();
+        renderReport();
+        // The report region is below the job list on a narrow panel; bring it into view so the
+        // notice's promise ("open the page at that report") holds without scrolling.
+        reportSection.scrollIntoView?.({ block: 'nearest' });
+      }
+
+      view.onReveal = revealJob;
+      if (revealTarget) revealJob(revealTarget);
+
       renderEntryPanels();
       renderCandidates();
       void load();
 
       return () => {
         disposed = true;
+        view.onReveal = null;
         if (pollTimer) clearTimeout(pollTimer);
         pollTimer = null;
         run.onclick = null;
@@ -507,5 +616,7 @@ export function setup(ctx) {
         container.classList.remove('ark-gardener-view');
       };
     },
-  });
+  };
+
+  return ctx.registerView(view);
 }
