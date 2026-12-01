@@ -19,6 +19,8 @@ from ark_agent.contracts import (
     ChatCompletionRequest,
     InlineRewriteRequest,
     InlineRewriteResponse,
+    JobListResponse,
+    JobRecord,
     Message,
     Model,
     ModelCheckRequest,
@@ -37,6 +39,7 @@ from ark_agent.contracts import (
     ark_sse_frame,
 )
 from ark_agent.inline import RewriteRefused, rewrite as inline_rewrite_outcome
+from ark_agent.jobs import read_record, read_records
 from ark_agent.sessions import SessionManager
 from ark_agent.turn_feedback import TurnFeedbackStore
 from ark_agent.usage import UsageTracker
@@ -52,6 +55,8 @@ __all__ = [
     "ChatCompletionRequest",
     "InlineRewriteRequest",
     "InlineRewriteResponse",
+    "JobListResponse",
+    "JobRecord",
     "Message",
     "Model",
     "ModelCheckRequest",
@@ -349,6 +354,29 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
     ) -> dict:
         """Recent turn feedback, newest first; `rating` filters, `limit` caps."""
         return {"data": feedback_store.list(limit=limit, rating=rating)}
+
+    @router.get("/jobs", response_model=JobListResponse)
+    async def list_jobs(limit: int = 100) -> dict:
+        """Every background job in this vault, newest first.
+
+        Read straight from `.ark/jobs/*.json`, so what the panel shows and what the engine wrote
+        cannot disagree, and a job left by a previous process is still listed. Read-only: there
+        is no HTTP surface for submitting, rerunning or cancelling a job (ADR 0007) - a plugin
+        does that through `ctx.jobs`.
+        """
+        return {"data": read_records(config.vault)[:limit]}
+
+    @router.get("/jobs/{job_id}", response_model=JobRecord)
+    async def get_job(job_id: str) -> dict:
+        """One background job record, or 404.
+
+        `GET /v1/jobs` and this route are the only job surface, and they are on `/v1` only: per
+        ADR 0005 the external `/mcp` tool table carries no job tool.
+        """
+        record = read_record(config.vault, job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return record
 
     # The review annotations of a note (or of the vault): HTTP only, never an external `/mcp`
     # tool (ADR 0005). `v1_annotations` owns the routes; this router owns the mount point, so a

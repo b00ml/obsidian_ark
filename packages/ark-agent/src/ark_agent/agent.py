@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import litellm
 from mcp.server.mcpserver.exceptions import ToolError
@@ -323,6 +323,7 @@ class Agent:
         run_log: RunLog | None = None,
         external_mcp: ExternalMCPManager | None = None,
         trace_mode: str | None = None,
+        tool_allow: Callable[[str, dict | None], bool] | None = None,
         *,
         core_server: ArkServer,
     ):
@@ -333,6 +334,14 @@ class Agent:
         self.trace_mode = trace_mode or getattr(config, "trace_mode", "summary")
         self.session_id = session_id
         self.vault = vault
+        # What this run may be offered, decided per tool name with the trusted `_meta` when the
+        # schema list is built (`_format_tools_for_litellm`) and again when a call is dispatched.
+        # `None` is the ordinary agent: every published tool, exactly as before. A background job
+        # passes `jobs.job_tool_policy`, so an unattended run is never handed an `external_write`
+        # tool - the check that would otherwise pause for a confirmation nobody can answer - and
+        # never sees a tool its submitter excluded. Deliberately a policy over the tool's own
+        # declaration, not a prompt instruction and not a list of names in this module.
+        self.tool_allow = tool_allow
         # An explicit argument wins; otherwise `[agent] max_steps`, then the module default. The
         # ceiling is a calibrated parameter, not a constant buried in the loop.
         self.max_steps = int(
@@ -913,7 +922,12 @@ class Agent:
         }
 
     async def run_turn(
-        self, messages: list[dict], turn_id: str | None = None, tier: str = "auto", workbench: dict | None = None
+        self,
+        messages: list[dict],
+        turn_id: str | None = None,
+        tier: str = "auto",
+        workbench: dict | None = None,
+        op_id: str | None = None,
     ) -> AsyncIterator[dict]:
         """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action.
 
@@ -924,6 +938,10 @@ class Agent:
         `workbench` is the request's optional workbench focus. It is sanitized to plain text
         fields and kept on this turn's state only — never on the session's message history —
         so switching notes between turns cannot leave the old page behind.
+
+        `op_id` is the operation the turn's writes commit as. It is normally generated here,
+        one per turn; a background job passes its own, because the job's whole run - not one
+        turn of it - is the snapshot the user undoes as one thing (`ark_agent.jobs`).
 
         `tier` picks the model for every model call of this turn (`ark_agent.routing`): `auto`
         and `chat` are the conversation model with nothing in front of them, `fast` / `deep`
@@ -954,7 +972,7 @@ class Agent:
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
-            op_id=str(uuid.uuid4()),
+            op_id=op_id or str(uuid.uuid4()),
             summary=summary,
             # Built from the session's own history, not from the request: a hydrated
             # session (restart, idle timeout) has turns the client never sent again.
@@ -1754,6 +1772,11 @@ class Agent:
 
             if not self.disclosure.available(tool_name):
                 refused = ToolOutcome(self.disclosure.missing_message(tool_name), FAILED)
+            elif not self._allowed(tool_name, state.contracts.get(tool_name)):
+                # The run's policy refused this tool's schema, so a call to it is not a call the
+                # model was invited to make: answer with a plain "not available in this run"
+                # rather than running something the tool table never offered.
+                refused = ToolOutcome(self._refused_message(tool_name), FAILED)
             elif needs_confirmation(
                 tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)
             ):
@@ -1992,6 +2015,16 @@ class Agent:
             return ToolOutcome(f"Error: {str(e)}", FAILED)
 
 
+    def _allowed(self, tool_name: str, contract_meta: dict | None) -> bool:
+        """Whether this run may be offered, and may call, `tool_name` (`tool_allow`).
+
+        The same one predicate answers both halves of the question, because a job's tool table
+        and a job's execution must not be able to disagree: what the model cannot see it also
+        cannot call, and a name it was never offered is refused at dispatch. The ordinary agent
+        has no policy, so nothing about it changes.
+        """
+        return self.tool_allow is None or self.tool_allow(tool_name, contract_meta)
+
     def _format_tools_for_litellm(self, mcp_tools: list[Tool], external_tools: list[Tool] = None) -> list[dict]:
         """Convert the tools this step may offer to OpenAI function-calling format.
 
@@ -1999,6 +2032,13 @@ class Agent:
         sent: `core` plus whatever has been activated. The local meta tools always travel, since
         they are the model's only way to load a Skill body, ask for another group, or maintain the
         working plan.
+
+        `self.tool_allow` narrows that further, at the exit (`_filtered_by_policy`): this function
+        is the one place the per-step schema list is assembled, so a filtered tool is absent from
+        the array the model reads — not described away in the prompt. The registry's own `_meta`
+        is what the predicate answers about, never a name pattern, so a tool that declared nothing
+        (an external server's) is filtered by the same conservative rule that would otherwise have
+        made it a confirmation card nobody is there to answer.
         """
         tools = []
         visible = self.disclosure.visible()
@@ -2172,7 +2212,36 @@ class Agent:
                             }
                         )
 
-        return tools
+        return self._filtered_by_policy(tools)
+
+    def _filtered_by_policy(self, tools: list[dict]) -> list[dict]:
+        """Drop the schemas this run's `tool_allow` refuses, at the exit of the assembly above.
+
+        Applied here rather than inside the assembly because the local meta tools are
+        hand-written entries that never pass through a `visible` set: this is the one point every
+        offered schema — Core's, this process's, an external server's, and the meta tools' —
+        actually goes through. The predicate is asked with the same trusted `_meta` the registry
+        published, so nothing is decided by a tool's name.
+        """
+        if self.tool_allow is None:
+            return tools
+        return [
+            entry
+            for entry in tools
+            if self._allowed(entry["function"]["name"], self._contract_meta(entry["function"]["name"]))
+        ]
+
+    def _refused_message(self, tool_name: str) -> str:
+        """What the model is told when it calls a tool this run's policy withheld.
+
+        No group hint here: the tool is not hidden because its group is not mounted - asking
+        `ark_enable_toolset` for the group would mount nothing new and the call would fail the
+        same way. The answer says the one true thing: this run cannot use it.
+        """
+        return (
+            f"{tool_name} 在本次运行中不可用（本次运行的工具表里没有它）。"
+            f"不要改用其他名字重试；用当前已提供的工具继续，或如实说明这一步做不到。"
+        )
 
     def _format_tool_result(self, result) -> str:
         """Format one MCP result as the text the buffer holds, cut through the structure-aware envelope.

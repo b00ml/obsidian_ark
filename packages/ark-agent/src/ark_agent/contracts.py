@@ -667,6 +667,43 @@ class TurnFeedbackListResponse(BaseModel):
     data: list[TurnFeedbackResponse]
 
 
+class JobRecord(BaseModel):
+    """One background job, as `.ark/jobs/<id>.json` records it (ADR 0007).
+
+    Exactly the fourteen fields the record carries, and no others: this model is the record's
+    wire shape, so a field added to the engine without a matching field here (or the reverse)
+    is a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`
+    is `queued` / `running` / `succeeded` / `failed` (ticket 03 adds `interrupted`); `commit`
+    is the single snapshot the whole run's writes landed as; `result` is the submitter's own
+    structured slot, null until a finish callback fills it.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    plugin: str
+    kind: str
+    input: Any = None
+    status: str
+    created_at: str = ""
+    started_at: str | None = None
+    ended_at: str | None = None
+    result_text: str = ""
+    result: Any | None = None
+    error: str | None = None
+    commit: str | None = None
+    usage: dict[str, int] = Field(default_factory=dict)
+    session_id: str = ""
+
+
+class JobListResponse(BaseModel):
+    """GET /v1/jobs: every job in this vault, newest first - read straight from disk."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    data: list[JobRecord]
+
+
 # ---------------------------------------------------------------------- ark.* SSE event payloads
 
 

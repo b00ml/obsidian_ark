@@ -294,7 +294,9 @@ class ServerRuntime:
         # Deterministic panels and plugin routes do not require a chat model.
         plugin_host = None
         session_manager = None
+        jobs = None
         try:
+            from ark_agent.jobs import JobEngine
             from ark_agent.sessions import SessionManager
             from ark_agent.usage import UsageTracker
             from ark_agent.v1 import create_router
@@ -308,7 +310,16 @@ class ServerRuntime:
 
             v1_app = FastAPI()
             v1_app.include_router(create_router(self.config, session_manager, usage_tracker))
-            plugin_host = PluginHost(server, usage_tracker, server.context_sources, clock=self.clock)
+            # One engine for the whole service (ADR 0007): `ctx.jobs` submits into it, and
+            # `/v1/jobs` reads the same records off disk. Built before the plugin host, because
+            # every plugin's context holds a view onto it.
+            jobs = JobEngine(
+                self.config,
+                core_server=server,
+                usage_tracker=usage_tracker,
+                external_mcp=session_manager.external_mcp,
+            )
+            plugin_host = PluginHost(server, usage_tracker, server.context_sources, clock=self.clock, jobs=jobs)
             v1_app.include_router(plugin_host.router())
             app.mount("/", v1_app)  # the router already carries the /v1 prefix
         except ImportError:
