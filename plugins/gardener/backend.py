@@ -96,6 +96,13 @@ MAX_PLAN_CANDIDATES = 300
 #: their rows carry a snippet of the body. `links` and `history` are excluded because the spec's
 #: metadata list (标题/目录/标签/大纲) does not include link structure or commit history.
 #:
+#: The last two are not vault tools but *mount* tools, and they matter because a denylist removes
+#: tool schemas while a group is the unit progressive disclosure mounts: `ark_enable_toolset` and
+#: `ark_load_skill` can widen a run's table to a group whose tools this list never named
+#: (`annotations` is the live case - its `list` quotes a note's text back as 原文). Excluding them
+#: is belt-and-braces: `Agent._withheld` refuses to mount a group whose every tool the policy
+#: refuses, so even a name this list does not know cannot be reached.
+#:
 #: The pin against drift is `test_a_vault_plan_is_offered_metadata_tools_and_nothing_else`: it
 #: asserts the *offered set* is exactly those two Core tools plus the agent's own meta tools, so a
 #: Core tool added later fails that test instead of silently joining a plan's tool table.
@@ -108,6 +115,8 @@ PLAN_EXCLUDE_TOOLS = (
     "remember", "confirm", "edit", "forget", "checkpoint",
     # reads of structures the plan does not need
     "links", "history", "resume", "threads", "search_memory",
+    # the two tools that could widen this run's tool table past the names above
+    "ark_enable_toolset", "ark_load_skill",
 )
 
 #: Hard ceiling on one resolution, matching `query_notes`'s own `MAX_LIMIT`: a bulk job larger

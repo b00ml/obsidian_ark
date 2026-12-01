@@ -718,7 +718,10 @@ def test_a_vault_plan_is_offered_metadata_tools_and_nothing_else(start_serve, fa
 
     first = offered(fake_model.requests[0])
     metadata = {f"mcp__ark-core__{name}" for name in ("query_notes", "outline")}
-    meta_tools = {"ark_load_skill", "ark_enable_toolset", "ark_plan"}
+    # `ark_plan` is the working-checklist tool: it touches no vault data, so it stays. The two
+    # *mount* tools do not: `ark_enable_toolset` / `ark_load_skill` could each widen this table to
+    # a group the denylist never named (see `test_a_plan_cannot_mount_a_group_it_was_denied`).
+    meta_tools = {"ark_plan"}
     assert first == metadata | meta_tools, sorted(first)
     assert not [name for name in first if "gardener" in name.casefold()]
 
@@ -738,6 +741,87 @@ def test_a_vault_plan_is_offered_metadata_tools_and_nothing_else(start_serve, fa
     assert record["clusters"] == PLAN_CLUSTERS
     # A plan writes nothing: its whole run is metadata, so there is no snapshot to undo.
     assert record["commit"] is None
+
+
+def test_a_plan_cannot_mount_a_group_it_was_denied(start_serve, fake_model):
+    """The denylist names tools; a *group* is the unit progressive disclosure mounts.
+
+    So excluding `read` by name is not enough on its own: `ark_enable_toolset` (and a Skill's
+    `ark_toolsets`) mount a whole group, and a group is free to hold a tool the list never heard
+    of. The regression this pins was live: a plan that asked for `annotations` got
+    `ark_annotations_list` on its next step, and that tool quotes a note's text back as 原文 -
+    a body read that never passed through `read`.
+
+    Two halves, because the fix has two: the two mount tools are excluded from the table, and
+    `Agent._withheld` refuses any group whose every tool the policy refuses. Asserting both means
+    the guarantee survives a future Core tool that this file's list does not name.
+    """
+    fake_model.script = [
+        tool_call("ark_enable_toolset", "e1", groups=["annotations"]),
+        reply("规划好了。\n\n" + plan_block(PLAN_CLUSTERS)),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit_plan(http, scope="vault")
+        wait_until(lambda: len(fake_model.requests) >= 2,
+                   "the plan job to make its second model call")
+        record = wait_plugin_job(http, accepted["id"])
+
+    # Neither mount tool is offered in the first place.
+    first = offered(fake_model.requests[0])
+    assert "ark_enable_toolset" not in first and "ark_load_skill" not in first
+    # And the call, made anyway by name, was refused rather than honoured: no group appeared.
+    assert "ark_enable_toolset" in tool_calls_made(fake_model.requests[-1])
+    after = offered(fake_model.requests[-1])
+    assert not [name for name in after if "annotation" in name.casefold()], sorted(after)
+    assert after == {f"mcp__ark-core__{name}" for name in ("query_notes", "outline")} | {"ark_plan"}
+
+    receipts = [text for text in tool_messages(fake_model.requests[-1]) if "不可用" in text]
+    assert receipts, "the refused mount left no explanation for the model"
+    assert record["clusters"] == PLAN_CLUSTERS
+
+
+def test_a_group_whose_every_tool_is_denied_is_never_mounted(start_serve, fake_model):
+    """`Agent._withheld`, the engine-side half, with no job and no vault needed.
+
+    A Skill that declares `annotations` would otherwise mount it for a run whose policy refuses
+    both of its tools - the `ark_load_skill` widening path. The run must keep its table and treat
+    the group as unmountable, so a future tool inside a denied group cannot be reached by asking
+    for its group rather than for its name.
+
+    `_withheld` reads exactly three things (the policy, the registry, the trusted contracts), so
+    this stands them up directly instead of booting an agent: the assertion is about the decision,
+    not about how an `Agent` is constructed.
+    """
+    from types import SimpleNamespace
+
+    from ark_agent import annotations_tools
+    from ark_agent.agent import Agent, _local_refs
+    from ark_agent.jobs import job_tool_policy
+    from ark_agent.toolsets import ToolDisclosure, read_published
+    from ark_core import contract
+
+    # `_local_refs` is the exact adapter the agent itself uses for this process's publications.
+    refs = read_published(_local_refs(annotations_tools.published()), prefix="")
+    disclosure = ToolDisclosure()
+    disclosure.register(refs)
+    deny = job_tool_policy(("read", "search", "recall", "ark_annotations_list",
+                            "ark_annotations_resolve"))
+    held = SimpleNamespace(
+        tool_allow=deny,
+        disclosure=disclosure,
+        _contract_meta=lambda name: {"ark": {"side_effect": contract.READ,
+                                             "group": annotations_tools.GROUP}},
+        # `_withheld` asks the policy through `_allowed`; on a namespace the bound method has to
+        # be spelled out, since there is no instance to bind `self` to.
+        _allowed=lambda name, meta: deny(name, meta),
+    )
+    # Every tool of the group is refused, so the group is withheld...
+    assert Agent._withheld(held, annotations_tools.GROUP)
+    # ...and `core` never is: it is always mounted, its withheld members dropped individually.
+    assert not Agent._withheld(held, contract.CORE)
+    # A run with no policy withholds nothing, so ordinary agents are untouched.
+    assert not Agent._withheld(SimpleNamespace(tool_allow=None), annotations_tools.GROUP)
 
 
 def test_the_plan_prompt_carries_metadata_and_never_a_note_body(start_serve, fake_model):
