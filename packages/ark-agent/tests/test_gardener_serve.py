@@ -617,6 +617,39 @@ def head_commit(server) -> str:
     ).strip()
 
 
+def test_the_job_model_is_never_offered_delete_while_the_foreground_chat_is(
+    start_serve, fake_model
+):
+    """园丁作业发给模型的工具表里没有 `delete` - and the pin that makes that mean something.
+
+    `gardener_toml` raises `[agent] tool_disclosure_threshold` to 1000, so every published group
+    mounts on the bare surface. Without it, `delete`'s absence could be progressive disclosure
+    hiding a group for a reason unrelated to this ticket, and the assertion would pass while
+    proving nothing. The same vault's foreground chat is checked too: it *does* get `delete`,
+    so the absence is the job's own `exclude_tools` rather than a vault that lacks the tool.
+    """
+    fake_model.script = [reply("整理好了。\n\n" + report_block(DELETE_REPORT))]
+    server = start_deleting(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        wait_plugin_job(http, accepted["id"])
+        # The foreground chat, same vault: a normal turn gets the whole published surface.
+        with http.stream("POST", "/v1/chat/completions", json={
+            "model": "x", "stream": True,
+            "messages": [{"role": "user", "content": "你好"}],
+        }) as response:
+            for _ in response.iter_lines():
+                pass
+
+    job_tools = offered(fake_model.requests[0])
+    assert "mcp__ark-core__delete" not in job_tools
+    # The pin did its job: the job was offered the rest of the write surface, so the model's
+    # tool table was not empty for an unrelated reason.
+    assert {"mcp__ark-core__write", "mcp__ark-core__patch", "mcp__ark-core__read"} <= job_tools
+    # And the same vault's foreground turn still has it: the exclusion is the job's, not the vault's.
+    assert "mcp__ark-core__delete" in offered(fake_model.requests[-1])
+
+
 def test_a_valid_report_offers_each_deletion_suggestion_with_its_absorber_and_reason(
     start_serve, fake_model
 ):
