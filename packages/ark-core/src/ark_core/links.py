@@ -209,8 +209,10 @@ def rewrite_links_to_replacements(
     replacement: `delete`'s batch form of `rewrite_links`, sharing its rules by construction.
 
     `new` is the vault as it will be once the deleted notes are gone. A replacement may itself be
-    the note the link is written in: that is a link to a deleted note that pointed back at its own
-    replacement, and it has nothing left to point at, so it is left as written.
+    the note the link is written in: that is a link to a deleted note written *by* the note
+    absorbing it, and it is re-pointed like any other — the absorbing note ends up referring to
+    itself, which is what "every link to the deleted note now points at its replacement" means,
+    and is the only outcome that leaves no link pointing at a path that no longer exists.
     """
     return _rewrite(old, new, source, text, replacements, follow_source=False)
 

@@ -178,6 +178,27 @@ def test_delete_and_move_rewrite_the_same_link_samples_the_same_way(ark_server):
     assert "```\n[[碎片]]\n[碎片](碎片.md)\n```" in by_move  # code fences are never links
 
 
+def test_a_link_written_by_the_replacement_itself_is_re_pointed_too(ark_server):
+    """*Every* link to the deleted note is re-pointed, including the one the absorbing note holds.
+
+    The spec is unconditional, so the replacement's own back-reference becomes a reference to
+    itself; the alternative — leaving it — would leave a link pointing at a path that no longer
+    exists, which is exactly what a replacement is given to prevent.
+    """
+    vault = ark_server.vault
+    add_notes(
+        vault,
+        {
+            "笔记/成熟.md": "# 成熟\n\n延续自 [[碎片]]，也见 [旧](碎片.md)。\n",
+            "笔记/碎片.md": "# 碎片\n",
+        },
+    )
+
+    ark_server.text("delete", paths=[{"path": "笔记/碎片.md", "replacement": "笔记/成熟.md"}])
+
+    assert read(vault, "笔记/成熟.md") == "# 成熟\n\n延续自 [[成熟]]，也见 [旧](成熟.md)。\n"
+
+
 # --------------------------------------------------------------- no replacement: links stay
 
 
