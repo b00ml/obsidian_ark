@@ -5,12 +5,19 @@ the plugin submits a `synthesize` job through `ctx.jobs`, the job's own model wr
 under the configured folder, and the finish callback turns the Skill's trailing
 `gardener-report` fence into the record's structured `result`.
 
-Every observation here is public: the plugin catalog row, the plugin's own two routes, the job
+Ticket 06 (`06-topic-entry-and-vault-plan`) adds the second job kind to the same seam: a `plan`
+job either over the whole vault or over one topic text, answering with topic clusters through a
+`gardener-plan` fence, which the callback parses and filters. Its metadata-only guarantee is
+asserted on the tool table the fake model was *offered* and on the calls it actually made - never
+on the prompt's wording.
+
+Every observation here is public: the plugin catalog row, the plugin's own routes, the job
 record under `.ark/jobs/`, the vault files, the Git history, and the `tools` array the fake model
 was actually offered. Nothing imports the gardener backend.
 
-The gardener ships in `plugins/gardener/` with its Skill in `skills/gardener/`, so these tests
-exercise the real ones - a scratch copy would prove nothing about what a user gets.
+The gardener ships in `plugins/gardener/` with its Skills in `skills/gardener/` and
+`skills/gardener-plan/`, so these tests exercise the real ones - a scratch copy would prove
+nothing about what a user gets.
 """
 
 import hashlib
@@ -159,6 +166,59 @@ def streamed(request: dict) -> str:
 
 def job_ids(jobs_dir) -> list[str]:
     return sorted(path.stem for path in jobs_dir.glob("*.json"))
+
+
+def wait_until(condition, what: str, timeout: float = 90.0) -> None:
+    """Poll a predicate with a monotonic deadline, never a fixed sleep.
+
+    The cold-process trap this avoids: a job record becomes `succeeded` before the finish callback
+    has run, and the fake model's `requests` list is filled by the serving process. Sampling
+    either immediately after a status poll can read a business artifact that has not been written
+    yet - and on a cold interpreter LiteLLM's first call takes seconds. So every assertion here
+    waits on the artifact itself (the parsed clusters, the tool messages) rather than on the job's
+    status.
+    """
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.02)
+
+
+def plan_block(clusters) -> str:
+    """One fenced `gardener-plan` block, the shape the plan Skill pins."""
+    return "```gardener-plan\n" + json.dumps({"clusters": clusters}, ensure_ascii=False, indent=2) + "\n```\n"
+
+
+def tool_calls_made(request: dict) -> list[str]:
+    """Every tool name one model request's transcript shows the model calling."""
+    names = []
+    for message in request.get("messages") or []:
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if isinstance(function.get("name"), str):
+                names.append(function["name"])
+    return names
+
+
+def tool_messages(request: dict) -> list[str]:
+    """Every tool receipt one model request carried - what a tool answered, verbatim."""
+    return [
+        str(message.get("content") or "")
+        for message in request.get("messages") or []
+        if message.get("role") == "tool"
+    ]
+
+
+def submit_plan(http, **body) -> dict:
+    response = http.post("/v1/plugins/gardener/plan", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def confirm(http, **body) -> dict:
+    response = http.post("/v1/plugins/gardener/confirm", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 # --------------------------------------------------------------- the plugin and its setting
@@ -932,3 +992,514 @@ def test_the_deletion_commit_is_one_undo_away_and_appears_in_the_history_page(
     assert content_of(server, [SOURCE_A, SOURCE_B, LINKER]) == before_undo
     assert snapshot != deletion_commit  # the整理 run's snapshot is separate, still in history
 
+
+# ------------------------------------------------------------------ ticket 06: plan, and confirm
+
+#: The vault ticket 06 plans over. Three directories and two tags give the plan prompt real
+#: metadata to carry (titles, directories, tags), and the two excluded notes are what the
+#: visibility rule has to keep out of every cluster: one under `[core] ai_exclude`, one whose own
+#: frontmatter says `ark_ai: false`.
+PLAN_NOTES = f"{NOTES}/甲.md"
+PLAN_OTHER = f"{NOTES}/乙.md"
+PLAN_LOOSE = "学习/丙.md"
+PRIVATE_DIR = "私人/日记.md"
+PRIVATE_NOTE = f"{NOTES}/私密.md"
+
+PLAN_VAULT_FILES = {
+    **VAULT_FILES,
+    PLAN_LOOSE: "---\ntags: [结论, 学习]\n---\n\n# 丙\n\n## 结论\n\n丙的结论。\n",
+    PRIVATE_DIR: "# 日记\n\n## 今天\n\n一行只给自己看的话。\n",
+    PRIVATE_NOTE: "---\nark_ai: false\n---\n\n# 私密\n\n## 秘密\n\n这篇不给 AI 看。\n",
+}
+
+#: The two clusters a vault plan answers with. The first names the two visible sources, the second
+#: names the loose note - so a check for "the clusters render with name/description/notes" has two
+#: rows to compare rather than one.
+PLAN_CLUSTERS = [
+    {"name": "甲乙两篇的实证结论",
+     "description": "两篇都在同一周记了结论，可以合成一篇带出处的实证综述。",
+     "notes": [PLAN_NOTES, PLAN_OTHER]},
+    {"name": "学习笔记的整理",
+     "description": "单独一篇学习记录，够独立成文。",
+     "notes": [PLAN_LOOSE]},
+]
+
+#: What an *excluded* note would look like in a plan answer: the model saw neither, so a cluster
+#: naming one can only have invented it - which is exactly the case the parse step must drop.
+SMUGGLED_CLUSTERS = [
+    {"name": "混进来的私密内容",
+     "description": "这一簇点名了被 AI 排除的笔记。",
+     "notes": [PRIVATE_DIR, PRIVATE_NOTE, PLAN_NOTES]},
+]
+
+#: An answer whose *every* cluster names only hidden notes: nothing survives the parse, so the
+#: plan is unusable rather than merely trimmed.
+HIDDEN_ONLY_CLUSTERS = [
+    {"name": "只有私密内容", "description": "整簇都是被排除的笔记。",
+     "notes": [PRIVATE_DIR, PRIVATE_NOTE]},
+]
+
+
+#: The notes a plan may see, spelled out so the prompt's candidate list can be asserted against
+#: something: the two ticket-04 sources, the loose note, the merge target, and the template
+#: vault's own `note.md`. The two excluded notes are deliberately absent.
+PLAN_VISIBLE = {SOURCE_A, SOURCE_B, PLAN_LOOSE, TARGET, "note.md"}
+
+
+def start_planner(start_serve, fake_model, *, daily: int = 1000000):
+    """The plan tests' vault: the ticket-04 files plus the module's own, `ai_exclude` configured.
+
+    `[core] ai_exclude = ["私人"]` is added to the shared toml, and `tool_disclosure_threshold`
+    stays pinned high for the *metadata-only* assertion: below the threshold every group would be
+    mounted anyway, but a hidden Core group would make "no body-reading tool was offered" true for
+    a progressive-disclosure reason instead of the job's own `exclude_tools` filter.
+
+    The key is prepended, not given its own `[core]` header: `start_serve` already emits
+    `[core]` with the listen address, and TOML refuses a second declaration of the same table.
+    """
+    toml = 'ai_exclude = ["私人"]\n' + gardener_toml(fake_model.api_base, daily=daily)
+    return start_serve(
+        toml=toml, env=ENV, files=PLAN_VAULT_FILES, seed_commit=True
+    )
+
+
+def test_the_topic_box_submits_a_plan_job_whose_answer_becomes_one_cluster(
+    start_serve, fake_model
+):
+    """The topic entry is a `plan` job with `scope: topic` and the text the user typed.
+
+    The answer is one cluster - the topic scope's whole contract - and the record's `result` is
+    the parsed clusters rather than a report, so the same record shape serves both job kinds.
+    """
+    one = [{"name": "关于 Agent 记忆的资料",
+            "description": "库里就是这几篇，够写一篇。",
+            "notes": [PLAN_NOTES, PLAN_OTHER]}]
+    fake_model.script = [reply("库里有三篇相关的。\n\n" + plan_block(one))]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit_plan(http, scope="topic", text="结合库内笔记写一份记忆方向的学习计划")
+        record = wait_plugin_job(http, accepted["id"])
+        listed = http.get("/v1/plugins/gardener/jobs").json()["jobs"]
+
+    assert accepted["scope"] == "topic" and accepted["text"] == "结合库内笔记写一份记忆方向的学习计划"
+    # The job list the page renders from: one plan row, and it is the job just submitted.
+    assert [(row["id"], row["kind"]) for row in listed] == [(accepted["id"], "plan")]
+    assert record["kind"] == "plan"
+    assert record["scope"] == "topic"
+    assert record["text"] == "结合库内笔记写一份记忆方向的学习计划"
+    assert record["clusters"] == one
+    assert record["plan_is_valid"] is True
+    assert record["report"] is None and record["report_is_valid"] is False
+    # The candidate snapshot the prompt carried, and the parse filtered against: every visible
+    # note, and neither excluded one.
+    assert record["candidate_count"] == len(PLAN_VISIBLE)
+    assert record["candidate_count"] == accepted["candidate_count"]
+    # The Skill regulated the run through its own slash line, not through the synthesise one.
+    system_text = str(fake_model.requests[0]["messages"][0].get("content") or "")
+    assert "# 知识园丁：只读元数据，规划主题簇" in system_text
+    assert "## 只读元数据，不读正文" in system_text
+
+
+def test_a_topic_plan_answers_with_exactly_one_cluster(start_serve, fake_model):
+    """The spec pins one cluster for a topic plan: a model that answers three is cut to the first,
+    because the page's whole topic path assumes one confirm button."""
+    three = [
+        {"name": f"簇 {n}", "description": f"第 {n} 簇。", "notes": [PLAN_NOTES]}
+        for n in (1, 2, 3)
+    ]
+    fake_model.script = [reply("给了三簇。\n\n" + plan_block(three))]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit_plan(http, scope="topic", text="整理一下")
+        record = wait_plugin_job(http, accepted["id"])
+
+    assert [cluster["name"] for cluster in record["clusters"]] == ["簇 1"]
+    assert record["plan_is_valid"] is True
+
+
+def test_a_vault_plan_is_offered_metadata_tools_and_nothing_else(start_serve, fake_model):
+    """The spec's hard rule, proved on the wire twice over.
+
+    (1) The tool table: a vault plan is offered exactly Core's two metadata tools plus the agent's
+    own three meta tools. It is *not* offered `read`, `search`, `recall`, `links`, `history`, any
+    write, or any memory/checkpoint tool - that is the job's `exclude_tools`, applied where the
+    schemas are assembled.
+
+    (2) The calls: the fake model is scripted to make a metadata call and then answer, and the
+    transcript of its *second* request shows exactly one tool call, to `outline`. A body-reading
+    call would appear there as a `read`/`search` call, so the assertion is about what the model
+    did, not about what it was told.
+
+    The offered-set assertion is also the drift pin: a Core tool added later joins this set and
+    fails here rather than silently entering a plan's tool table.
+    """
+    fake_model.script = [
+        tool_call("mcp__ark-core__outline", "o1", path=PLAN_NOTES),
+        reply("规划好了。\n\n" + plan_block(PLAN_CLUSTERS)),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit_plan(http, scope="vault")
+        wait_plan = accepted["id"]
+        wait_until(
+            lambda: len(fake_model.requests) >= 2,
+            "the plan job to make its second model call",
+        )
+        record = wait_plugin_job(http, wait_plan)
+
+    first = offered(fake_model.requests[0])
+    metadata = {f"mcp__ark-core__{name}" for name in ("query_notes", "outline")}
+    # `ark_plan` is the working-checklist tool: it touches no vault data, so it stays. The two
+    # *mount* tools do not: `ark_enable_toolset` / `ark_load_skill` could each widen this table to
+    # a group the denylist never named (see `test_a_plan_cannot_mount_a_group_it_was_denied`).
+    meta_tools = {"ark_plan"}
+    assert first == metadata | meta_tools, sorted(first)
+    assert not [name for name in first if "gardener" in name.casefold()]
+
+    # The model's own calls: the outline it was scripted to make, and never a body read.
+    made = [name for request in fake_model.requests for name in tool_calls_made(request)]
+    assert made == ["mcp__ark-core__outline"]
+    for forbidden in ("mcp__ark-core__read", "mcp__ark-core__search", "mcp__ark-core__links"):
+        assert forbidden not in made
+
+    # What `outline` answered is a heading list, not a body: the receipt names the sections only.
+    receipts = tool_messages(fake_model.requests[-1])
+    assert len(receipts) == 1
+    assert "headings" in receipts[0] and "content_hash" in receipts[0]
+    assert "甲的第一条结论" not in receipts[0]
+
+    assert record["scope"] == "vault" and record["text"] is None
+    assert record["clusters"] == PLAN_CLUSTERS
+    # A plan writes nothing: its whole run is metadata, so there is no snapshot to undo.
+    assert record["commit"] is None
+
+
+def test_a_plan_cannot_mount_a_group_it_was_denied(start_serve, fake_model):
+    """The denylist names tools; a *group* is the unit progressive disclosure mounts.
+
+    So excluding `read` by name is not enough on its own: `ark_enable_toolset` (and a Skill's
+    `ark_toolsets`) mount a whole group, and a group is free to hold a tool the list never heard
+    of. The regression this pins was live: a plan that asked for `annotations` got
+    `ark_annotations_list` on its next step, and that tool quotes a note's text back as 原文 -
+    a body read that never passed through `read`.
+
+    Two halves, because the fix has two: the two mount tools are excluded from the table, and
+    `Agent._withheld` refuses any group whose every tool the policy refuses. Asserting both means
+    the guarantee survives a future Core tool that this file's list does not name.
+    """
+    fake_model.script = [
+        tool_call("ark_enable_toolset", "e1", groups=["annotations"]),
+        reply("规划好了。\n\n" + plan_block(PLAN_CLUSTERS)),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit_plan(http, scope="vault")
+        wait_until(lambda: len(fake_model.requests) >= 2,
+                   "the plan job to make its second model call")
+        record = wait_plugin_job(http, accepted["id"])
+
+    # Neither mount tool is offered in the first place.
+    first = offered(fake_model.requests[0])
+    assert "ark_enable_toolset" not in first and "ark_load_skill" not in first
+    # And the call, made anyway by name, was refused rather than honoured: no group appeared.
+    assert "ark_enable_toolset" in tool_calls_made(fake_model.requests[-1])
+    after = offered(fake_model.requests[-1])
+    assert not [name for name in after if "annotation" in name.casefold()], sorted(after)
+    assert after == {f"mcp__ark-core__{name}" for name in ("query_notes", "outline")} | {"ark_plan"}
+
+    receipts = [text for text in tool_messages(fake_model.requests[-1]) if "不可用" in text]
+    assert receipts, "the refused mount left no explanation for the model"
+    assert record["clusters"] == PLAN_CLUSTERS
+
+
+def test_a_group_whose_every_tool_is_denied_is_never_mounted(start_serve, fake_model):
+    """`Agent._withheld`, the engine-side half, with no job and no vault needed.
+
+    A Skill that declares `annotations` would otherwise mount it for a run whose policy refuses
+    both of its tools - the `ark_load_skill` widening path. The run must keep its table and treat
+    the group as unmountable, so a future tool inside a denied group cannot be reached by asking
+    for its group rather than for its name.
+
+    `_withheld` reads exactly three things (the policy, the registry, the trusted contracts), so
+    this stands them up directly instead of booting an agent: the assertion is about the decision,
+    not about how an `Agent` is constructed.
+    """
+    from types import SimpleNamespace
+
+    from ark_agent import annotations_tools
+    from ark_agent.agent import Agent, _local_refs
+    from ark_agent.jobs import job_tool_policy
+    from ark_agent.toolsets import ToolDisclosure, read_published
+    from ark_core import contract
+
+    # `_local_refs` is the exact adapter the agent itself uses for this process's publications.
+    refs = read_published(_local_refs(annotations_tools.published()), prefix="")
+    disclosure = ToolDisclosure()
+    disclosure.register(refs)
+    deny = job_tool_policy(("read", "search", "recall", "ark_annotations_list",
+                            "ark_annotations_resolve"))
+    held = SimpleNamespace(
+        tool_allow=deny,
+        disclosure=disclosure,
+        _contract_meta=lambda name: {"ark": {"side_effect": contract.READ,
+                                             "group": annotations_tools.GROUP}},
+        # `_withheld` asks the policy through `_allowed`; on a namespace the bound method has to
+        # be spelled out, since there is no instance to bind `self` to.
+        _allowed=lambda name, meta: deny(name, meta),
+    )
+    # Every tool of the group is refused, so the group is withheld...
+    assert Agent._withheld(held, annotations_tools.GROUP)
+    # ...and `core` never is: it is always mounted, its withheld members dropped individually.
+    assert not Agent._withheld(held, contract.CORE)
+    # A run with no policy withholds nothing, so ordinary agents are untouched.
+    assert not Agent._withheld(SimpleNamespace(tool_allow=None), annotations_tools.GROUP)
+
+
+def test_the_plan_prompt_carries_metadata_and_never_a_note_body(start_serve, fake_model):
+    """The prompt is the material the plan reasons over, so it must be metadata too.
+
+    The candidate list carries each path, title, directory and tags - and no body line. The check
+    is on the sentences only the bodies contain, so it fails if the prompt ever starts quoting
+    text (which would make the tool-table exclusion pointless: the model would already have it).
+    """
+    fake_model.script = [reply("看完了。\n\n" + plan_block(PLAN_CLUSTERS))]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit_plan(http, scope="vault")
+        wait_until(lambda: plugin_job(http, accepted["id"])["clusters"],
+                   "the vault plan's clusters to land")
+
+    prompt = streamed(fake_model.requests[0])
+    # Metadata that is present: paths, titles, directories, tags.
+    assert PLAN_NOTES in prompt and "## 结论" not in prompt
+    assert "甲 | 笔记" in prompt  # path | title | directory
+    assert "#结论" in prompt
+    # Body text that must not be: the note's own conclusion sentences.
+    for body_text in ("甲的第一条结论", "乙的第一条结论", "丙的结论", "一行只给自己看的话"):
+        assert body_text not in prompt
+    # And the candidate list is the visible set only: neither excluded note is named anywhere in
+    # the prompt, so there is nothing for the model to group them into.
+    for hidden in (PRIVATE_DIR, PRIVATE_NOTE, "私人/", "私密"):
+        assert hidden not in prompt
+
+
+def test_confirming_one_cluster_submits_a_synthesize_with_only_the_checked_paths(
+    start_serve, fake_model
+):
+    """The candidate list's whole point: the user's ticks decide the job's sources.
+
+    The request carries the cluster's notes, the topic text and the checked paths; the job's
+    `input.sources` is exactly the checked ones - an unchecked sibling is not in it, and neither
+    is a path the user never had.
+    """
+    fake_model.script = [
+        reply("规划好了。\n\n" + plan_block(PLAN_CLUSTERS)),
+        tool_call("mcp__ark-core__write", "w1", path=MATURE, content=MATURE_NOTE, mode="create"),
+        reply("整理好了。\n\n" + report_block(REPORT)),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=120) as http:
+        planned = submit_plan(http, scope="topic", text="把这两篇整理一下")
+        wait_until(lambda: plugin_job(http, planned["id"])["clusters"],
+                   "the topic plan's cluster to land")
+        first = plugin_job(http, planned["id"])["clusters"][0]
+        # The user unticks the second note and adds none: the confirmed list is a strict subset.
+        body = {"cluster": first["name"], "text": "把这两篇整理一下", "paths": [first["notes"][0]]}
+        accepted = confirm(http, **body)
+        record = wait_plugin_job(http, accepted["id"])
+
+    assert accepted["cluster"] == first["name"]
+    assert [source["path"] for source in accepted["sources"]] == [first["notes"][0]]
+    assert record["kind"] == "synthesize"
+    assert record["entry"] == "paths"
+    assert [source["path"] for source in record["sources"]] == [first["notes"][0]]
+    assert first["notes"][1] not in [source["path"] for source in record["sources"]]
+    # The topic text and the cluster name reached the prompt, so the mature note is written for
+    # this topic rather than for "some material".
+    prompt = streamed(fake_model.requests[-1])
+    assert "把这两篇整理一下" in prompt and first["name"] in prompt
+    assert record["report_is_valid"] is True
+
+
+def test_confirming_two_clusters_submits_two_independent_jobs(start_serve, fake_model):
+    """Several confirmed clusters are several runs: one `synthesize` each, with their own sources.
+
+    The spec's "每个确认的簇各自提交一个 synthesize 作业" - so the assertion is on the job list
+    showing one more synthesise per confirmation, and on each record's sources belonging to the
+    cluster it was confirmed from.
+    """
+    second_report = {
+        "created": [{"path": f"{FOLDER}学习笔记的整理.md", "sources": [PLAN_LOOSE]}],
+        "modified": [], "deletions": [],
+    }
+    fake_model.script = [
+        reply("规划好了。\n\n" + plan_block(PLAN_CLUSTERS)),
+        reply("写第一篇。\n\n" + report_block(REPORT)),
+        reply("写第二篇。\n\n" + report_block(second_report)),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=120) as http:
+        planned = submit_plan(http, scope="vault")
+        wait_until(lambda: len(plugin_job(http, planned["id"])["clusters"]) == 2,
+                   "the vault plan's two clusters to land")
+        clusters = plugin_job(http, planned["id"])["clusters"]
+        ids = [
+            confirm(http, cluster=cluster["name"], paths=cluster["notes"])["id"]
+            for cluster in clusters
+        ]
+        records = [wait_plugin_job(http, job_id) for job_id in ids]
+        listed = http.get("/v1/plugins/gardener/jobs").json()["jobs"]
+
+    assert [record["kind"] for record in records] == ["synthesize", "synthesize"]
+    assert [[source["path"] for source in record["sources"]] for record in records] == [
+        cluster["notes"] for cluster in clusters
+    ]
+    assert records[0]["report"]["created"][0]["path"] == MATURE
+    assert records[1]["report"]["created"][0]["path"] == f"{FOLDER}学习笔记的整理.md"
+    # Two confirmations, two new jobs: the plan plus these two, and nothing merged.
+    assert len({record["id"] for record in records}) == 2
+    assert sorted(row["id"] for row in listed) == sorted([planned["id"], *ids])
+
+
+def test_a_cluster_may_only_be_confirmed_with_notes_the_ai_may_see(start_serve, fake_model):
+    """The confirm route re-resolves every path, so a hand-edited request cannot smuggle one in.
+
+    The plan's parse step already drops a hidden path from the answer; this is the other direction
+    - the user (or the page) naming one directly - and the same rule has to hold, because the
+    `synthesize` job's sources are read for real.
+    """
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        for path in (PRIVATE_DIR, PRIVATE_NOTE):
+            refused = http.post("/v1/plugins/gardener/confirm",
+                                json={"cluster": "混进来的", "paths": [path]})
+            assert refused.status_code == 400, (path, refused.text)
+            assert "AI 排除" in refused.json()["error"]
+
+    assert not job_ids(server.vault / ".ark" / "jobs")
+
+
+def test_a_plan_naming_an_excluded_note_keeps_only_the_visible_candidates(
+    start_serve, fake_model
+):
+    """`解析时再过滤一次`: the model cannot reintroduce a hidden note by writing its path.
+
+    One cluster names both excluded notes plus a visible one. The parse keeps the cluster (the
+    visible candidate is real work) but drops the two the AI may not see, so neither the record's
+    `clusters` nor the stored `result` carries one. A cluster left with nothing is dropped
+    entirely - which is what the second scripted answer shows: every cluster names only hidden
+    notes, so the plan is unusable and the page sees raw text with no confirm path.
+    """
+    mixed = [
+        {"name": "混进来的私密内容", "description": "点名了被排除的笔记。",
+         "notes": [PRIVATE_DIR, PRIVATE_NOTE, PLAN_NOTES]},
+        {"name": "另一簇", "description": "只有可见的那一篇。", "notes": [PLAN_OTHER]},
+    ]
+    fake_model.script = [
+        reply("看完了。\n\n" + plan_block(mixed)),
+        reply("只有私密内容。\n\n" + plan_block(HIDDEN_ONLY_CLUSTERS)),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=120) as http:
+        accepted = submit_plan(http, scope="vault")
+        record = wait_plugin_job(http, accepted["id"])
+        hidden_only = submit_plan(http, scope="vault")
+        unusable = wait_plugin_job(http, hidden_only["id"])
+
+    assert [cluster["notes"] for cluster in record["clusters"]] == [[PLAN_NOTES], [PLAN_OTHER]]
+    # The clusters and the stored `result` exclude them; only the model's own raw answer may still
+    # mention them, because the page shows that text verbatim when a plan is unusable.
+    assert PRIVATE_DIR not in json.dumps(record["clusters"], ensure_ascii=False)
+    assert PRIVATE_NOTE not in json.dumps(record["clusters"], ensure_ascii=False)
+    stored = json.loads(
+        (server.vault / ".ark" / "jobs" / f"{record['id']}.json").read_text(encoding="utf-8")
+    )
+    assert stored["result"] == {"clusters": record["clusters"]}
+    assert PRIVATE_DIR not in json.dumps(stored["result"], ensure_ascii=False)
+    # Nothing visible survived, so the whole answer is unusable: raw text, no clusters.
+    assert unusable["clusters"] == []
+    assert unusable["plan_is_valid"] is False
+    assert "只有私密内容" in unusable["result_text"]
+    # The one thing the page must not do with that raw text is act on it: no cluster, no paths.
+    assert PRIVATE_DIR not in json.dumps(unusable["clusters"], ensure_ascii=False)
+
+
+def test_a_malformed_plan_is_not_a_plan_and_keeps_the_raw_answer(start_serve, fake_model):
+    """A fence that is not JSON, a missing `clusters` key, and a cluster with the wrong fields are
+    all refused - the job still succeeds, `result` stays empty, and the page can show the text."""
+    fake_model.script = [
+        reply("第一版。\n\n```gardener-plan\nnot json at all\n```\n"),
+        reply("第二版。\n\n```gardener-plan\n" + json.dumps({"topics": []}) + "\n```\n"),
+        reply("第三版。\n\n```gardener-plan\n" + json.dumps(
+            {"clusters": [{"name": "只有名字"}]}, ensure_ascii=False) + "\n```\n"),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=120) as http:
+        broken = wait_plugin_job(http, submit_plan(http, scope="vault")["id"])
+        wrong_key = wait_plugin_job(http, submit_plan(http, scope="vault")["id"])
+        wrong_fields = wait_plugin_job(http, submit_plan(http, scope="vault")["id"])
+
+    for record in (broken, wrong_key, wrong_fields):
+        assert record["status"] == "succeeded"
+        assert record["clusters"] == []
+        assert record["plan_is_valid"] is False
+    assert broken["result_text"].startswith("第一版。")
+    assert wrong_fields["result_text"].startswith("第三版。")
+    # The record's own `result` is empty too, so nothing downstream can read a partial plan.
+    for record in (broken, wrong_key, wrong_fields):
+        assert json.loads(
+            (server.vault / ".ark" / "jobs" / f"{record['id']}.json").read_text(encoding="utf-8")
+        )["result"] is None
+
+
+def test_a_confirmed_plan_and_a_confirmed_cluster_share_one_finish_parse(start_serve, fake_model):
+    """Both job kinds are parsed by the one durable callback, and each keeps its own shape.
+
+    The engine registers exactly one handler per plugin, so the callback has to read the record's
+    `kind` and pick the fence. A plan's `result` is clusters; a synthesise's is a report - and the
+    plan job's `result` must not be read as a (broken) report, nor the other way round.
+    """
+    fake_model.script = [
+        reply("规划好了。\n\n" + plan_block(PLAN_CLUSTERS[:1])),
+        reply("整理好了。\n\n" + report_block(REPORT)),
+    ]
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=120) as http:
+        planned = wait_plugin_job(http, submit_plan(http, scope="topic", text="整理")["id"])
+        confirmed = wait_plugin_job(
+            http, confirm(http, cluster="甲乙两篇的实证结论",
+                          text="整理", paths=[PLAN_NOTES, PLAN_OTHER])["id"]
+        )
+
+    plan_stored = json.loads(
+        (server.vault / ".ark" / "jobs" / f"{planned['id']}.json").read_text(encoding="utf-8")
+    )
+    report_stored = json.loads(
+        (server.vault / ".ark" / "jobs" / f"{confirmed['id']}.json").read_text(encoding="utf-8")
+    )
+    assert plan_stored["result"] == {"clusters": PLAN_CLUSTERS[:1]}
+    assert report_stored["result"] == REPORT
+
+
+def test_the_plan_routes_refuse_what_they_cannot_do(start_serve, fake_model):
+    """Every refusal is a 400 before a record exists: an unknown scope, a topic with no text, an
+    empty confirmed list, and a cluster name that is blank."""
+    server = start_planner(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        cases = {
+            "unknown scope": ("/plan", {"scope": "everything"}),
+            "empty topic": ("/plan", {"scope": "topic", "text": "   "}),
+            "no cluster name": ("/confirm", {"paths": [PLAN_NOTES]}),
+            "blank cluster name": ("/confirm", {"cluster": "  ", "paths": [PLAN_NOTES]}),
+            "no paths": ("/confirm", {"cluster": "一簇"}),
+            "missing path": ("/confirm", {"cluster": "一簇", "paths": ["没有/这篇.md"]}),
+        }
+        reasons = {}
+        for name, (route, body) in cases.items():
+            response = http.post(f"/v1/plugins/gardener{route}", json=body)
+            assert response.status_code == 400, (name, response.status_code, response.text)
+            reasons[name] = response.json()["error"]
+
+    assert not job_ids(server.vault / ".ark" / "jobs")
+    assert "没有/这篇.md" in reasons["missing path"]
+    assert all(reasons.values())

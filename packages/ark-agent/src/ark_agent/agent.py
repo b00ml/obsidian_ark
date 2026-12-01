@@ -479,14 +479,37 @@ class Agent:
         name, body = found
         self._mount_skill(name, body)
 
+    def _withheld(self, group: str) -> bool:
+        """Whether this run's policy withholds *every* tool of `group`, so mounting it offers nothing.
+
+        A group is the unit progressive disclosure mounts, and the unit `tool_allow` cannot see: a
+        job's denylist names tools, so a run that withheld `read` by name still has a `core` group
+        that "mounts" - the schemas are filtered out one by one at the tool table's exit, which
+        already works. What does *not* work by name alone is the reverse move: `ark_enable_toolset`
+        or a Skill's `ark_toolsets` declaring a group the run never listed, whose tools the denylist
+        therefore never named (`annotations` is the live case - it quotes note text back as 原文).
+        Mounting it would put a withheld-capable tool in front of the model, so a group whose tools
+        are all refused is not activated at all and reads as unknown to the caller.
+
+        `core` is never treated this way: it is always mounted, and its withheld members are
+        already dropped one by one by `_filtered_by_policy`.
+        """
+        if self.tool_allow is None or group == contract.CORE:
+            return False
+        tools = self.disclosure.tools_in(group)
+        return bool(tools) and not any(
+            self._allowed(ref.name, self._contract_meta(ref.name)) for ref in tools
+        )
+
     def _activate(self, groups: list[str]) -> tuple[list[str], list[str]]:
         """Mount `groups` for this session and remember the request, so a later turn mounts them too.
 
         The request is recorded even when the group is not published (yet): a slash Skill is mounted
         before the tools are listed, and its declared groups can only be resolved afterwards.
         """
-        self.requested_groups += [group for group in groups if group not in self.requested_groups]
-        activated, unknown = self.disclosure.activate(groups)
+        mounted = [group for group in groups if not self._withheld(group)]
+        self.requested_groups += [group for group in mounted if group not in self.requested_groups]
+        activated, unknown = self.disclosure.activate(mounted)
         self._refresh_tool_groups()
         return activated, unknown
 

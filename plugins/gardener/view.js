@@ -143,6 +143,18 @@ button.ark-gardener-rerun{flex:none;border:1px solid var(--ark-border);backgroun
 button.ark-gardener-rerun:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
 button.ark-gardener-rerun:disabled{opacity:.6;cursor:default}
 button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-color:var(--ark-border)}
+
+/* ------- ticket 06: the plan section -------
+   No new bordered box: the plan section groups by whitespace and type weight (DESIGN.md §1), and
+   each cluster's note list reuses .ark-gardener-sources, which stays the page's one bordered list.
+   The add-note row reuses .ark-gardener-input, so nothing here invents a control. */
+.ark-gardener-plan{display:flex;flex-direction:column;gap:var(--ark-space-2)}
+.ark-gardener-plan-head{display:flex;align-items:baseline;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-gardener-clusters{display:flex;flex-direction:column;gap:var(--ark-space-3)}
+.ark-gardener-cluster{display:flex;flex-direction:column;gap:var(--ark-space-1);min-width:0}
+.ark-gardener-cluster-name{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text)}
+.ark-gardener-cluster-desc{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+.ark-gardener-cluster-actions{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
 `;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -185,7 +197,8 @@ function materialLine(job) {
   if (job.entry === 'folder') return `目录 ${job.material || '—'}`;
   if (job.entry === 'tag') return `标签 ${job.material || '—'}`;
   if (job.entry === 'paths') return `手动多选 ${job.source_count} 篇`;
-  return job.kind === 'plan' ? '规划' : '整理';
+  if (job.kind === 'plan') return job.scope === 'topic' ? '主题规划' : '全库规划';
+  return '整理';
 }
 
 /** The subject line: what to sort, or which note it was merged into. */
@@ -251,10 +264,16 @@ export function setup(ctx) {
       let jobs = [];
       let folder = '整理/';
       let entry = 'folder';
-      let picked = null;          // the selected job id whose report is open
+      let picked = null;          // the selected job id whose report (or plan) is open
       let candidates = [];        // the hand-picked list's rows, from the notes endpoint
       let pollTimer = null;
       const chosen = new Set();   // paths ticked in the manual multi-select
+      // Ticket 06's cluster edits, keyed by `<plan job id>:<cluster index>`: the paths the user
+      // unticked and the paths they added. Kept here rather than in the DOM so a poll re-render
+      // cannot silently undo an edit - the plan record is immutable, the user's decision is not.
+      const clusterDrops = new Map();   // key -> Set of dropped paths
+      const clusterAdds = new Map();    // key -> array of added paths
+      const discarded = new Set();      // keys the user threw away
 
       /* --------------------------------------------------------------- header -- */
       const head = el('div', 'ark-gardener-head');
@@ -332,7 +351,24 @@ export function setup(ctx) {
       const problem = el('p', 'ark-gardener-problem');
       actions.append(run, problem);
 
-      form.append(entries, folderPanel, tagPanel, pathsPanel, targetField, actions);
+      // Ticket 06's entry: one topic box plus the vault-plan button, in the same form as the three
+      // material entries because it is the other way to name what to work on. The seam ticket 04
+      // left beside `reportSection` is where this lands.
+      const planField = el('div', 'ark-gardener-field');
+      const planRow = el('div', 'ark-gardener-row');
+      const planLabel = el('label', 'ark-gardener-label', '主题 / 任务 / 问题');
+      const planInput = el('input', 'ark-gardener-input');
+      planInput.type = 'text';
+      planInput.placeholder = '把最近一周采集的内容整合一下';
+      planLabel.htmlFor = 'ark-gardener-plan-text';
+      planInput.id = 'ark-gardener-plan-text';
+      const planRun = btn('ark-gardener-btn ark-gardener-plan-run', '规划');
+      const planVault = btn('ark-gardener-btn ark-gardener-plan-vault', '全库规划');
+      planRow.append(planLabel, planInput, planRun, planVault);
+      planField.append(planRow, el('p', 'ark-gardener-hint',
+        '先只读标题、目录、标签与标题大纲，列出主题簇；确认某一簇之后才开始整理。'));
+
+      form.append(entries, folderPanel, tagPanel, pathsPanel, targetField, planField, actions);
 
       /* -------------------------------------------------------------- jobs -- */
       const jobsSection = el('section', 'ark-gardener-jobs');
@@ -347,10 +383,21 @@ export function setup(ctx) {
       const reportSection = el('section', 'ark-gardener-report');
       // Ticket 05's deletion renders are appended below as their own functions (renderDeletions,
       // renderInvalidReport); `renderReport` calls them from its two branches and owns no deletion
-      // markup itself. Seam for ticket 06: topic/vault-plan entries and cluster confirmation
-      // belong above, beside the three material entries.
+      // markup itself.
 
-      container.append(style, head, form, jobsSection, reportSection);
+      // Ticket 06's own region, appended after the report and rendered by `renderPlan` alone.
+      // Kept as a separate section on purpose: a plan is not a report, and a page that mixed the
+      // two would show a cluster list above a synthesise report with nothing saying which is
+      // which. This is the one region ticket 06 adds; nothing above it is restructured.
+      const planSection = el('section', 'ark-gardener-plan');
+      const planHead = el('div', 'ark-gardener-plan-head');
+      const planTitle = el('h3', 'ark-gardener-report-title', '主题规划');
+      const planMeta = el('p', 'ark-gardener-report-meta');
+      planHead.append(planTitle, planMeta);
+      const clustersBox = el('div', 'ark-gardener-clusters');
+      planSection.append(planHead, clustersBox);
+
+      container.append(style, head, form, jobsSection, reportSection, planSection);
 
       /* ------------------------------------------------------------ render -- */
       function renderEntryPanels() {
@@ -419,7 +466,9 @@ export function setup(ctx) {
           const status = el('span', `ark-gardener-status ark-gardener-status-${job.status}`,
             STATUS_TEXT[job.status] || job.status);
           row.append(main, status);
-          row.onclick = () => { picked = job.id; renderJobs(); renderReport(); };
+          // Selecting a row repaints all three regions: the report (05/07), the plan (06), and
+          // the list itself. A plan row must not leave a stale synthesise report painted above it.
+          row.onclick = () => { picked = job.id; renderJobs(); renderReport(); renderPlan(); };
           const wrapper = el('div', 'ark-gardener-job-row');
           wrapper.append(row);
           if (canRerun(job)) wrapper.append(rerunButton(job));
@@ -479,6 +528,13 @@ export function setup(ctx) {
         const job = jobs.find(item => item.id === picked);
         if (!job) {
           reportSection.append(el('p', 'ark-gardener-empty', '这个作业已不在列表里。'));
+          return;
+        }
+        if (job.kind === 'plan') {
+          // A plan has no report; its clusters are in the plan section below. Saying so here is
+          // the honest answer, and it keeps the report pane from reading a plan's raw text as an
+          // unusable report.
+          reportSection.append(el('p', 'ark-gardener-empty', '这是一个规划作业，主题簇在下方的「主题规划」里。'));
           return;
         }
         const reportHead = el('div', 'ark-gardener-report-head');
@@ -618,6 +674,182 @@ export function setup(ctx) {
         return wrap;
       }
 
+      /* ------------------------------------------------------- ticket 06: plan -- */
+      // The plan section has its own renderer and its own container. It reads the same `jobs`
+      // array; it never touches reportSection, jobsSection or the form's own state.
+
+      /** The plan job this section shows: the picked one when it is a plan, else the newest. */
+      function visiblePlan() {
+        const current = picked ? jobs.find(item => item.id === picked) : null;
+        if (current && current.kind === 'plan') return current;
+        return jobs.find(item => item.kind === 'plan') || null;
+      }
+
+      function clusterKey(jobId, index) {
+        return `${jobId}:${index}`;
+      }
+
+      /** A cluster's notes after the user's edits: the plan's list, minus drops, plus adds. */
+      function clusterNotes(job, cluster, index) {
+        const key = clusterKey(job.id, index);
+        const dropped = clusterDrops.get(key) || new Set();
+        const added = clusterAdds.get(key) || [];
+        const kept = (cluster.notes || []).filter(path => !dropped.has(path));
+        for (const path of added) if (!kept.includes(path)) kept.push(path);
+        return kept;
+      }
+
+      function notePick(path, checked, onToggle) {
+        const row = el('label', 'ark-gardener-source');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = checked;
+        box.onchange = () => onToggle(box.checked);
+        const title = el('span', 'ark-gardener-source-path', path);
+        row.append(box, title);
+        return row;
+      }
+
+      function renderCluster(job, cluster, index) {
+        const key = clusterKey(job.id, index);
+        const wrap = el('div', 'ark-gardener-cluster');
+        wrap.dataset.cluster = String(index);
+        wrap.append(
+          el('h4', 'ark-gardener-cluster-name', cluster.name),
+          el('p', 'ark-gardener-cluster-desc', cluster.description),
+        );
+
+        // The candidate list: a real checkbox per note, so the user can drop one by unticking it.
+        const list = el('div', 'ark-gardener-sources');
+        const drawn = clusterNotes(job, cluster, index);
+        for (const path of drawn) {
+          list.append(notePick(path, !(clusterDrops.get(key) || new Set()).has(path), checked => {
+            const dropped = clusterDrops.get(key) || new Set();
+            if (checked) dropped.delete(path);
+            else dropped.add(path);
+            clusterDrops.set(key, dropped);
+            // The added list may hold this path too; a re-tick must not double it.
+            const added = (clusterAdds.get(key) || []).filter(item => item !== path);
+            clusterAdds.set(key, added);
+            renderPlan();
+          }));
+        }
+        if (!drawn.length) {
+          list.append(el('p', 'ark-gardener-empty', '这一簇已经没有笔记了，取消勾选的可以重新勾上。'));
+        }
+        wrap.append(list);
+
+        // Adding a note: a path the plan left out. It is a plain text field because the page has
+        // no vault picker of its own, and the server re-resolves the path anyway (an unknown or
+        // AI-excluded one is refused with its own reason).
+        const addRow = el('div', 'ark-gardener-row');
+        const addInput = el('input', 'ark-gardener-input');
+        addInput.type = 'text';
+        addInput.placeholder = '补充一篇笔记的路径';
+        const addButton = btn('ark-gardener-btn ark-gardener-cluster-add', '添加');
+        addButton.onclick = () => {
+          const path = addInput.value.trim();
+          if (!path) return;
+          const added = clusterAdds.get(key) || [];
+          if (!added.includes(path)) added.push(path);
+          clusterAdds.set(key, added);
+          addInput.value = '';
+          renderPlan();
+        };
+        addRow.append(addInput, addButton);
+        wrap.append(addRow);
+
+        const row = el('div', 'ark-gardener-cluster-actions');
+        // DESIGN.md §2: the page's one accent belongs to 开始整理, so a per-cluster 确认 is a
+        // plain button. A list of N accent buttons would spend the 10% on a repeated affordance
+        // and leave the form's primary action indistinguishable.
+        const keep = btn('ark-gardener-btn ark-gardener-cluster-keep', '确认');
+        keep.onclick = () => { void confirmCluster(job, cluster, index, keep); };
+        const drop = btn('ark-gardener-btn ark-gardener-ghost ark-gardener-cluster-drop', '丢弃');
+        drop.onclick = () => { discarded.add(key); renderPlan(); };
+        const problem = el('p', 'ark-gardener-problem ark-gardener-cluster-problem');
+        row.append(keep, drop, problem);
+        wrap.append(row);
+        return wrap;
+      }
+
+      async function confirmCluster(job, cluster, index, button) {
+        const key = clusterKey(job.id, index);
+        const paths = clusterNotes(job, cluster, index);
+        const problem = clustersBox.querySelector(
+          `.ark-gardener-cluster[data-cluster="${index}"] .ark-gardener-cluster-problem`,
+        );
+        if (!paths.length) {
+          if (problem) problem.textContent = '这一簇没有勾选任何笔记。';
+          return;
+        }
+        button.disabled = true;
+        if (problem) problem.textContent = '';
+        try {
+          const accepted = await ctx.request('/confirm', {
+            method: 'POST',
+            headers: JSON_HEADERS,
+            body: JSON.stringify({
+              cluster: cluster.name,
+              text: job.text || null,
+              paths,
+            }),
+          });
+          if (disposed) return;
+          discarded.add(key);  // confirmed: the cluster is no longer pending
+          picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
+          await load();
+        } catch (error) {
+          // The server's own reason, on this cluster's own row: an excluded or vanished path.
+          if (!disposed && problem) problem.textContent = `提交失败：${error.message}`;
+        } finally {
+          if (!disposed) button.disabled = false;
+        }
+      }
+
+      function renderPlan() {
+        clustersBox.replaceChildren();
+        planMeta.textContent = '';
+        const job = visiblePlan();
+        if (!job) {
+          clustersBox.append(el('p', 'ark-gardener-empty', '还没有规划作业。'));
+          return;
+        }
+        const where = job.scope === 'topic' ? `主题 · ${job.text || '—'}` : '全库';
+        planMeta.textContent = `${STATUS_TEXT[job.status] || job.status} · ${where}`;
+        if (job.status === 'queued' || job.status === 'running') {
+          clustersBox.append(el('p', 'ark-gardener-progress',
+            job.status === 'queued'
+              ? '规划已排队，轮到时开始。'
+              : '正在读元数据、分组，规划不写任何笔记。'));
+          return;
+        }
+        if (job.status === 'failed' || job.status === 'interrupted') {
+          clustersBox.append(el('p', 'ark-gardener-failed', job.error || '作业失败，没有原因记录。'));
+          if (job.result_text) clustersBox.append(el('p', 'ark-gardener-raw', job.result_text));
+          return;
+        }
+        if (!job.plan_is_valid) {
+          // Ticket 06's hard rule: an unusable plan means **no confirm path at all** - not a
+          // disabled button, not a disabled checkbox. The raw answer stays readable.
+          clustersBox.append(el('p', 'ark-gardener-invalid', '规划格式无效，没有可确认的主题簇'));
+          if (job.result_text) clustersBox.append(el('p', 'ark-gardener-raw', job.result_text));
+          return;
+        }
+        const clusters = Array.isArray(job.clusters) ? job.clusters : [];
+        const live = clusters
+          .map((cluster, index) => ({ cluster, index }))
+          .filter(item => !discarded.has(clusterKey(job.id, item.index)));
+        if (!live.length) {
+          clustersBox.append(el('p', 'ark-gardener-empty',
+            clusters.length ? '这一轮的簇都已确认或丢弃。' : '这次规划没有给出主题簇。'));
+          return;
+        }
+        for (const { cluster, index } of live) {
+          clustersBox.append(renderCluster(job, cluster, index));
+        }
+      }
+
       /* ------------------------------------------------------------ loading -- */
       async function load() {
         try {
@@ -628,6 +860,7 @@ export function setup(ctx) {
           folderNote.textContent = `成熟笔记文件夹：${folder}`;
           renderJobs();
           renderReport();
+          renderPlan();
           schedulePoll();
         } catch (error) {
           if (!disposed) problem.textContent = `作业列表读取失败：${error.message}`;
@@ -686,14 +919,45 @@ export function setup(ctx) {
         }
       }
 
+      async function submitPlan(scope) {
+        problem.textContent = '';
+        const text = planInput.value.trim();
+        if (scope === 'topic' && !text) {
+          problem.textContent = '先写一个主题 / 任务 / 问题。';
+          return;
+        }
+        const buttons = scope === 'topic' ? [planRun] : [planVault];
+        for (const button of buttons) button.disabled = true;
+        try {
+          const accepted = await ctx.request('/plan', {
+            method: 'POST',
+            headers: JSON_HEADERS,
+            body: JSON.stringify(scope === 'topic' ? { scope, text } : { scope }),
+          });
+          if (disposed) return;
+          picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
+          await load();
+        } catch (error) {
+          // The server's own reason: an empty vault, or a topic with no text.
+          if (!disposed) problem.textContent = `规划提交失败：${error.message}`;
+        } finally {
+          if (!disposed) for (const button of buttons) button.disabled = false;
+        }
+      }
+
       run.onclick = () => { void submit(); };
       refresh.onclick = () => { void load(); };
       pathsLoad.onclick = () => { void loadCandidates(); };
+      planRun.onclick = () => { void submitPlan('topic'); };
+      planVault.onclick = () => { void submitPlan('vault'); };
       for (const input of [folderInput, tagInput, targetInput]) {
         input.onkeydown = event => {
           if (event.key === 'Enter') { event.preventDefault(); void submit(); }
         };
       }
+      planInput.onkeydown = event => {
+        if (event.key === 'Enter') { event.preventDefault(); void submitPlan('topic'); }
+      };
 
       /** Open one job's report by id, from a routed notification. */
       function revealJob(jobId) {
@@ -711,6 +975,7 @@ export function setup(ctx) {
 
       renderEntryPanels();
       renderCandidates();
+      renderPlan();
       void load();
 
       return () => {
@@ -721,6 +986,9 @@ export function setup(ctx) {
         run.onclick = null;
         refresh.onclick = null;
         pathsLoad.onclick = null;
+        planRun.onclick = null;
+        planVault.onclick = null;
+        planInput.onkeydown = null;
         for (const input of [folderInput, tagInput, targetInput]) input.onkeydown = null;
         for (const button of Object.values(entryButtons)) button.onclick = null;
         container.classList.remove('ark-gardener-view');
