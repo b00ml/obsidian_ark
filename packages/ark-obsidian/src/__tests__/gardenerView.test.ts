@@ -1188,6 +1188,62 @@ describe('the gardener workbench deletion suggestions', () => {
       .toEqual(['笔记/甲.md', '整理/甲乙两篇的实证结论.md']);
   });
 
+  it('keeps the ticked deletion rows across a poll, so a refresh cannot undo a decision', async () => {
+    // Story 34: 删除始终是我的决定. The tick is a safety decision, so a background repaint must not
+    // silently discard it - the exact failure the file already avoids for cluster edits
+    // (`clusterDrops` / `clusterAdds` keep the user's edit outside the DOM for this reason).
+    // The bug: the checkboxes lived in a Map local to one `renderDeletions` call, and the 4 s poll
+    // re-runs `renderReport()` whenever any job is queued/running.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // A second job is queued, which is what arms the poll while the report is open.
+    const queuedElsewhere = { ...running, id: 'job-queued', status: 'queued', started_at: null };
+    let loads = 0;
+    const h = harness(async url => {
+      if (url.endsWith('/jobs')) {
+        loads += 1;
+        // The report job's record is unchanged by the poll: only its re-render is the hazard.
+        return new Response(JSON.stringify({
+          folder: '整理/', jobs: [withDeletions, executed, queuedElsewhere],
+        }));
+      }
+      throw Error(url);
+    });
+    const container = await mounted(h);
+    click(jobRows(container)[0]);
+    await vi.waitFor(() => expect(container.querySelector('.ark-gardener-deletions')).not.toBeNull());
+
+    const boxesNow = () => [...container.querySelectorAll('.ark-gardener-deletions input[type="checkbox"]')] as HTMLInputElement[];
+    boxesNow()[0]!.click();
+    const beforePoll = {
+      ticked: boxesNow().map(box => box.checked),
+      executeEnabled: !(container.querySelector('.ark-gardener-delete-run') as HTMLButtonElement).disabled,
+    };
+    expect(beforePoll).toEqual({ ticked: [true, false], executeEnabled: true });
+
+    // Let the 4 s poll fire and land.
+    const paneBefore = container.querySelector('.ark-gardener-deletions');
+    const loadsBefore = loads;
+    vi.advanceTimersByTime(4000);
+    await vi.waitFor(() => expect(loads).toBeGreaterThan(loadsBefore));
+    await vi.waitFor(() =>
+      expect(container.querySelector('.ark-gardener-deletions')).not.toBe(paneBefore));
+
+    expect(saveResult('gardener-view-deletion-tick-survives-poll', {
+      beforePoll,
+      // The pane is a *fresh* node after the poll, so these are the re-created checkboxes.
+      afterPoll: {
+        ticked: boxesNow().map(box => box.checked),
+        executeEnabled: !(container.querySelector('.ark-gardener-delete-run') as HTMLButtonElement).disabled,
+      },
+      // Proof the assertion is about a real repaint and not a no-op: the pane node was replaced.
+      paneRebuilt: container.querySelector('.ark-gardener-deletions') !== paneBefore,
+    })).toEqual({
+      beforePoll: { ticked: [true, false], executeEnabled: true },
+      afterPoll: { ticked: [true, false], executeEnabled: true },
+      paneRebuilt: true,
+    });
+  });
+
   it('a report with no suggestions says so instead of showing an empty execute row', async () => {
     const h = harness(served(library));
     const container = await openReport(h, 1);

@@ -285,6 +285,12 @@ export function setup(ctx) {
       const clusterDrops = new Map();   // key -> Set of dropped paths
       const clusterAdds = new Map();    // key -> array of added paths
       const discarded = new Set();      // keys the user threw away
+      // Ticket 05's deletion ticks, keyed by `<job id>` -> Set of ticked paths. Kept here for the
+      // same reason as the cluster edits above, and more urgently: 删除始终是我的决定 (story 34),
+      // so a poll repaint that silently cleared a tick would put a real deletion one click away
+      // from a decision the user had already made. `executed` jobs drop their key (the rows become
+      // facts, and the outcome text replaces the checkboxes).
+      const tickedDeletions = new Map();
 
       /* --------------------------------------------------------------- header -- */
       const head = el('div', 'ark-gardener-head');
@@ -627,6 +633,19 @@ export function setup(ctx) {
           wrap.append(el('p', 'ark-gardener-empty', '这次整理没有删除建议。'));
           return wrap;
         }
+        // The user's ticks outlive this render: they live in `tickedDeletions`, so a poll that
+        // repaints the pane re-creates the checkboxes from the record rather than from the DOM.
+        // Intersected with this run's own suggestions so a stale key cannot tick a row that is
+        // gone, and dropped once an execution is on record (the rows are facts by then).
+        const paths = rows.map(row => row.path);
+        if (executed) {
+          tickedDeletions.delete(job.id);
+        } else {
+          const kept = new Set([...(tickedDeletions.get(job.id) || new Set())].filter(path => paths.includes(path)));
+          if (kept.size) tickedDeletions.set(job.id, kept);
+          else tickedDeletions.delete(job.id);
+        }
+        const ticked = () => tickedDeletions.get(job.id) || new Set();
         const boxes = new Map();
         for (const row of rows) {
           const entry = el('div', 'ark-gardener-deletion');
@@ -637,6 +656,7 @@ export function setup(ctx) {
           } else {
             const box = el('input', 'ark-gardener-deletion-pick');
             box.type = 'checkbox';
+            box.checked = ticked().has(row.path);
             box.setAttribute('aria-label', `删除 ${row.path}`);
             boxes.set(row.path, box);
             entry.append(box);
@@ -659,12 +679,22 @@ export function setup(ctx) {
         const actions = el('div', 'ark-gardener-actions');
         const run = btn('ark-gardener-btn ark-gardener-delete-run', '执行删除');
         const problem = el('p', 'ark-gardener-problem');
-        const chosenPaths = () => [...boxes.entries()].filter(([, box]) => box.checked).map(([path]) => path);
+        const chosenPaths = () => paths.filter(path => ticked().has(path));
         const sync = () => { run.disabled = chosenPaths().length === 0; };
         for (const [path, box] of boxes) {
-          box.onchange = () => { box.dataset.path = path; sync(); };
+          box.onchange = () => {
+            // The Set is the state; the checkbox only reflects it. `dataset.path` is for the
+            // tests and for a reader of the DOM, not the source of truth.
+            const next = new Set(ticked());
+            if (box.checked) next.add(path);
+            else next.delete(path);
+            if (next.size) tickedDeletions.set(job.id, next);
+            else tickedDeletions.delete(job.id);
+            box.dataset.path = path;
+            sync();
+          };
         }
-        run.disabled = true;
+        run.disabled = chosenPaths().length === 0;
         run.onclick = () => {
           const selected = chosenPaths();
           if (!selected.length) return;
