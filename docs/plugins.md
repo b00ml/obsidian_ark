@@ -135,6 +135,8 @@ patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：�
 - `ctx.jobs`：提交与查询后台异步作业（ADR 0007），见下节。
 - `ctx.clock()`：宿主当前时刻（调度与到期判定统一取它）。
 
+前端视图（`view.js`）不能 import 任何东西：它按原样以 Blob URL 加载，样式靠自己注入 `<style>`。所有 `--ark-*` 设计 token（`--ark-space-*`、`--ark-text-*`、`--ark-radius*`、`--ark-motion`）由 Obsidian 壳的 `styles.css` 在页面根上定义，插件视图只负责消费——不要在视图里写死色值、字号或间距，也不要指望没有壳的时候它们还在（`packages/ark-ui/src/tokens.css` 只定义颜色）。
+
 每次注册返回清理函数，加载失败与退出时按反序撤回。Vault 内容通过 Core MCP 读写；宿主只有一个实例，服务于 HTTP 与 Agent。
 
 ## 后台异步作业（`ctx.jobs`）
