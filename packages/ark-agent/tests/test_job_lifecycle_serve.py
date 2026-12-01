@@ -463,6 +463,44 @@ def test_a_budget_exhausted_job_fails_with_the_stated_reason(start_serve, fake_m
     assert "Daily token limit reached" in record["error"]
     assert record["result_text"] == "" and record["ended_at"]
     assert fake_model.requests == []
+    # No model call ever happened, so the record's spend is truthfully zero.
+    assert record["usage"] == {"input": 0, "output": 0}
+
+
+def test_a_job_that_fails_on_budget_exhaustion_still_records_what_it_spent(
+    start_serve, fake_model, plugin_dirs, tmp_path
+):
+    """Story 48's cost column has to be right on the runs a user most wants explained.
+
+    A job can spend tokens and *then* run out of budget: the first model call answers with usage,
+    the daily allowance is gone by the time the second step asks for another. That path ends the
+    turn through `_run_steps`' budget branch, which returns without emitting the final
+    `ark.snapshot` - and `_drive` used to take `usage` from that snapshot alone, so the record said
+    `{input: 0, output: 0}` for a run that really spent 300/120. The totals live on the turn's
+    `TurnState` however the turn ended, which is where the engine now reads them.
+
+    The spend has to be real, so the assertion is not against a constant: it is against what the
+    fake model itself reported in `usage`, which is the same number the tracker charged.
+    """
+    usage = {"prompt_tokens": 300, "completion_tokens": 120, "total_tokens": 420}
+    fake_model.script = [
+        # A step that spends the allowance and asks for a tool, so the loop comes back around
+        # and meets the budget check with a non-zero total already accumulated.
+        {**tool_call("mcp__ark-core__read", "r1", path="note.md"), "usage": usage},
+        {"content": "不该走到这一步"},
+    ]
+    # The allowance is exactly what the first call spends: after it, `check_budget` refuses.
+    server = start(start_serve, fake_model, daily=420)
+    (server.vault / "note.md").write_text("# note\n笔记正文\n", encoding="utf-8")
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, prompt="花完预算再失败")
+        record = wait_status(http, accepted["id"], "failed")
+
+    assert "预算用尽" in record["error"]
+    # The whole point: a failed run reports the tokens it actually burned, not zeros.
+    assert record["usage"] == {"input": 300, "output": 120}, record["usage"]
+    # And the number is the model's own, not a second counter invented by the engine.
+    assert fake_model.requests, "the job never called the model"
 
 
 def test_a_foreground_turn_still_says_the_trackers_own_wording(start_serve, fake_model, plugin_dirs, tmp_path):

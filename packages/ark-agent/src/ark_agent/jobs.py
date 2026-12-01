@@ -675,6 +675,14 @@ class JobEngine:
                     outcome["error"] = f"{data.get('code') or 'error'}: {data.get('message') or ''}"
         finally:
             await events.aclose()
+            # The snapshot is not the record of the spend: `_drive` emits its final one only when
+            # the turn committed something, and the budget-refused and server-error paths return
+            # without any. The turn's settled totals are the one counter that exists however the
+            # run ended (`Agent.totals`), so this takes them - not as a second count, but as the
+            # same one read from where it actually lives. A run that did produce a snapshot shows
+            # the same numbers, so this can only ever fill in zeros.
+            settled = agent.totals
+            outcome["usage"] = {"input": settled["input"], "output": settled["output"]}
         outcome["text"] = "".join(text)
 
     async def _finish(self, job: _Job, outcome: dict) -> None:

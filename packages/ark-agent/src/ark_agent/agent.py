@@ -394,6 +394,10 @@ class Agent:
         # The turn this session is currently running or has paused for confirmation, if any. A
         # steer is queued on it while it lives; `_close` clears the reference when it ends.
         self.active_state: TurnState | None = None
+        # The last turn that reached `_close`, kept so its settled totals stay readable after the
+        # turn is over (`Agent.totals`). Deliberately not `active_state`: that one is cleared on
+        # close, and a job finishing at that moment still needs the numbers.
+        self._settled_state: TurnState | None = None
 
         # The system area, assembled from named sections so a part can be replaced, not appended.
         self.system = SystemPrompt()
@@ -962,6 +966,30 @@ class Agent:
             "extract_result": receipt["extraction"],
         }
 
+    @property
+    def totals(self) -> dict:
+        """The last finished turn's totals: `{input, output, error}`, however that turn ended.
+
+        The authoritative spend of one turn lives on its `TurnState`, and `_close` settles it on
+        every way out - answered, failed, out of steps, budget refused, server error, dropped
+        stream. The `ark.snapshot` event is *not* that record: `_drive` emits its final snapshot
+        only `if not state.paused and state.commit`, and the budget-refused and server-error
+        branches of `_run_steps` return without one, so a consumer that read usage from snapshots
+        alone saw zeros for exactly the runs that failed.
+
+        This is a read of that one counter, never a second one, so nothing can drift: a background
+        job (`ark_agent.jobs._drive`) falls back to it when the turn produced no snapshot, and the
+        numbers it records are the numbers the run actually accrued.
+        """
+        state = self._settled_state
+        if state is None:
+            return {"input": 0, "output": 0, "error": None}
+        return {
+            "input": int(state.totals.get("input") or 0),
+            "output": int(state.totals.get("output") or 0),
+            "error": state.totals.get("error"),
+        }
+
     async def run_turn(
         self,
         messages: list[dict],
@@ -1125,6 +1153,10 @@ class Agent:
         self.system.clear("working_plan")
         if self.active_state is state:
             self.active_state = None
+        # The settled totals outlive the turn: `ark.snapshot` is not emitted on every ending
+        # (a budget refusal or a server error returns before it), so a consumer that needs the
+        # run's real spend reads it here rather than inferring it from the events it saw.
+        self._settled_state = state
         commit = None
         try:
             result = history.finish_operation(self.vault, state.op_id, state.summary)
