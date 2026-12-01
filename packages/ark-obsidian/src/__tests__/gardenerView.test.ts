@@ -55,6 +55,48 @@ async function mounted(
 
 const jobRows = (container: HTMLElement) => [...container.querySelectorAll('.ark-gardener-job')];
 
+/* ------------------------------------------------ reading the view's own CSS ---
+   Two rules in DESIGN.md are properties of the *shipped* stylesheet plus the DOM the view builds,
+   not of any single node a test could grab: "a button must get its box from our rules, never the
+   host's" (§4) and "no card inside a card" (§1). Both are asserted by parsing `VIEW_CSS` out of the
+   rendered `<style>` element and matching it against the rendered tree, so the test reads what the
+   browser would read instead of a copy of the rules that can drift.
+   The parser only needs the subset this file writes: flat rules, comma-separated selectors, no
+   nesting - and it takes the *subject* of each selector (its rightmost compound), so a descendant
+   rule like `.ark-gardener-source input` counts for `input`, not for `.ark-gardener-source`. */
+
+interface CssRule { selectors: string[]; body: Record<string, string> }
+
+function viewRules(container: HTMLElement): CssRule[] {
+  const css = container.querySelector('style')!.textContent!;
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectorList, body]) => ({
+    selectors: selectorList!.split(',').map(selector => selector.trim()).filter(Boolean),
+    body: Object.fromEntries((body!.match(/[\w-]+\s*:[^;]+/g) ?? [])
+      .map(declaration => {
+        const at = declaration.indexOf(':');
+        return [declaration.slice(0, at).trim(), declaration.slice(at + 1).trim()];
+      })),
+  }));
+}
+
+/** The classes a selector's subject carries: its rightmost compound, pseudo-classes stripped. */
+const subjectClasses = (selector: string): string[] => {
+  const subject = selector.split(/[\s>+~]+/).filter(Boolean).pop() ?? '';
+  return [...subject.replace(/::?[\w-]+(\([^)]*\))?/g, '').matchAll(/\.([\w-]+)/g)]
+    .map(match => match[1]!);
+};
+
+/** Every declaration any rule applying to this class makes, later rules winning. */
+function styleOf(rules: CssRule[], className: string): Record<string, string> {
+  return rules
+    .filter(rule => rule.selectors.some(selector => subjectClasses(selector).includes(className)))
+    .reduce<Record<string, string>>((all, rule) => ({ ...all, ...rule.body }), {});
+}
+
+/** Does this class reach a rule that declares `prop`? */
+const declares = (rules: CssRule[], className: string, prop: string): boolean =>
+  styleOf(rules, className)[prop] !== undefined;
+
 const click = (node: Element | null | undefined) =>
   (node as HTMLElement).dispatchEvent(new dom.window.Event('click', { bubbles: true }));
 
@@ -244,36 +286,74 @@ describe('the gardener workbench view', () => {
     });
   });
 
-  it('gives every button its own box rules, so none falls back to the host button', async () => {
-    // DESIGN.md §4: Obsidian's `button:not(.clickable-icon)` outranks a bare class, so a button that
-    // declares only colour/border-color and expects a base rule to supply its box renders at the
+  it('gives every button its box from our own rules, never from the host button', async () => {
+    // DESIGN.md §4: Obsidian's `button:not(.clickable-icon)` outranks a bare class, so a button whose
+    // rule declares only colour/border-color and expects a base rule to supply its box renders at the
     // host's 30px height with the host's padding and radius. `开始整理` did exactly that: it was the
     // one button on the page that did not join `ark-gardener-btn`, and the page's primary action is
-    // the worst place for the defect. Asserted structurally, over the shipped CSS, so a new button
-    // added without either the base class or its own padding fails here too.
+    // the worst place for the defect. Asserted over the shipped CSS and the rendered tree, so a new
+    // button that forgets the base class fails here too, not just this one.
     const h = harness(served(library));
     const container = await mounted(h);
-    const css = container.querySelector('style')!.textContent!;
+    const rules = viewRules(container);
 
-    /** Does any rule naming this class declare `prop`? */
-    const declared = (className: string, prop: string): boolean =>
-      [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].some(([, selectors, body]) =>
-        new RegExp(`\\.${className}(?![\\w-])`).test(selectors!)
-        && new RegExp(`(?:^|;|\\s)${prop}\\s*:`).test(body!));
-
-    // A button earns its box from the shared base rule or from a rule of its own; nothing may rely
-    // on the host's defaults for padding, which is what the 30px, off-grid render came from.
+    // The property that identifies the defect: the host rule sets `padding` (and height) on every
+    // button, so a rule of ours that never declares `padding` leaves the box to the host - which is
+    // how `开始整理` rendered at 30px with the host's padding. Declaring `padding:0` counts: it is a
+    // choice, not a fall-through. (Border-radius/font are deliberately not required: several buttons
+    // legitimately reset themselves with `font:inherit` and no radius.)
     const boxless = [...container.querySelectorAll('button')]
-      .filter(button => {
-        const classes = [...button.classList].filter(name => name.startsWith('ark-gardener-'));
-        return !classes.some(name => declared(name, 'padding'));
-      })
+      .filter(button => ![...button.classList]
+        .filter(name => name.startsWith('ark-gardener-'))
+        .some(name => declares(rules, name, 'padding')))
       .map(button => button.className);
 
     expect(saveResult('gardener-view-button-boxes', {
       runJoinsBase: container.querySelector('.ark-gardener-run')!.classList.contains('ark-gardener-btn'),
       boxless,
     })).toEqual({ runJoinsBase: true, boxless: [] });
+  });
+
+  it('never puts a card inside a card: one bordered box per region', async () => {
+    // DESIGN.md §1: 禁止盒子里套盒子 - no nested cards, and 分组靠对齐与留白，不靠再加一层边框.
+    // A "card" here is a box that declares its own visible border, fill, or both; a borderless,
+    // transparent wrapper is grouping and is what the rule asks for. Form controls are not cards
+    // (§1's subject is panels/cards, and a bordered button or input is not a nested panel), so the
+    // walk skips them - which is also how the review separated `.ark-gardener-src` (a button) from
+    // the list it sits in.
+    const h = harness(served(withSuggestions));
+    const container = await mounted(h);
+    const rules = viewRules(container);
+
+    const CONTROL = /^(BUTTON|INPUT|TEXTAREA|SELECT|LABEL)$/;
+    const isCard = (node: Element): boolean => {
+      if (CONTROL.test(node.tagName)) return false;
+      const names = [...node.classList].filter(name => name.startsWith('ark-gardener-'));
+      return names.some(name => {
+        const style = styleOf(rules, name);
+        const border = (style.border ?? '').trim();
+        const bordered = border !== '' && !/\btransparent\b/.test(border) && !/^0\b/.test(border);
+        const filled = [style.background, style['background-color']]
+          .some(value => value !== undefined && value.trim() !== '' && !/\btransparent\b/.test(value));
+        return bordered || filled;
+      });
+    };
+
+    // Walk each card's subtree and record every card found below it (any depth, not only children:
+    // a list inside a field inside a form is still nested).
+    const nested: string[] = [];
+    for (const card of [...container.querySelectorAll('*')].filter(isCard)) {
+      for (const inner of [...card.querySelectorAll('*')].filter(isCard)) {
+        nested.push(`${card.className} > ${inner.className}`);
+      }
+    }
+
+    expect(saveResult('gardener-view-no-nested-cards', {
+      // The material form and the hand-picked list it holds are the pair the review named.
+      formIsCard: isCard(container.querySelector('.ark-gardener-form')!),
+      sourcesIsCard: isCard(container.querySelector('.ark-gardener-sources')!),
+      nested,
+    })).toEqual({ formIsCard: true, sourcesIsCard: false, nested: [] });
   });
 
   it('submits a folder job and renders the running row with its status', async () => {

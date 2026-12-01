@@ -47,8 +47,11 @@ button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,
 .ark-gardener-hint{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 .ark-gardener-hint code{font-family:var(--ark-font-mono);color:var(--ark-text-muted)}
 
-/* the hand-picked list: one row per candidate note, checkbox + path */
-.ark-gardener-sources{display:flex;flex-direction:column;gap:var(--ark-space-1);max-height:200px;overflow-y:auto;border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2)}
+/* the hand-picked list / a cluster's candidate list: one row per note, checkbox + path.
+   No border and no fill: DESIGN.md §1, 禁止盒子里套盒子. The material form around this list is
+   already the region's one card, and the plan section groups by whitespace (§147). Padding stays
+   because the scroll region needs its rows off the scrollbar; it is the only thing left to keep. */
+.ark-gardener-sources{display:flex;flex-direction:column;gap:var(--ark-space-1);max-height:200px;overflow-y:auto;padding:var(--ark-space-1) 0}
 .ark-gardener-source{display:flex;align-items:center;gap:var(--ark-space-2);padding:var(--ark-space-1) 0;min-width:0}
 .ark-gardener-source input{flex:none;margin:0;accent-color:var(--ark-accent)}
 .ark-gardener-source-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -145,8 +148,9 @@ button.ark-gardener-rerun:disabled{opacity:.6;cursor:default}
 button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-color:var(--ark-border)}
 
 /* ------- ticket 06: the plan section -------
-   No new bordered box: the plan section groups by whitespace and type weight (DESIGN.md §1), and
-   each cluster's note list reuses .ark-gardener-sources, which stays the page's one bordered list.
+   No new bordered box: the plan section groups by whitespace and type weight (DESIGN.md §1). A
+   cluster's note list reuses .ark-gardener-sources, which is a scroll region with no border and no
+   fill - the box lives on the enclosing card, never on the list (see the rule at its definition).
    The add-note row reuses .ark-gardener-input, so nothing here invents a control. */
 .ark-gardener-plan{display:flex;flex-direction:column;gap:var(--ark-space-2)}
 .ark-gardener-plan-head{display:flex;align-items:baseline;gap:var(--ark-space-2);flex-wrap:wrap}
