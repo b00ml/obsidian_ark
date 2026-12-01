@@ -218,6 +218,23 @@ export class ArkMainView extends ItemView {
     this.render();
   }
 
+  /**
+   * Show a plugin view and position it at something (a notification's location was clicked).
+   *
+   * The tab is switched first, so the view is mounted before it is asked to reveal: the mount
+   * is what starts the view's own data load, and a reveal that ran before it would be lost.
+   * A view that declares no `reveal` is still shown - the page's default state is the honest
+   * outcome for a view with nothing to position - and an unknown view id (the plugin was
+   * disabled since the notice was produced) returns false so the caller can say so.
+   */
+  revealPluginView(viewId: string, payload: Record<string, string>): boolean {
+    const view = this.plugin.pluginViews.views.find(candidate => candidate.id === viewId);
+    if (view === undefined) return false;
+    this.switchTab(viewId);
+    view.reveal?.(payload);
+    return true;
+  }
+
   /** Apply the settings' theme preset + accent onto this view's root container. */
   applyTheme(): void {
     applyThemeToElement(this.containerEl.children[1], {

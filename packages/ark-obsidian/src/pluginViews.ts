@@ -7,6 +7,12 @@ export interface PluginView {
   label: string;
   icon: string;
   mount(container: HTMLElement): void | (() => void);
+  /**
+   * Position this view at something the shell was sent to (`{job: '<id>'}`), called after the
+   * tab is switched to it. Optional: a view that has nothing to position simply ignores it,
+   * and a routed notice then lands on the page's default state.
+   */
+  reveal?(target: Record<string, string>): void;
 }
 
 export interface PluginStatus {
@@ -28,6 +34,7 @@ interface ViewContext {
   /** Offer an item card to the chat composer; the chat shell owns the pending list. */
   attachToChat(item: ChatAttachment): void;
 }
+
 
 /**
  * The attachment a plugin may offer, as plain text fields: `kind` names it, the rest is

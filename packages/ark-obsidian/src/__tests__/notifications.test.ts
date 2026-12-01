@@ -1,6 +1,6 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
-import { notificationElement } from '../notifications';
+import { notificationElement, viewTargetOf } from '../notifications';
 import { PluginViews } from '../pluginViews';
 import { saveResult } from './fixtures/result';
 
@@ -28,6 +28,47 @@ it('shows the body without a location affordance when the notification has no pa
   const element = notificationElement({ id: 'x', body: '普通通知正文', path: null }, vi.fn());
   expect(element.textContent).toContain('普通通知正文');
   expect(element.querySelector('button')).toBeNull();
+});
+
+// Ticket 07: a notification whose location names a plugin view opens that view positioned at
+// what it points to, instead of asking the workspace for a note with that name.
+const page = 'ark://plugin/gardener/workbench?job=job-1';
+
+it('routes a plugin-view location to the view handler and never to openNote', () => {
+  const openNote = vi.fn();
+  const openView = vi.fn();
+  const element = notificationElement({ id: 'g:1', body: '整理完成', path: page }, openNote, openView);
+  const location = element.querySelector('button.ark-notification-location') as HTMLButtonElement;
+  location.click();
+
+  expect(openView).toHaveBeenCalledWith('plugin:gardener/workbench', { job: 'job-1' });
+  expect(openNote).not.toHaveBeenCalled();
+  expect(saveResult('notification-element-view', {
+    routed: openView.mock.calls, openedAsNote: openNote.mock.calls.length,
+    labelIsNotTheRawUrl: !String(location.textContent).includes('ark://'),
+  })).toEqual({
+    routed: [['plugin:gardener/workbench', { job: 'job-1' }]],
+    openedAsNote: 0,
+    labelIsNotTheRawUrl: true,
+  });
+});
+
+it('keeps the two-argument form opening a note even for a plugin-view location', () => {
+  // The old behaviour is what plugins/tasks and any other receiver still get: a shell that
+  // knows nothing about view routing falls back to the one thing it can do.
+  const openNote = vi.fn();
+  const element = notificationElement({ id: 'g:2', body: '整理完成', path: page }, openNote);
+  (element.querySelector('button.ark-notification-location') as HTMLButtonElement).click();
+  expect(openNote).toHaveBeenCalledWith(page);
+});
+
+it('reads a view target only from a well-formed ark://plugin location', () => {
+  expect(viewTargetOf('ark://plugin/gardener/workbench?job=job-1'))
+    .toEqual({ viewId: 'plugin:gardener/workbench', payload: { job: 'job-1' } });
+  expect(viewTargetOf('Ark 工作区/tasks/one.md')).toBeNull();
+  expect(viewTargetOf('ark://plugin/only-a-plugin')).toBeNull();
+  expect(viewTargetOf(null)).toBeNull();
+  expect(viewTargetOf('')).toBeNull();
 });
 
 function harness(notifications: unknown, options: {

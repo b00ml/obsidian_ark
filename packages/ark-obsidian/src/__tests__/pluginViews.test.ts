@@ -153,8 +153,24 @@ it('passes attachToChat to a plugin setup and forwards well-formed items only', 
   views.dispose();
 });
 
-it('stops offering the chat hook after the plugin goes away', async () => {
-  let enabled = true;
+it('keeps a view’s reveal hook, so a routed notice can position it', async () => {
+  const fetcher = vi.fn(async (url: string) => new Response(url.endsWith('/v1/plugins')
+    ? JSON.stringify({ plugins: [{ name: 'gardener', state: 'enabled', view: '/v1/plugins/gardener/assets/view.js' }] })
+    : `export function setup(ctx) {
+        ctx.registerView({id:'workbench',label:'知识园丁',icon:'sprout',mount(){},
+          reveal(target) { globalThis.__revealed = target; }});
+      }`));
+  const views = new PluginViews(() => ({ serverUrl: 'http://localhost:8650', token: 'secret' }), vi.fn(),
+    fetcher, source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  await views.refresh();
+  const view = views.views.find(v => v.id === 'plugin:gardener/workbench')!;
+  view.reveal?.({ job: 'job-1' });
+  expect((globalThis as { __revealed?: unknown }).__revealed).toEqual({ job: 'job-1' });
+  delete (globalThis as { __revealed?: unknown }).__revealed;
+  views.dispose();
+});
+
+it('stops offering the chat hook after the plugin goes away', async () => {  let enabled = true;
   let calls = 0;
   const fetcher = vi.fn(async (url: string) => {
     if (url.endsWith('/v1/plugins')) {
