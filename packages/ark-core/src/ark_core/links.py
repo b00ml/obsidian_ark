@@ -1,5 +1,5 @@
-"""The `links` and `move` tools: outgoing links and backlinks of a note, and moving a
-note while keeping every link to it working.
+"""The `links`, `move` and `delete` tools: outgoing links and backlinks of a note, moving a note
+while keeping every link to it working, and deleting notes while re-pointing what referred to them.
 
 Link forms understood: `[[wikilink]]` and `[text](markdown/link.md)`. Links inside
 code fences and inline code are not links.
@@ -10,6 +10,7 @@ import os
 import posixpath
 import re
 from pathlib import Path, PurePosixPath
+from typing import NotRequired, TypedDict
 from urllib.parse import quote, unquote
 
 from mcp.server.mcpserver import MCPServer
@@ -198,26 +199,69 @@ def rewrite_links(old: Index, new: Index, source: str, text: str, src: str, dst:
     """`text` of note `source` with its links to `src` (or, when `source` is `src`, all
     links its move would break) re-pointed at `dst`. Links that still resolve to the
     same note after the move are not touched."""
-    moved = lambda note: dst if note == src else note  # noqa: E731
-    new_source = moved(source)
+    return _rewrite(old, new, source, text, {src: dst}, follow_source=source == src)
+
+
+def rewrite_links_to_replacements(
+    old: Index, new: Index, source: str, text: str, replacements: dict[str, str]
+) -> str:
+    """`text` of `source` with each link to a note in `replacements` re-pointed at that note's
+    replacement: `delete`'s batch form of `rewrite_links`, sharing its rules by construction.
+
+    `new` is the vault as it will be once the deleted notes are gone. A replacement may itself be
+    the note the link is written in: that is a link to a deleted note written *by* the note
+    absorbing it, and it is re-pointed like any other — the absorbing note ends up referring to
+    itself, which is what "every link to the deleted note now points at its replacement" means,
+    and is the only outcome that leaves no link pointing at a path that no longer exists.
+    """
+    return _rewrite(old, new, source, text, replacements, follow_source=False)
+
+
+def _rewrite(
+    old: Index, new: Index, source: str, text: str, moves: dict[str, str], *, follow_source: bool
+) -> str:
+    """The one link rewriter behind `move` and `delete`.
+
+    `moves` maps each note that stops existing at its old path to where its links should land.
+    `follow_source` also fixes the links *of* the note being moved (the case `move` has and
+    `delete` does not): that note is judged as if it already lived at its new path, so a link
+    written beside it that still resolves after the move is left alone. Every style rule lives
+    here, so a link `delete` re-points is formatted exactly as `move` would.
+    """
+    new_source = moves.get(source, source) if follow_source else source
     pieces, last = [], 0
     for m in _TOKEN.finditer(text):
         target = _resolve(old, source, m)
-        if target is None or (target != src and source != src):
+        if target is None or (target not in moves and not follow_source):
             continue
-        if _resolve(new, new_source, m) == moved(target):
+        dst = moves.get(target, target)
+        if _resolve(new, new_source, m) == dst:
             continue
         if m["wiki"]:
             span, old_text = m.span("wtarget"), m["wtarget"]
-            replacement = _wikilink_target(new, new_source, old_text, src, dst)
+            replacement = _wikilink_target(new, new_source, old_text, target, dst)
             lead, trail = old_text[: len(old_text) - len(old_text.lstrip())], old_text[len(old_text.rstrip()) :]
             replacement = lead + replacement + trail
         else:
             span = m.span("murl")
-            replacement = _markdown_url(new_source, m["murl"], moved(target))
+            replacement = _markdown_url(new_source, m["murl"], dst)
         pieces += [text[last : span[0]], replacement]
         last = span[1]
     return "".join(pieces) + text[last:]
+
+
+class Deletion(TypedDict):
+    """One note to delete, and optionally the note that absorbs what linked to it."""
+
+    path: str
+    replacement: NotRequired[str]
+
+
+class _Planned(TypedDict):
+    """One resolved deletion: the note to remove and where its inbound links should land."""
+
+    path: str
+    replacement: str | None
 
 
 def register(mcp: MCPServer, config: Config) -> None:
@@ -312,4 +356,122 @@ def register(mcp: MCPServer, config: Config) -> None:
             summary += "; carried its annotations"
         if readonly_skipped:
             summary += f"; left unchanged, read-only: {', '.join(readonly_skipped)}"
+        return summary
+
+    @mcp.tool(meta=contract.contract(contract.VAULT_WRITE, contract.CORE))
+    def delete(paths: list[Deletion], host: str = "unknown") -> str:
+        """Delete one or more notes. One git commit covers every deletion and every link rewrite,
+        so one undo restores every byte.
+
+        Each item is `{"path": "笔记/碎片.md"}` and may carry `"replacement": "笔记/成熟.md"`,
+        the note that absorbs it: every vault link pointing at the deleted note then points at its
+        replacement instead, rewritten by the same rules `move` uses (wiki and markdown forms,
+        aliases, `#fragment`s, code fences left alone). Without a replacement inbound links stay
+        exactly as they are and the result names the notes that still point at the deleted one.
+
+        The whole call is refused, with nothing deleted and no commit, if any path is missing, is
+        not a `.md` note, sits under a readonly directory, or names one of the replacements.
+
+        A deleted note's review annotations are deleted with it, in the same commit.
+        """
+        if not paths:
+            raise ToolError("paths must not be empty: name at least one note to delete")
+        root = config.vault.resolve()
+        planned: list[_Planned] = []
+        seen: set[str] = set()
+        for item in paths:
+            try:
+                rel = resolve_for_write(config.vault, item["path"], config.readonly)
+                replacement_rel = (
+                    resolve_in_vault(config.vault, item["replacement"]).relative_to(root).as_posix()
+                    if item.get("replacement") is not None
+                    else None
+                )
+            except PathGuardError as e:
+                raise ToolError(str(e)) from e
+            rel = rel.relative_to(root).as_posix()
+            if rel in seen:
+                raise ToolError(f"the same note is listed twice: {item['path']}")
+            seen.add(rel)
+            if not (root / rel).is_file():
+                raise ToolError(f"note not found: {item['path']}")
+            planned.append({"path": rel, "replacement": replacement_rel})
+
+        all_notes = list_notes(config.vault)
+        existing = set(all_notes)
+        for item in planned:
+            replacement = item["replacement"]
+            if replacement is None:
+                continue
+            if replacement in seen:
+                raise ToolError(
+                    f"replacement is itself being deleted: {replacement} (a note cannot absorb the "
+                    f"links to it and be removed in the same call)"
+                )
+            if replacement not in existing:
+                raise ToolError(f"replacement note not found: {replacement}")
+
+        deleted = {item["path"] for item in planned}
+        replacements = {item["path"]: item["replacement"] for item in planned if item["replacement"]}
+        old = Index(all_notes)
+        new = Index(sorted(existing - deleted))
+
+        # Every note that survives is rewritten from its own bytes, through the same rules `move`
+        # applies; a readonly note keeps its links and is reported below instead.
+        rewritten: dict[str, str] = {}
+        kept: dict[str, str] = {}
+        for note in all_notes:
+            if note in deleted:
+                continue
+            text = read_text(config.vault, note)
+            kept[note] = text
+            if not replacements:
+                continue
+            updated = rewrite_links_to_replacements(old, new, note, text, replacements)
+            if updated == text:
+                continue
+            try:
+                resolve_for_write(config.vault, note, config.readonly)
+            except PathGuardError:
+                continue  # a readonly note is never written; `stale` below reports it
+            rewritten[note] = updated
+
+        # Who still points at a deleted note once the rewrites above are applied. This is the
+        # answer to "no replacement given" — and, with a replacement, the readonly notes that
+        # could not be rewritten, so the caller is never told a lie about broken links.
+        stale: list[str] = sorted(
+            note
+            for note, text in kept.items()
+            if any(target in deleted for target in outgoing(old, note, rewritten.get(note, text)))
+        )
+
+        removals = [annotations.plan_removal(config.vault, note) for note in sorted(deleted)]
+
+        def apply() -> None:
+            # Notes first: if one cannot be removed, no link has been rewritten yet.
+            for note in sorted(deleted):
+                (root / note).unlink()
+            for note, text in rewritten.items():
+                (root / note).write_bytes(text.encode("utf-8", errors="surrogateescape"))
+            # Each review record goes with the note it reviews, inside `apply` on purpose: it joins
+            # this commit's file set, so one undo restores the note *and* its annotations.
+            for removal in removals:
+                removal.apply(config.vault)
+
+        names = sorted(deleted)
+        listed = ", ".join(names)
+        label = listed if len(names) == 1 else f"{len(names)} notes: {listed}"
+        commit_paths(
+            config, host, "delete", label,
+            sorted({*deleted, *rewritten, *(rel for removal in removals for rel in removal.touched)}), apply,
+        )
+
+        summary = f"deleted {label}"
+        if rewritten:
+            summary += f"; re-pointed incoming links in {len(rewritten)} notes: {', '.join(sorted(rewritten))}"
+        if stale:
+            summary += f"; still linked from: {', '.join(stale)}"
+        noted = [rel for removal in removals for rel in removal.touched]
+        if noted:
+            summary += f"; deleted their annotations ({len(noted)})"
         return summary
