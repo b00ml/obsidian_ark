@@ -438,6 +438,46 @@ async def _may_delete(ctx, path):
     return not notes.is_ai_excluded(notes.parse(text)[0])
 
 
+#: Memo of already-filtered reports, keyed by `(job id, the exact answer text it came from)`.
+#:
+#: `job_view` re-derives a report from `result_text` whenever the finish callback has not stored
+#: `result` (a poll can land between the engine's terminal write and its callback). That derivation
+#: is pure - same answer text in, same filtered report out until the vault changes - but it costs
+#: one Core `read` per deletion suggestion. `GET /jobs` renders **every** job and the workbench
+#: polls it, so without this an unfilled terminal job re-reads its candidates on every poll for as
+#: long as the plugin runs: O(jobs x candidates) reads per poll.
+#:
+#: Keying on the answer text is what makes the memo safe rather than a cache to invalidate: a
+#: changed answer is a different key and recomputes, and the deleted/read-only checks that could
+#: change between polls are re-applied by `filter_report` on the *stored* path (the callback), which
+#: is the one the page reads once it has run. The window this covers is the pre-callback one, where
+#: the answer text is fixed and the vault is not being written by this job.
+#:
+#: Bounded so a long-lived process cannot accumulate entries; 256 is far above any plausible number
+#: of jobs whose callback never ran (the same job would have to change its answer text 256 times).
+_FILTERED = {}
+_FILTERED_MAX = 256
+
+
+def _memo_key(record):
+    """The identity of one *derivation*: this job, this answer text. A new text is a new entry."""
+    return (str(record.get("id")), record.get("result_text") or "")
+
+
+def _memo_get(key):
+    return _FILTERED.get(key)
+
+
+def _memo_put(key, report):
+    if len(_FILTERED) >= _FILTERED_MAX:
+        # Oldest first: a dict keeps insertion order, and the oldest entry is the least likely to
+        # be polled again (its job has been terminal the longest).
+        for stale in list(_FILTERED)[: max(1, _FILTERED_MAX // 4)]:
+            _FILTERED.pop(stale, None)
+    _FILTERED[key] = report
+    return report
+
+
 async def filter_report(ctx, report):
     """`report` with every undeletable suggestion silently dropped; None stays None.
 
@@ -749,6 +789,14 @@ async def job_view(ctx, record):
     `result` is already filtered (the callback dropped the suggestions the vault refuses); the
     parse fallback filters the same way here, so the window shows fewer rows rather than more -
     and never a row the vault would refuse to delete.
+
+    The fallback is memoized by `(job id, result_text)` (see `_FILTERED`), because this view is
+    rendered for *every* job on every `GET /jobs` poll and the fallback costs a Core `read` per
+    deletion suggestion. Without it a vault with many gardener jobs pays O(jobs x candidates)
+    reads per poll, forever, for jobs that will never change again. The memo cannot show a stale
+    answer: it is keyed on the exact text it derived from, and the checks that could change
+    (read-only prefixes, `ai_exclude`, the note existing) are re-applied on the stored path by the
+    callback that fills `result` - which is the path every later poll takes.
     """
     plan = plan_facts(record)
     if plan:
@@ -756,9 +804,16 @@ async def job_view(ctx, record):
         execution = None
     else:
         stored = record.get("result")
-        report = stored if isinstance(stored, dict) else await filter_report(
-            ctx, parse_report(record.get("result_text"))
-        )
+        if isinstance(stored, dict):
+            report = stored
+        else:
+            key = _memo_key(record)
+            report = _memo_get(key)
+            if report is None:
+                parsed = parse_report(record.get("result_text"))
+                # `None` is memoized too: "this text has no usable report" is the expensive case
+                # that repeats hardest (a failed parse still walks every fence).
+                report = _memo_put(key, await filter_report(ctx, parsed))
         execution = await execution_of(ctx, str(record.get("id")))
         if report is not None and execution is not None:
             report = _with_outcomes(report, execution)
