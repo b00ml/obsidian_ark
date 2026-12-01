@@ -347,7 +347,10 @@ export function setup(ctx) {
         '填了就并入这篇笔记（用 patch 带内容哈希），不新建文件。'));
 
       const actions = el('div', 'ark-gardener-actions');
-      const run = btn('ark-gardener-run', '开始整理');
+      // The base class carries the box (padding/radius/font); `ark-gardener-run` only adds the
+      // accent fill. Without it the page's primary action renders at the host's 30px, off-grid
+      // height - `check_button_cascade.py` does not scan plugins/, so this is by hand (DESIGN.md §4).
+      const run = btn('ark-gardener-btn ark-gardener-run', '开始整理');
       const problem = el('p', 'ark-gardener-problem');
       actions.append(run, problem);
 

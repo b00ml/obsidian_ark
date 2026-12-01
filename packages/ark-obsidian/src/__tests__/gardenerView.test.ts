@@ -244,6 +244,38 @@ describe('the gardener workbench view', () => {
     });
   });
 
+  it('gives every button its own box rules, so none falls back to the host button', async () => {
+    // DESIGN.md §4: Obsidian's `button:not(.clickable-icon)` outranks a bare class, so a button that
+    // declares only colour/border-color and expects a base rule to supply its box renders at the
+    // host's 30px height with the host's padding and radius. `开始整理` did exactly that: it was the
+    // one button on the page that did not join `ark-gardener-btn`, and the page's primary action is
+    // the worst place for the defect. Asserted structurally, over the shipped CSS, so a new button
+    // added without either the base class or its own padding fails here too.
+    const h = harness(served(library));
+    const container = await mounted(h);
+    const css = container.querySelector('style')!.textContent!;
+
+    /** Does any rule naming this class declare `prop`? */
+    const declared = (className: string, prop: string): boolean =>
+      [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].some(([, selectors, body]) =>
+        new RegExp(`\\.${className}(?![\\w-])`).test(selectors!)
+        && new RegExp(`(?:^|;|\\s)${prop}\\s*:`).test(body!));
+
+    // A button earns its box from the shared base rule or from a rule of its own; nothing may rely
+    // on the host's defaults for padding, which is what the 30px, off-grid render came from.
+    const boxless = [...container.querySelectorAll('button')]
+      .filter(button => {
+        const classes = [...button.classList].filter(name => name.startsWith('ark-gardener-'));
+        return !classes.some(name => declared(name, 'padding'));
+      })
+      .map(button => button.className);
+
+    expect(saveResult('gardener-view-button-boxes', {
+      runJoinsBase: container.querySelector('.ark-gardener-run')!.classList.contains('ark-gardener-btn'),
+      boxless,
+    })).toEqual({ runJoinsBase: true, boxless: [] });
+  });
+
   it('submits a folder job and renders the running row with its status', async () => {
     const posted: Array<{ url: string; body: unknown }> = [];
     const h = harness(async (url, init) => {
