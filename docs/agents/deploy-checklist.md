@@ -23,7 +23,9 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 1. 前端：`cd packages/ark-obsidian && npm run build`，拷贝 `dist/` 三件到 `<vault>/.obsidian/plugins/ark/`（**保留 data.json**）。
 2. 后端：重启 `ark serve`（venv pythonw `-m ark_core serve --config <vault>/ark.toml`，分离进程 + 日志重定向）。
 3. **核对身份**：启动日志的 `plugins: ... code <hash>` 行，哈希必须等于 `git rev-parse --short HEAD`——不一致说明跑的还是旧代码，回去查为什么没替换。
-4. Obsidian 重载插件（设置 → 第三方插件 → ark 关闭再开启）。
+4. Obsidian 重载插件。两种方式：
+   - **命令行（2026-12-01 起，Obsidian 1.15.1 原生 CLI）**：`obsidian plugin:reload id=ark vault=<vault名>`，然后断言 `obsidian eval code="app.plugins.plugins['ark']?'loaded':'DEAD'"` 返回 `loaded`。见「已知陷阱」里 reload 失败不回滚那条。
+   - 图形界面：设置 → 第三方插件 → ark 关闭再开启。
 
 ## Spec 3a（`ui-foundation-and-contract`）部署要点（2026-11-29 起）
 
@@ -50,9 +52,35 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 - **配置面板保存模型档案会改写 ark.toml**：写入器必须就地替换既有键（曾因正则转义陷阱追加重复键把 TOML 写坏、服务起不来，2026-11-29 修复）；保存后如服务起不来，先查 ark.toml 是否有重复键。
 - **重启会让所有宿主的 MCP 会话失效**：`ark serve` 的 session id 保存在服务进程内存里，重启即作废。所有已连接的宿主（Obsidian 面板、AstrBot、Claude Code、dsh）都还握着旧 id，下一次调用会收到 404 `Session not found`——不同客户端对它的称呼不同，AstrBot 会显示 `McpError: Session terminated`，容易被误读成"连不上"。真实案例：2026-11-26 部署后 AstrBot 报错，误诊为 MCP 库版本不兼容，实际是会话失效。**部署后每个宿主都要重连**（AstrBot 重启后端、Claude Code 重开会话、Obsidian 重载插件），并核对一次工具调用真的成功。
 
+### Obsidian CLI（1.15.1 起）的四个坑
+
+Obsidian 1.15.1 自带面向 agent 的 CLI（`obsidian <command>`，官方文档 <https://obsidian.md/zh/help/cli>），能在**真实宿主**里做脚本化验收。完整实测见 `docs/notes/2026-12-01-obsidian-cli-reference-study.md`。踩过的坑：
+
+- **退出码永远是 0**：未知命令、`eval` 里 JS throw、文件不存在、vault 名不存在——`$LASTEXITCODE` 全是 0。脚本化校验必须解析 stdout 的 `Error:` 前缀。
+- **`vault=<名字>` 解析失败会静默回退到当前打开的 vault**，且返回成功输出。传 `vault=peik1_books` 拿到的是 `accept-vault` 的数据。任何脚本**先断言返回的 `path` 是自己要的那个**，否则会在错误的库上操作。
+- **`plugin:reload` 失败不回滚**：构建产物有语法错误时，reload 打印 `Error: Failed to reload: ark`，插件随即从 UI 消失（`app.plugins.plugins['ark']` 变 undefined），需要修好文件再 reload 一次。所以**脚本化 reload 之前必须先过 `tsc --noEmit` + `npm test` + 构建成功**。
+- **长驻进程的 PATH 看不到 `obsidian`**：DSH 的 shell 继承会话启动时的 PATH，用户之后改 PATH 不会同步。每次显式 `$env:PATH = [Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH','User')`，或用绝对路径 `F:\yingyong\Obsidian\Obsidian.com`（`.com` 不是 `.exe`）。
+
+**能力边界与红线**：`eval` 在 Obsidian 渲染进程里执行任意 JS（`require('fs')`、`require('electron')` 都可达），`dev:dom`/`dev:css`/`dev:screenshot`/`dev:errors` 可做真实宿主断言。但 **CLI 写盘绕开 Ark 全部护栏**（`readonly`、`ai_exclude`、`operation_scope` 撤销、单操作 git commit、审批卡片全部不生效）。规则：**读可以用（诊断、验收、调试）；写必须继续走 Ark 的 MCP。**
+
 ## 验收入档
 
 - 部署完成后按功能工单的验收清单逐项确认，结果（含截图）记入 tracker 对应票的 Comments；不符合预期的按缺陷流程处理，不记为通过。
+
+### 本次实机验收记录（2026-12-01，部署滞后补正 @ `054bcfc`）
+
+- **背景**：调查 Obsidian 1.15.1 原生 CLI 时发现，部署的插件停在 `476f19c`（12-01 00:55 构建），`main` 已到 `054bcfc`。中间两次改 CSS 未部署：`370fb18`（+29 行，`button.ark-ctx-note` / `button.ark-session-btn` 级联重申）与 `054bcfc`（+14 行，焦点环扩展到 3 个表单控件）。**门禁抓到了缺陷、也修了，但没部署** —— 实机 `.ark-session-btn` 量到 30px（应 28px）。
+- **部署方式：只部署插件 dist，不启动服务**（用户从面板自行启动）。`deploy_local.py --vault ../accept-vault --skip-build`（不带 `--restart`）。
+- 部署前门禁：`tsc --noEmit` 0 错 → `npm test` **709/709** → `npm run build` 绿。按「reload 失败不回滚」那条，必须先过构建门禁再 reload。
+- 产物变化：**只有 `styles.css`**（`EFF9B47E…` → `593541A3…`）；`main.js` 哈希未变（`CACA3A4A…`，这三个 commit 未动 TS/TSX）；`data.json` 前后一致（`E15CC3AE…`）。
+- **真实宿主验收（Obsidian CLI 脚本化断言，非工装、非人眼）**：
+  - `.ark-session-btn` **28px**（部署前 30px，修复确认）；13 个 ark 按钮**全部落在 4px 栅格**上（36/28/24）
+  - 8 个焦点环选择器全部在 live CSSOM 中；实焦点验证 `.ark-nav-btn`、`.ark-ctx-chip`、注入的 `input.ark-inline-rewrite-instruction` 均为 `solid 2px rgb(79, 138, 139)`（= 强调色 `#4f8a8b`）
+  - `.ark-main-container` 内 88 个节点**零横向溢出**
+  - `dev:errors` 零错误、`dev:console` 零 error 级消息
+  - 截图留证：真实宿主 2561×1368，导航 `对话|历史|记忆|批注|设置` 五 Tab 正常
+- **验证方法学踩坑**：只调 `focus()` 读不到 `:focus-visible`（Chromium 启发式），差点误报「焦点环缺失」。必须先派发一次键盘事件（`dev:cdp method=Input.dispatchKeyEvent`）再 `focus()`，才会命中。检测方法错了，不是代码错了。
+- **顺手修正的一处误判**：截图里参考文献区的大块紫底是调查时按 Shift 造成的临时选区，刷掉后消失；不是 Ark 的渲染缺陷。doc 里记下以免下次误报。
 
 ### 本次实机验收记录（2026-11-30，Spec 3b `coauthoring-and-annotations` @ `51aa10a`）
 

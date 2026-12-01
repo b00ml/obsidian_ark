@@ -151,6 +151,32 @@ jsdom/Node 与真实 Chromium（Obsidian）行为有差距，以下模式**测�
 
 另：前端消费的每个响应字段都必须出现在该测试文件的响应夹具中——夹具缺字段会掩盖跨层合同错配（真实踩过：`body`/`description` 错配）。
 
+### 真实宿主断言（Obsidian 1.15.1 原生 CLI）
+
+jsdom 与真实 Chromium 工装（`packages/ark-ui/harness/`）之间原本还有一段只能靠人眼的空白：**元素真的挂在 Obsidian 里、被宿主 CSS 级联影响之后是什么样**。Obsidian 1.15.1 起自带的 CLI 能填上这一段。
+
+证据阶梯因此是四级，写验收记录时说清楚在哪一级：
+
+1. **自动化测试** —— pytest / Vitest / jsdom
+2. **真实浏览器工装** —— `npm run harness`，真 Chromium 但不是 Obsidian（无宿主样式级联）
+3. **真实宿主断言** —— Obsidian CLI 脚本化，在运行中的 Obsidian 渲染进程里量
+4. **人眼实机验收** —— 只在判断审美、动效手感、真实模型行为时才必要
+
+第 3 级的常用断言（`$env:PATH` 里要有 `F:\yingyong\Obsidian`，见 `docs/agents/deploy-checklist.md` 的 CLI 四坑）：
+
+```bash
+obsidian vault vault=accept-vault                          # 先确认 path 对，vault= 解析失败会静默回退
+obsidian eval code="(app.plugins.plugins['ark']?'loaded':'DEAD')"
+obsidian eval code="[...document.querySelectorAll('button[class*=ark]')].filter(b=>b.getBoundingClientRect().height>0).map(b=>Math.round(b.getBoundingClientRect().height)%4===0?'':'OFF-GRID '+b.className).join('')"
+obsidian dev:errors limit=20                               # 退出码恒为 0，看 stdout
+obsidian dev:css selector=".ark-nav-btn" prop="height"      # 命中规则 + 我们 styles.css 的行号
+obsidian dev:screenshot path="<tmp>.png"
+```
+
+两个方法学陷阱：**`focus()` 读不到 `:focus-visible`**（Chromium 启发式，需先派发键盘事件）；**`dev:screenshot` 拍到临时选区**（按过 Shift 会有紫底高亮，刷掉再截图，否则会误报成渲染缺陷）。
+
+能力边界与红线见 `docs/agents/deploy-checklist.md`：CLI 的 `eval` 是渲染进程 RCE，**读可以用，写必须走 Ark 的 MCP**（CLI 写盘绕开 `readonly`/`ai_exclude`/撤销/提交/审批全部护栏）。完整实测见 `docs/notes/2026-12-01-obsidian-cli-reference-study.md`。
+
 ## Skill 行为评测（evals）
 
 `evals/` 在仓库根目录，不属于 pytest 收集范围（全量 pytest 不含它），用 `evals/gate.py` 单独跑。两套用例：
