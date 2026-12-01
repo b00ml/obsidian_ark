@@ -183,6 +183,7 @@ obsidian dev:screenshot path="<tmp>.png"
 
 - `evals/run.py`：为每个用例建一个小 vault，起真实的 `ark serve`，用真实模型多轮对话，然后断言 SSE 工具调用、vault 文件、git 历史、记忆条目、`feedback.jsonl` 和用量文件，不断言回答措辞。用例：`ask`（引用来源、不写入）、`ark-protocol`（用户明确表态后才确认，摘录是用户原话）、`summarize`（总结段只加一次，再跑是替换）、`organize`（加链接、不擅自移动、内容保留）、`review-memory`（按用户反馈确认或删除，并记入 `feedback.jsonl`）、`extraction`（真实模型抽取：推断记忆带来源，用量被记录）。
 - `evals/loop.py`：把一条真实运行（`.ark/traces/<turn_id>.json`）升格成 `evals/cases/<id>.json`，再用二元 rubric 回归。设计、rubric 字段和归因表见 `docs/eval-loops.md`。`evals/cases/` 为空时门禁自动跳过。
+- `evals/gardener/`：园丁评测，**手动套件**（只在 `--only gardener` 时跑，不进 CI、不进 pre-push）。评测库是 `evals/gardener/fixture/` 里的真目录（布局与埋点见 `evals/gardener/vault.py`），五条必须项各一例、三种入口各至少一例；评分全部确定性（`evals/gardener/grades.py` 读作业报告与库内文件，不调评委模型）。需要真实模型，缺密钥按既有约定 `SKIP` 并退 0。详见 `docs/eval-loops.md` 的「手动套件：园丁评测」。
 
 ```bash
 python evals/gate.py                     # 门禁：两套用例，一个退出码（0 通过/跳过，1 失败，2 没跑起来）

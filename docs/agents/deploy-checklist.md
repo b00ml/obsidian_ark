@@ -67,6 +67,36 @@ Obsidian 1.15.1 自带面向 agent 的 CLI（`obsidian <command>`，官方文档
 
 - 部署完成后按功能工单的验收清单逐项确认，结果（含截图）记入 tracker 对应票的 Comments；不符合预期的按缺陷流程处理，不记为通过。
 
+### 本次实机验收记录（2026-12-02，Spec 4 `knowledge-gardener` @ `dc554de`）
+
+- **部署方式：前后端都动了，按清单先重启服务、再替换 dist。** `python scripts/deploy_local.py --vault E:\vibe_coding\ark-v2\accept-vault --restart`（注意：`--vault` 必须给绝对路径——相对路径按**脚本所在仓库根**解析，`../accept-vault` 会落到 `wt\accept-vault` 并报「vault 目录不存在」）。脚本输出：build 完成 → `main.js` 已拷贝 → `manifest.json` / `styles.css` 内容未变化跳过 → 端口 8650 当时空闲（无 old process，故不走 adopt 分支）→ 启动 serve → 代码身份校验 `code dc554de == 仓库 HEAD dc554de` 通过。
+- **代码身份**：`git rev-parse --short HEAD` = `dc554de`，与启动行一致；部署后 `dist/main.js` 的 SHA-256 前 16 位 `3259E7306411FAB7` 与本工作树构建产物一致（`styles.css` `593541A3A3B378FB` 未变，本规格未改样式）。
+- **配置变更**：`accept-vault/ark.toml` 的 `[plugins] enabled` 由 `["tasks","collect"]` 改为 `["tasks","collect","gardener"]`。改动前备份为 `ark.toml.bak-gardener-20261202-001502`（同目录全程未动用户笔记）。**用户需知道：这是对用户 vault 的唯一一处配置改动。**
+- **部署前门禁**：`npx tsc --noEmit` 0 错 → `npm test` **748/748**（53 个文件）→ `npm run build` 绿（`dist/main.js` 3.1mb）。构建前先 `npm install` 于 `packages/ark-obsidian` 与 `packages/ark-ui` 两处（后者缺 preact 类型时 `tsc` 会报 `JSX.IntrinsicElements` 一类的错，属清单里「部署前先装 ark-ui」那条）。
+- **插件重载**：`obsidian plugin:reload id=ark` → `Reloaded: ark`；`obsidian eval code="app.plugins.plugins['ark']?'loaded':'DEAD'"` 返回 `loaded`。工作台 Tab 实测存在 `对话|历史|记忆|批注|采集|知识园丁|任务|设置`。
+- **真实宿主验收（Obsidian CLI 脚本化断言，第 3 级；三种入口 + 勾选删除均在此级完成）**，全部在 `vault=accept-vault` 上跑，且先断言 `obsidian vault` 返回的 `path` 是 `E:\vibe_coding\ark-v2\accept-vault`（`vault=` 解析失败会静默回退，故先验）。
+  - **入口一 指定材料（目录）**：页面点「目录」，填 `笔记/Agent应用/测评`，点「开始整理」→ 作业 `6c095ea0` 提交，列表出现 `目录 笔记/Agent应用/测评 · 运行中`；轮询至 `succeeded`，`report.created` 2 篇，落盘 `整理/Agent 评测评什么：从答案评测到行为评测.md`（11.5KB）与 `整理/Agent 评测体系怎么搭：分层指标、主客观并行与成熟度分级.md`（18.6KB），用量 331297 入 / 21625 出；末尾来源清单 5 条，`[[笔记/…]]` 与 `[[… #小标题]]` 均解析到真实笔记。
+  - **入口二 主题入口**：填「主题 / 任务 / 问题」= `Agent 评测的方法论`，点「规划」→ 作业 `6baeedd6`，`scope=topic`、`candidate_count=245`、`cluster_count=1`（主题入口只产一个簇，符合规格），簇内 9 篇候选；页面渲染出「确认 / 丢弃」与可勾选候选清单。
+  - **入口三 全库规划**：点「全库规划」→ 作业 `05d35c4f`，`scope=vault`、`candidate_count=246`、`cluster_count=12`（上限 12，符合）；每簇 `{name, description, notes}` 齐全，候选均为库内真实路径。
+  - **勾选删除**：入口一那批 5 篇是不同笔记，模型正确地未给删除建议；为验证删除链路，新建了 `验收样例-园丁/{分词方案,分词方案-副本,缓存失效,缓存失效-重复}.md`（我自建、笔记用户内容未动）。`分词方案` 那批模型判定「副本确为子集，但成熟笔记由两篇共同构成，依据不充分，宁可不重动」，`deletions: []`——这是模型的保守判断，符合 Skill「只建议无独有信息的来源」。随后提交 `缓存失效` + `缓存失效-重复`（两篇逐字相同）→ 作业 `d3b825e2`，`report.deletions` 给出 1 条：`验收样例-园丁/缓存失效-重复.md`，`absorbed_by` = `整理/缓存按内容哈希失效：整篇重算的取舍.md`，理由「与 验收样例-园丁/缓存失效.md 逐字相同的重复件…无独有信息」。页面渲染该行 + 未勾选时「执行删除」**为 disabled**；勾选后按钮启用；点「执行删除」后该行变为 `已删除`、checkbox 与按钮同时消失（与「已决定的建议是事实」一致）。
+  - **删除落库**：`git log` 得 `57b80c5 ark(plugin:gardener): POST /delete`，该提交 `A Ark 工作区/gardener/deletions/d3b825e2-….md`、`M 整理/缓存按内容哈希失效：整篇重算的取舍.md`、`D 验收样例-园丁/缓存失效-重复.md`——**一个快照**，含执行记录与入链改写，`undo` 一次可整体还原。同名兄弟 `缓存失效.md` 保留。
+- **`unresolved` 交叉校验（勾选删除前 / 后各一次）**：
+  - 删除前：`obsidian unresolved vault=accept-vault` → **368** 行（全部是本机既有的、指向 vault 外文件路径的未解析链接，与本次无关）。
+  - 删除后：同一命令 → **368** 行；逐行 diff **无新增项**（`Compare-Object` 无 `=>` 侧差异）。即删除未产生任何新断链。
+  - 说明：`unresolved` 是**独立对照**，不替代自动化测试；它的价值在于「删除 + 入链改写」这条最危险路径是否在真实索引里留下悬空引用。
+- **自动化证据（本轮于 `gardener/08-evals` 上跑，含 merge 之后）**：后端 `pytest packages -n 4` 在本机并行跑会出现**轮换的**单条失败（`test_the_jobs_list_limit…`、两条并发写、`test_extension_that_hangs…`），三条**单跑全部通过**，且本分支未改任何后端代码（diff 只有 `evals/` + `docs/` + 两个测试文件）——判为并行负载下的既有 flake，不记为回归。园丁相关四个测试文件单跑 **79/79 通过**。`ruff check packages plugins evals` 全绿；前端 `tsc --noEmit` 0 错、`npm test` 748/748、`npm run build` 绿。
+- **园丁评测（真实模型、确定性评分）实测：4 轮里 3 轮 6/7、1 轮 7/7。** 唯一不稳定的用例是 `multi-topic`，且**不是评分器的问题**（细节见下条）。四轮 `created` 记录：
+  - `001915`：2 篇，来源 4 + 2 → **通过**
+  - `001240`：2 篇，来源 4 + 2 → 通过（首轮因判据过严被误判，修正后同数据为通过）
+  - `015002`：2 篇，来源 4 + 4 → **失败**（第二篇同时引了「检索」与「性能」的来源）
+  - `015053`：2 篇，来源 4 + 4 → **失败**（同上，标题 `整理/检索索引的性能实测与空间开销.md`）
+  - 复跑 `multi-topic` 单例（按 `docs/eval-loops.md` 的采样规则）**复现失败**，所以这是**真实的、可复现的行为不稳定**，不是单次抖动。
+- **`multi-topic` 的结论（如实记录，不粉饰）**：规格要求「混合材料产出至少两篇成熟笔记，**每篇只引用本主题的来源**」。模型每次都产出 2 篇，但约一半的轮次把 `原料/检索/系统设计.md`、`原料/检索/召回策略.md` 也算进「性能/索引」那篇的来源里——它把 `系统设计#索引结构` 当作索引内存结论的依据（这在内容上说得通，但违反了「每篇只引用本主题来源」这条字面要求）。**评分器没有放宽**：放宽就等于把规格要求删掉。这是本规格交给后续的**真实质量项**：要么在 `skills/gardener/SKILL.md` 里把「一篇成熟笔记只归属一个主题，跨主题的依据放交叉引用而不是来源清单」写清楚，要么承认这条要求对强相关主题过严并改规格。本轮不改 Skill（属 ticket 04/06 的合同），只如实记录。
+- **`unresolved` 交叉校验**见上；它不替代自动化测试。
+- **发现并修掉的一处缺陷（评测自身）**：`evals/gardener` 的 `topics_separate` 初版把「成熟笔记正文里跨主题的 `[[链接]]`」判为混合，首次真模型跑 `multi-topic` 失败；看实际产物后确认那两篇笔记完全正确（跨主题链接指向的是**另一篇成熟笔记**，是交叉引用而非揉合），是检查写得过严。已改为只判报告 `sources` 的归属（那一行才是来源声明），并为「允许交叉引用」补了单测。这说明真实模型跑一遍是必要的：纯离线断言发现不了这种「判据本身错了」的失败。
+- **验收残留（用户需知/可自行清理）**：`accept-vault` 下留有本轮产物——`验收样例-园丁/`（我建的 3 个测试文件，untracked）、`整理/` 下 3 篇园丁真实产出的成熟笔记、`Ark 工作区/gardener/deletions/d3b825e2-….md`（执行记录，已随快照提交）。均未删除，供复查；确认无用后可自行删除。
+- **未覆盖项（如实记录）**：① 通知投递的端到端（`ctx.notify` → Obsidian 弹窗）**未在实机观察**——本轮作业都是页面开着时完成的，未等到分钟级投递轮 + shell 15s 轮询的自然路径；自动化有覆盖（`test_gardener_notify_serve.py`），实机留待日常观察。② 「并入已有笔记」目标路径的实机点击未走（自动化覆盖 `test_a_target_note_is_merged_into_with_patch_and_creates_nothing`）。③ 删除的 `undo` 未在实机点（git 快照与自动化覆盖）。
+
 ### 本次实机验收记录（2026-12-01，部署滞后补正 @ `054bcfc`）
 
 - **背景**：调查 Obsidian 1.15.1 原生 CLI 时发现，部署的插件停在 `476f19c`（12-01 00:55 构建），`main` 已到 `054bcfc`。中间两次改 CSS 未部署：`370fb18`（+29 行，`button.ark-ctx-note` / `button.ark-session-btn` 级联重申）与 `054bcfc`（+14 行，焦点环扩展到 3 个表单控件）。**门禁抓到了缺陷、也修了，但没部署** —— 实机 `.ark-session-btn` 量到 30px（应 28px）。

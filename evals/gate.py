@@ -11,6 +11,11 @@ Three suites, one exit code:
 * ``loop`` - the promoted cases in ``evals/cases/*.json``: each one came from a real trace that
   went wrong once, so it is a regression test with a named source turn.
 
+A fourth suite, ``gardener``, is **manual only** - it runs when named (``--only gardener``) and
+never as part of the gate: it is not in ``SUITES``, so a bare ``python evals/gate.py`` and CI's
+``gate.py --json`` do not select it. See ``MANUAL_SUITES`` for why it lives here rather than in a
+separate script.
+
 The two model suites need a real model. Without one they report ``SKIP`` and exit 0 by default,
 so a laptop without a key can still run ``offline``; ``--strict`` turns that into exit 2, which is
 what CI uses so a misconfigured secret fails loudly instead of silently proving nothing.
@@ -22,6 +27,7 @@ not a passed case, and a report that cannot say which of the three each case was
     python evals/gate.py                 # all three suites
     python evals/gate.py --only offline   # no model needed; the CI-suitable subset
     python evals/gate.py --only loop     # just the promoted cases (what pre-push runs)
+    python evals/gate.py --only gardener # the gardener evals (manual only; needs a real model)
     python evals/gate.py --strict --json gate.json
 """
 
@@ -46,8 +52,24 @@ import retrieval  # noqa: E402
 import run as handwritten  # noqa: E402
 
 SUITES = ("offline", "handwritten", "loop")
-#: Suites that need a chat model. `offline` deliberately is not one of them.
-MODEL_SUITES = ("handwritten", "loop")
+#: Suites that need a chat model. `offline` deliberately is not one of them. `gardener` is here so
+#: that naming it without a key prints SKIP and exits 0, like every other model suite: the skip
+#: branch is computed from the suites actually selected, so membership here never pulls the
+#: gardener into a run that did not ask for it.
+MODEL_SUITES = ("handwritten", "loop", "gardener")
+#: A suite that runs only when it is named. It is not in `SUITES`, so neither the default `--only`
+#: nor CI's bare `gate.py --json` selects it - and the gate never adds a suite to `--only` itself.
+#: Naming it is the only way in: `python evals/gate.py --only gardener`.
+#:
+#: Why here rather than a standalone script: it shares the gate's report, summary, skip and
+#: exit-code contract, so the pre-push hook and CI stay byte-identical while a human still asks
+#: for the suite by name.
+#:
+#: Why not the alternative - add it to `SUITES` and accept that a bare local run includes it:
+#: `.github/workflows/test.yml` runs `python evals/gate.py --json gate-report.json` with no
+#: `--only`, so "a bare local run includes it" and "CI runs it" are the same statement. The ticket
+#: forbids the second, so it forbids the first. See `docs/eval-loops.md`.
+MANUAL_SUITES = ("gardener",)
 LOCAL_ENV = REPO / ".env.eval"
 #: The promoted cases are the only suite scored against a committed dataset.
 LOOP_DATASET = HERE / "cases"
@@ -133,6 +155,46 @@ def run_loop(names: list[str]) -> list[dict]:
     return results
 
 
+def gardener_case_names() -> list[str]:
+    """The gardener suite's case names, imported lazily.
+
+    Lazy because the module lives in `evals/gardener/` with its own `sys.path` setup, and a
+    machine with no model must still run `--only offline` without importing it. A broken gardener
+    module therefore breaks only `--only gardener`, which is the suite it belongs to.
+    """
+    import importlib
+
+    runner = importlib.import_module("gardener.runner")
+    return list(runner.case_set.CASES)
+
+
+def run_gardener(names: list[str]) -> list[dict]:
+    """Run the gardener suite's cases and shape them like the other suites' rows.
+
+    The gardener writes its own evidence under `.scratch/eval-runs/` (report, clusters, the
+    model's answer), so the gate row keeps only what the summary needs: pass/fail, the failed
+    check ids, and the 归因 hints.
+    """
+    import importlib
+
+    runner = importlib.import_module("gardener.runner")
+    results = []
+    for record in runner.run(names):
+        failures = [f"{row['id']}: {row['detail']}" for row in record.get("results", []) if not row["ok"]]
+        failures += record.get("errors", [])
+        results.append(
+            {
+                "suite": "gardener",
+                "case": record["case"],
+                "passed": bool(record.get("passed")),
+                "skipped": False,
+                "failures": failures,
+                "attribution": record.get("attribution", []),
+            }
+        )
+    return results
+
+
 def run_offline() -> list[dict]:
     """Score the retrieval baseline; never touches a model, so it always runs.
 
@@ -208,14 +270,20 @@ def select(only: list[str], everything: dict[str, list[str]], pattern: str | Non
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the eval gate: handwritten cases + promoted cases")
-    parser.add_argument("--only", default=",".join(SUITES), help="comma separated: handwritten,loop")
+    parser.add_argument(
+        "--only",
+        default=",".join(SUITES),
+        help="comma separated: " + ",".join(SUITES) + " (name " + ",".join(MANUAL_SUITES) + " to include it)",
+    )
     parser.add_argument("--filter", default=None, help="only run cases whose name contains this")
     parser.add_argument("--strict", action="store_true", help="missing model config is a failure, not a skip")
     parser.add_argument("--json", dest="report", type=Path, default=None, help="write a machine readable report")
     args = parser.parse_args(argv)
 
     only = [part.strip() for part in args.only.split(",") if part.strip()]
-    unknown = [suite for suite in only if suite not in SUITES]
+    # A manual suite may be *named* but is never selected for you: `known` is what `--only` accepts,
+    # `SUITES` is what a bare run - and therefore CI - selects.
+    unknown = [suite for suite in only if suite not in SUITES + MANUAL_SUITES]
     if unknown:
         print(f"unknown suite(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
@@ -229,6 +297,11 @@ def main(argv: list[str] | None = None) -> int:
         "handwritten": list(handwritten.CASES),
         "loop": list(cases.load_cases()),
     }
+    # Built only for a suite that was asked for: importing the gardener module costs a `sys.path`
+    # change, and a run that never names it must not depend on it.
+    for suite in MANUAL_SUITES:
+        if suite in only:
+            everything[suite] = gardener_case_names()
     wanted = select(only, everything, args.filter)
     if args.filter and not any(wanted.values()):
         print(f"no case matched {args.filter!r}", file=sys.stderr)
@@ -289,6 +362,8 @@ def main(argv: list[str] | None = None) -> int:
             results = run_offline()
         elif suite == "handwritten":
             results = run_handwritten(names)
+        elif suite == "gardener":
+            results = run_gardener(names)
         else:
             results = run_loop(names)
         report["cases"].extend(results)
