@@ -56,6 +56,7 @@ REQUIRED_PARAMS = {
     "patch": {"path"},
     "set_props": {"path", "props"},
     "move": {"src", "dst"},
+    "delete": {"paths"},
     "read": {"path"},
     "outline": {"path"},
     "links": {"path"},
