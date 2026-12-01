@@ -136,12 +136,13 @@ HTTP 端口默认只绑本机。无论是否开放到局域网，都使用 Beare
 | `write` | `path, content, mode=create\|overwrite\|append, expected_hash?` | 写笔记；传 `expected_hash` 时若文件已变则拒绝（`VAULT_CONTENT_CONFLICT`），`create` 不接受该参数 |
 | `patch` | `path, find, replace` 或 `heading, content` 或 `edits`，均带 `expected_hash?` | 局部修改；`edits` 为 `[{find, replace, near_line?}]`，同一次调用多处原子替换 |
 | `move` | `src, dst` | 移动或重命名，同时更新反向链接 |
+| `delete` | `paths: [{path, replacement?}, …]` | 删除一篇或多篇笔记；指定替代笔记时把指向它的链接改指向替代笔记，批注文件随笔记同删同还原，一次调用一个快照 |
 | `links` | `path` | 出链和反链；私密笔记不作为邻居出现 |
 | `set_props` | `path, props, expected_hash?` | 修改 frontmatter |
 
 内部机制：
 
-- **路径守卫**：所有路径解析后必须在 vault 根目录内，`raw/` 等只读目录拒绝写入。通用工具（`read`、`write`、`patch`、`move`、`links`、`set_props`）还拒绝以下路径，读写都不行：
+- **路径守卫**：所有路径解析后必须在 vault 根目录内，`raw/` 等只读目录拒绝写入。通用工具（`read`、`write`、`patch`、`move`、`delete`、`links`、`set_props`）还拒绝以下路径，读写都不行：
   - 任何一段以 `.` 开头的路径（`.git/`、`.ark/`、`.env`、`.obsidian/` 等），防止读走 token、改 git 配置执行命令；
   - 根目录的 `ark.toml`，防止改掉只读目录等安全配置；
   - `ark/` 状态目录，线程、记忆和确认日志只能经 context、memory 的专用工具读写，防止绕过推断和确认的规则。
