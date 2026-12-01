@@ -127,6 +127,43 @@ const notes = { notes: [
   { path: '笔记/乙.md', title: '乙' },
 ] };
 
+// Ticket 06's records. A plan job carries `clusters` / `plan_is_valid` / `scope` / `text` and no
+// report at all - which is what the backend's `job_view` emits for `kind: plan` - so the view's
+// assertions here are about a record the server really produces, not a shape the test invented.
+const planned = {
+  id: 'job-plan', kind: 'plan', status: 'succeeded', entry: null, folder: null,
+  material: null, target: null, sources: [], source_count: 0,
+  report: null, report_is_valid: false,
+  scope: 'vault', text: null, clusters: [
+    { name: '甲乙两篇的实证结论',
+      description: '两篇都在同一周记了结论，可以合成一篇带出处的实证综述。',
+      notes: ['笔记/甲.md', '笔记/乙.md'] },
+    { name: '学习笔记的整理', description: '单独一篇学习记录，够独立成文。',
+      notes: ['笔记/乙.md'] },
+  ],
+  plan_is_valid: true, candidate_count: 4, cluster_count: 2,
+  result_text: '分成两类。',
+  error: null, commit: null, usage: { input: 20, output: 8 },
+  created_at: '2026-12-01T11:00:00+08:00', started_at: '2026-12-01T11:00:01+08:00',
+  ended_at: '2026-12-01T11:00:30+08:00',
+};
+
+const plannedTopic = {
+  ...planned, id: 'job-plan-topic', scope: 'topic', text: '结合库内笔记写一份记忆方向的学习计划',
+  clusters: [{
+    name: '关于 Agent 记忆的资料',
+    description: '库里就是这几篇，够写一篇。',
+    notes: ['笔记/甲.md'],
+  }],
+  candidate_count: 2, cluster_count: 1,
+};
+
+const brokenPlan = {
+  ...planned, id: 'job-plan-broken', scope: 'topic', text: '整理一下',
+  clusters: [], plan_is_valid: false, candidate_count: 2, cluster_count: 0,
+  result_text: '我规划了一下，但忘了附代码块。',
+};
+
 const served = (body: unknown) => async () => new Response(JSON.stringify(body));
 
 describe('the gardener workbench view', () => {
@@ -408,5 +445,242 @@ describe('the gardener workbench view', () => {
       polledWhileSettled,
       rootClassRemoved: container.classList.contains('ark-gardener-view'),
     })).toEqual({ polledWhileSettled: false, rootClassRemoved: false });
+  });
+
+  /* --------------------------------------------------- ticket 06: plan and confirm ---
+     Every assertion below is scoped to `.ark-gardener-plan` (the section only `renderPlan`
+     writes), because the form's static hint also says 主题簇 and a whole-container substring test
+     would pass for the wrong reason. */
+
+  const planSection = (container: HTMLElement) => container.querySelector('.ark-gardener-plan')!;
+  const clusters = (container: HTMLElement) =>
+    [...planSection(container).querySelectorAll('.ark-gardener-cluster')];
+  const clusterBoxes = (container: HTMLElement, index: number) =>
+    [...clusters(container)[index]!.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[];
+
+  it('the topic box submits a plan job with the topic text', async () => {
+    const posted: Array<{ url: string; body: object }> = [];
+    const h = harness(async (url, init) => {
+      if (url.endsWith('/plan') && init?.method === 'POST') {
+        posted.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ id: 'job-plan-topic', scope: 'topic',
+          text: '结合库内笔记写一份记忆方向的学习计划', candidate_count: 2 }));
+      }
+      return new Response(JSON.stringify({ folder: '整理/', jobs: [reported] }));
+    });
+    const container = await mounted(h);
+    (container.querySelector('#ark-gardener-plan-text') as HTMLInputElement).value =
+      '结合库内笔记写一份记忆方向的学习计划';
+    click(container.querySelector('.ark-gardener-plan-run'));
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+
+    expect(saveResult('gardener-view-plan-topic', posted[0]!.body)).toEqual({
+      scope: 'topic', text: '结合库内笔记写一份记忆方向的学习计划',
+    });
+  });
+
+  it('the 全库规划 button submits a plan job with vault scope', async () => {
+    const posted: Array<{ url: string; body: object }> = [];
+    const h = harness(async (url, init) => {
+      if (url.endsWith('/plan') && init?.method === 'POST') {
+        posted.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ id: 'job-plan', scope: 'vault', candidate_count: 4 }));
+      }
+      return new Response(JSON.stringify({ folder: '整理/', jobs: [reported] }));
+    });
+    const container = await mounted(h);
+    // A text left in the box must not be sent by the vault button: the scope decides the body.
+    (container.querySelector('#ark-gardener-plan-text') as HTMLInputElement).value = '不该带上的主题';
+    click(container.querySelector('.ark-gardener-plan-vault'));
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+
+    expect(saveResult('gardener-view-plan-vault', posted[0]!.body)).toEqual({ scope: 'vault' });
+  });
+
+  it('renders a finished plan as clusters with name, description and checkable notes', async () => {
+    const h = harness(served({ folder: '整理/', jobs: [planned] }));
+    const container = await mounted(h);
+
+    await vi.waitFor(() => expect(clusters(container).length).toBe(2));
+    const rows = clusters(container);
+    const names = rows.map(row => (row.querySelector('.ark-gardener-cluster-name') as HTMLElement).textContent);
+    const descriptions = rows.map(
+      row => (row.querySelector('.ark-gardener-cluster-desc') as HTMLElement).textContent,
+    );
+
+    expect(saveResult('gardener-view-plan-clusters', {
+      names,
+      descriptions,
+      firstNotes: clusterBoxes(container, 0).map(box => box.checked),
+      firstPaths: [...rows[0]!.querySelectorAll('.ark-gardener-source-path')].map(n => n.textContent),
+      // The plan job has no report: selecting the plan in the job list must not paint one.
+      reportSectionText: container.querySelector('.ark-gardener-report')!.textContent,
+      hasConfirm: rows.every(row => row.querySelector('.ark-gardener-cluster-keep') !== null),
+      hasDiscard: rows.every(row => row.querySelector('.ark-gardener-cluster-drop') !== null),
+    })).toEqual({
+      names: ['甲乙两篇的实证结论', '学习笔记的整理'],
+      descriptions: [
+        '两篇都在同一周记了结论，可以合成一篇带出处的实证综述。',
+        '单独一篇学习记录，够独立成文。',
+      ],
+      firstNotes: [true, true],
+      firstPaths: ['笔记/甲.md', '笔记/乙.md'],
+      reportSectionText: '选择一个作业查看整理报告。',
+      hasConfirm: true,
+      hasDiscard: true,
+    });
+  });
+
+  it('confirming one cluster submits a synthesize with only the checked paths', async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const h = harness(async (url, init) => {
+      if (url.endsWith('/confirm') && init?.method === 'POST') {
+        posted.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: 'job-reported', cluster: '甲乙两篇的实证结论',
+          source_count: 1, sources: [] }));
+      }
+      return new Response(JSON.stringify({ folder: '整理/', jobs: [planned] }));
+    });
+    const container = await mounted(h);
+    await vi.waitFor(() => expect(clusters(container).length).toBe(2));
+
+    // Untick the second note, then confirm the first cluster.
+    clusterBoxes(container, 0)[1]!.click();
+    click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-keep'));
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+
+    expect(saveResult('gardener-view-cluster-confirm', posted[0])).toEqual({
+      cluster: '甲乙两篇的实证结论',
+      text: null,
+      paths: ['笔记/甲.md'],
+    });
+  });
+
+  it('a note added to a cluster is sent with the confirmation', async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const h = harness(async (url, init) => {
+      if (url.endsWith('/confirm') && init?.method === 'POST') {
+        posted.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: 'job-reported' }));
+      }
+      return new Response(JSON.stringify({ folder: '整理/', jobs: [plannedTopic] }));
+    });
+    const container = await mounted(h);
+    await vi.waitFor(() => expect(clusters(container).length).toBe(1));
+
+    const addInput = clusters(container)[0]!.querySelector('.ark-gardener-input') as HTMLInputElement;
+    addInput.value = '整理/已有成熟笔记.md';
+    click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-add'));
+    await vi.waitFor(() =>
+      expect([...clusters(container)[0]!.querySelectorAll('.ark-gardener-source-path')].length).toBe(2));
+    click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-keep'));
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+
+    expect(saveResult('gardener-view-cluster-add', posted[0])).toEqual({
+      cluster: '关于 Agent 记忆的资料',
+      // The topic text rides along: the synthesize prompt says which question the cluster answers.
+      text: '结合库内笔记写一份记忆方向的学习计划',
+      paths: ['笔记/甲.md', '整理/已有成熟笔记.md'],
+    });
+  });
+
+  it('confirming two clusters submits two independent jobs', async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const h = harness(async (url, init) => {
+      if (url.endsWith('/confirm') && init?.method === 'POST') {
+        posted.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: `job-${posted.length}` }));
+      }
+      return new Response(JSON.stringify({ folder: '整理/', jobs: [planned] }));
+    });
+    const container = await mounted(h);
+    await vi.waitFor(() => expect(clusters(container).length).toBe(2));
+
+    click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-keep'));
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+    // The confirmed cluster leaves the list on the next render, so the second click can only hit
+    // the other one - which is what makes "two confirmations, two jobs" a statement about the
+    // page the user is clicking, not about the array index the test happens to pass.
+    await vi.waitFor(() => expect(clusters(container).length).toBe(1));
+    const afterFirst = clusters(container).length;
+    click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-keep'));
+    await vi.waitFor(() => expect(posted.length).toBe(2));
+
+    expect(saveResult('gardener-view-cluster-batch', {
+      clusters: posted.map(body => body.cluster),
+      paths: posted.map(body => body.paths),
+      remainingAfterFirst: afterFirst,
+    })).toEqual({
+      clusters: ['甲乙两篇的实证结论', '学习笔记的整理'],
+      paths: [['笔记/甲.md', '笔记/乙.md'], ['笔记/乙.md']],
+      // The confirmed cluster leaves the list, so the next click can only hit the other one.
+      remainingAfterFirst: 1,
+    });
+  });
+
+  it('discarding a cluster removes it and submits nothing', async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const h = harness(async (url, init) => {
+      if (url.endsWith('/confirm') && init?.method === 'POST') {
+        posted.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: 'job-x' }));
+      }
+      return new Response(JSON.stringify({ folder: '整理/', jobs: [planned] }));
+    });
+    const container = await mounted(h);
+    await vi.waitFor(() => expect(clusters(container).length).toBe(2));
+
+    click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-drop'));
+    await vi.waitFor(() => expect(clusters(container).length).toBe(1));
+
+    expect(saveResult('gardener-view-cluster-discard', {
+      remaining: clusters(container).map(
+        row => (row.querySelector('.ark-gardener-cluster-name') as HTMLElement).textContent,
+      ),
+      posted: posted.length,
+    })).toEqual({ remaining: ['学习笔记的整理'], posted: 0 });
+  });
+
+  it('an unusable plan shows its raw text and offers no confirm path', async () => {
+    const h = harness(served({ folder: '整理/', jobs: [brokenPlan] }));
+    const container = await mounted(h);
+    const section = planSection(container);
+    await vi.waitFor(() => expect(section.querySelector('.ark-gardener-invalid')).not.toBeNull());
+
+    expect(saveResult('gardener-view-plan-invalid', {
+      sentence: section.querySelector('.ark-gardener-invalid')?.textContent,
+      raw: section.querySelector('.ark-gardener-raw')?.textContent,
+      // The hard rule: no checkbox and no confirm/discard button anywhere in the plan section.
+      boxes: section.querySelectorAll('input[type="checkbox"]').length,
+      confirmButtons: [...section.querySelectorAll('button')]
+        .filter(button => String(button.textContent).includes('确认')).length,
+      discardButtons: [...section.querySelectorAll('button')]
+        .filter(button => String(button.textContent).includes('丢弃')).length,
+      clustersRendered: section.querySelectorAll('.ark-gardener-cluster').length,
+    })).toEqual({
+      sentence: '规划格式无效，没有可确认的主题簇',
+      raw: '我规划了一下，但忘了附代码块。',
+      boxes: 0,
+      confirmButtons: 0,
+      discardButtons: 0,
+      clustersRendered: 0,
+    });
+  });
+
+  it('a queued plan says it is planning and writes nothing yet', async () => {
+    const queued = { ...planned, id: 'job-plan-queued', status: 'queued', started_at: null,
+      clusters: [], plan_is_valid: false, cluster_count: 0, result_text: '' };
+    const h = harness(served({ folder: '整理/', jobs: [queued] }));
+    const container = await mounted(h);
+    const section = planSection(container);
+    await vi.waitFor(() => expect(section.querySelector('.ark-gardener-progress')).not.toBeNull());
+
+    expect(saveResult('gardener-view-plan-queued', {
+      progress: section.querySelector('.ark-gardener-progress')?.textContent,
+      boxes: section.querySelectorAll('input[type="checkbox"]').length,
+    })).toEqual({
+      progress: '规划已排队，轮到时开始。',
+      boxes: 0,
+    });
   });
 });
