@@ -959,15 +959,28 @@ export function setup(ctx) {
         if (event.key === 'Enter') { event.preventDefault(); void submitPlan('topic'); }
       };
 
-      /** Open one job's report by id, from a routed notification. */
+      /** Open one job's report by id, from a routed notification.
+       *
+       * All three regions repaint, because the page is three panes over one `picked` id and a
+       * notice names *one* job. Painting only the report and the list left the plan section
+       * showing whichever plan it had chosen before (`visiblePlan` falls back to the newest plan
+       * when `picked` is not one), so a notice routed to a plan job scrolled to a row while the
+       * cluster list above it belonged to a different run. The row's own click handler has always
+       * painted all three; this is the same set.
+       */
       function revealJob(jobId) {
         revealTarget = null;
         picked = jobId;
         renderJobs();
         renderReport();
-        // The report region is below the job list on a narrow panel; bring it into view so the
-        // notice's promise ("open the page at that report") holds without scrolling.
-        reportSection.scrollIntoView?.({ block: 'nearest' });
+        renderPlan();
+        // The report region is below the job list on a narrow panel; bring the region that
+        // actually belongs to this job into view, so the notice's promise ("open the page at that
+        // report") holds without scrolling. A plan's answer is in the plan section, not the
+        // report pane - which only says where to look.
+        const job = jobs.find(item => item.id === jobId);
+        const target = job && job.kind === 'plan' ? planSection : reportSection;
+        target.scrollIntoView?.({ block: 'nearest' });
       }
 
       view.onReveal = revealJob;

@@ -617,6 +617,46 @@ describe('the gardener workbench view', () => {
     });
   });
 
+  it('a notice routed to a plan job repaints the plan region, not only the report', async () => {
+    // Two finished plans plus a synthesize report. The newest plan is the one the plan region
+    // shows by default (`visiblePlan` falls back to the first `kind === 'plan'` in the list), so a
+    // notice pointing at the *older* plan can only be honoured if `revealJob` repaints the plan
+    // region - painting only the report and the job list leaves the section showing the other
+    // plan, which is what the notice's promise ("open the page at that job's report") forbids.
+    const olderPlan = { ...planned, id: 'job-plan-older', scope: 'topic', text: '旧主题',
+      clusters: [{ name: '旧主题的簇', description: '上一次规划的结果。', notes: ['笔记/甲.md'] }] };
+    const newerPlan = { ...planned, id: 'job-plan-newer', scope: 'vault',
+      clusters: [{ name: '最新规划的簇', description: '较新的结果。', notes: ['笔记/乙.md'] }] };
+    // Newest first, the order `/jobs` answers in and the order `visiblePlan` falls back through.
+    const h = harness(served({ folder: '整理/', jobs: [newerPlan, olderPlan, reported] }));
+    await h.views.refresh();
+    const view = h.views.views[0]!;
+
+    const container = dom.window.document.createElement('div');
+    dom.window.document.body.append(container);
+    disposeMount = view.mount(container) || null;
+    await vi.waitFor(() => expect(jobRows(container).length).toBe(3));
+
+    const planNames = () => [...container.querySelectorAll('.ark-gardener-plan .ark-gardener-cluster-name')]
+      .map(node => node.textContent);
+    const beforeReveal = planNames();
+    view.reveal?.({ job: 'job-plan-older' });
+    await vi.waitFor(() => expect(planNames()).toContain('旧主题的簇'));
+
+    expect(saveResult('gardener-view-reveal-plan', {
+      // The default view is the newest plan; the notice named the other one.
+      beforeReveal,
+      afterReveal: planNames(),
+      pickedStatus: (container.querySelector('.ark-gardener-job-on .ark-gardener-status') as HTMLElement).textContent,
+      planMeta: container.querySelector('.ark-gardener-plan .ark-gardener-report-meta')?.textContent,
+    })).toEqual({
+      beforeReveal: ['最新规划的簇'],
+      afterReveal: ['旧主题的簇'],
+      pickedStatus: '已完成',
+      planMeta: '已完成 · 主题 · 旧主题',
+    });
+  });
+
   it('does not poll once every job is settled, and stops everything on dispose', async () => {    const h = harness(served({ folder: '整理/', jobs: [reported] }));
     const container = await mounted(h);
     const callsAfterMount = h.fetcher.mock.calls.length;
