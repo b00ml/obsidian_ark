@@ -17,7 +17,7 @@ import time
 
 import httpx
 import pytest
-from test_confirmation import ENV
+from test_confirmation import ENV, tool_calls
 from test_operation_isolation_serve import mcp
 
 #: Every field a job record carries - exactly these, no extras (ticket 02's checklist line 11).
@@ -505,6 +505,35 @@ def test_an_excluded_tool_is_refused_at_dispatch_not_only_hidden(start_serve, fa
     assert [entry["tool_name"] for entry in refused] == ["mcp__ark-core__delete"]
     assert refused[0]["success"] is False
     assert (server.vault / "note.md").is_file()
+
+
+def test_an_excluded_read_tool_in_a_concurrent_batch_is_refused_too(
+    start_serve, fake_model, plugin_dirs
+):
+    """The refusal is not a property of the serial path: a withheld *read* tool arriving in a
+    two-call step would otherwise bypass `_run_one` and execute, because the concurrent batch
+    dispatches both calls straight to `_execute_tool`."""
+    fake_model.script = [
+        tool_calls(
+            ("mcp__ark-core__read", "r1", {"path": "note.md"}),
+            ("mcp__ark-core__read", "r2", {"path": "note.md"}),
+        ),
+        {"content": "读完了"},
+    ]
+    server = start_jobs(start_serve, fake_model)
+    (server.vault / "note.md").write_text("# note\n笔记正文\n", encoding="utf-8")
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, plugin="runner2", exclude_tools=["read"])
+        wait_job(http, accepted["id"], "succeeded")
+
+    entries = [
+        json.loads(line)
+        for line in (server.vault / ".ark" / "agent-runs.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    calls = [entry for entry in entries if entry.get("type") == "tool_call"]
+    assert [entry["tool_name"] for entry in calls] == ["mcp__ark-core__read"] * 2
+    assert all(entry["success"] is False for entry in calls), "a withheld read tool ran via the batch path"
 
 
 def test_the_same_vault_still_offers_the_foreground_chat_every_published_tool(

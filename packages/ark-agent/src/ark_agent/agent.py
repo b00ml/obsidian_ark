@@ -1685,6 +1685,11 @@ class Agent:
         registry did not declare `read`, or one of this process's own meta tools keeps every call
         in it strictly ordered. A resumed call (`state.decided`) is serial for the same reason:
         the user's decision is about that one call, and the write it approves must land first.
+
+        A call this run's `tool_allow` refuses also makes the batch serial, so the refusal happens
+        where every other refusal happens (`_run_one`) instead of the batch dispatching it: this
+        path calls `_execute_tool` directly and would otherwise run a withheld tool the model was
+        never offered.
         """
         if state.decided is not None or len(state.queue) < 2:
             return None
@@ -1692,6 +1697,8 @@ class Agent:
         for tool_call in state.queue:
             tool_name = tool_call["function"]["name"]
             if not self.disclosure.available(tool_name):
+                return None
+            if not self._allowed(tool_name, state.contracts.get(tool_name)):
                 return None
             if tool_name in LOCAL_TOOLS:  # a Skill load, a group activation or a plan update answers *this* step
                 return None

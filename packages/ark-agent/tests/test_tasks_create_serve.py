@@ -219,7 +219,11 @@ def test_agent_turn_and_plugin_calls_share_one_snapshot(start_serve, fake_model,
         tool_call("mcp__ark-core__wallbuster_probe", "a2", path="../tasks/steal.md"),
         {"content": "Planned."},
     ]
+    # The turn must reach both the `tasks` group and the plugin probe in one step, so the surface
+    # is mounted in full: this scenario is about snapshot membership, not progressive disclosure
+    # (a bare install already publishes past the default threshold of 30).
     server = start_serve(toml=CORE_TOML.format(api_base=fake_model.api_base)
+                         + '\n[agent]\ntool_disclosure_threshold = 1000\n'
                          + '\n[plugins]\nenabled = ["tasks", "wallbuster"]\n', env=ENV)
     plugin_rows_before = commits(server, "plugin:tasks")  # the startup context snapshot only
     seen = turn(server, "plan-chat")
