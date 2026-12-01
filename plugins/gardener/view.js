@@ -52,8 +52,12 @@ button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,
 .ark-gardener-source input{flex:none;margin:0;accent-color:var(--ark-accent)}
 .ark-gardener-source-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ark-gardener-source-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ark-gardener-source-pick{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--ark-space-2);border:0;background:none;color:inherit;font:inherit;text-align:left;padding:0;cursor:pointer}
-.ark-gardener-source-pick:hover .ark-gardener-source-title{color:var(--ark-accent)}
+/* DESIGN.md §4: every rule below that declares a property Obsidian's own
+   button:not(.clickable-icon) rule also declares must be written on the element-qualified
+   selector, or the host wins and the control renders at its 30px, off-grid height.
+   check_button_cascade.py does not scan plugins/, so this is by hand. */
+button.ark-gardener-source-pick{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--ark-space-2);border:0;background:none;color:inherit;font:inherit;text-align:left;padding:0;cursor:pointer}
+button.ark-gardener-source-pick:hover .ark-gardener-source-title{color:var(--ark-accent)}
 .ark-gardener-empty{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 
 .ark-gardener-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
@@ -74,9 +78,9 @@ button.ark-gardener-ghost:hover{color:var(--ark-text);border-color:var(--ark-bor
 .ark-gardener-jobs{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-gardener-jobs-head{display:flex;align-items:center;gap:var(--ark-space-2)}
 .ark-gardener-subtitle{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text-muted)}
-.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:all var(--ark-motion)}
-.ark-gardener-job:hover{background:var(--ark-bg-sunken)}
-.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
+button.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-job:hover{background:var(--ark-bg-sunken)}
+button.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
 .ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .ark-gardener-job-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ark-gardener-job-sub{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -93,8 +97,8 @@ button.ark-gardener-ghost:hover{color:var(--ark-text);border-color:var(--ark-bor
 .ark-gardener-group{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-gardener-group-head{color:var(--ark-text-muted);font-size:var(--ark-text-xs);font-weight:600;margin:0}
 .ark-gardener-note{display:flex;flex-direction:column;gap:var(--ark-space-1);padding:var(--ark-space-2) 0;min-width:0}
-.ark-gardener-note-path{border:0;background:none;color:var(--ark-accent);font:inherit;font-family:var(--ark-font-mono);font-size:var(--ark-text-sm);text-align:left;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
-.ark-gardener-note-path:hover{text-decoration:underline}
+button.ark-gardener-note-path{border:0;background:none;color:var(--ark-accent);font:inherit;font-family:var(--ark-font-mono);font-size:var(--ark-text-sm);text-align:left;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
+button.ark-gardener-note-path:hover{text-decoration:underline}
 .ark-gardener-note-sources{display:flex;flex-wrap:wrap;gap:var(--ark-space-1)}
 button.ark-gardener-src{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;transition:all var(--ark-motion)}
 button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
