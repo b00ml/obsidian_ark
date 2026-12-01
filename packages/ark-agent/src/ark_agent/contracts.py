@@ -673,7 +673,8 @@ class JobRecord(BaseModel):
     Exactly the fourteen fields the record carries, and no others: this model is the record's
     wire shape, so a field added to the engine without a matching field here (or the reverse)
     is a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`
-    is `queued` / `running` / `succeeded` / `failed` (ticket 03 adds `interrupted`); `commit`
+    is `queued` / `running` / `succeeded` / `failed` / `interrupted` - the last one meaning the
+    process running it died, so the run is gone but its input can be submitted again. `commit`
     is the single snapshot the whole run's writes landed as; `result` is the submitter's own
     structured slot, null until a finish callback fills it.
     """
@@ -702,6 +703,19 @@ class JobListResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     data: list[JobRecord]
+
+
+class JobRerunResponse(BaseModel):
+    """`POST /v1/plugins/<name>/jobs/<id>/rerun`: the id of the new job.
+
+    A rerun is a new run - a new id, the same `input`, the original record unchanged - so this
+    answers with the one thing the caller needs and nothing it could misread as an in-place
+    state change.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
 
 
 # ---------------------------------------------------------------------- ark.* SSE event payloads

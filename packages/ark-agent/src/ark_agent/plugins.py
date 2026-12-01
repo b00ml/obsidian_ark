@@ -25,9 +25,9 @@ from ark_core.identity import code_identity
 from ark_core.thinking import strip_think_blocks
 from ark_core.inprocess import connect_inprocess
 from ark_core.paths import PathGuardError, resolve_in_vault
+from ark_agent.contracts import JobRerunResponse
 from ark_agent.jobs import JobClient
 from ark_agent.scheduling import Scheduler
-
 ARK_PLUGIN_VERSION = "0.1"
 TRUST_NOTICE = "Enabled plugins run with Ark's process permissions; only enable reviewed code."
 SETTINGS_NOTE = "settings.md"
@@ -906,6 +906,29 @@ class PluginHost:
                 source = await asyncio.to_thread(path.read_bytes)
                 return Response(preamble + source, media_type="text/javascript")
             return FileResponse(path)
+
+        @router.post("/{name}/jobs/{job_id}/rerun", response_model=JobRerunResponse)
+        async def rerun(name: str, job_id: str):
+            """Rerun one of *this* plugin's failed or interrupted jobs.
+
+            Rerunning is a state-changing plugin action, so it belongs here and not under
+            `/v1/jobs`, which stays the read-only record surface (ADR 0007). It is declared
+            before the catch-all dispatch below, and it is the host's own route rather than a
+            `ctx.http` registration, because those are literal paths and cannot carry `{job_id}`.
+
+            The ownership check is the job client's, the same one every other plugin read goes
+            through: another plugin's id answers `unknown job: <id>` (404-shaped knowledge, never
+            "not allowed"), a `succeeded` or unfinished job answers the stated reason, and both
+            are 400 with the reason in `error`.
+            """
+            if self.jobs is None:
+                return JSONResponse({"error": "background jobs are not available"}, status_code=404)
+            if name not in {p.name for p in self.plugins if p.state == "enabled"}:
+                return JSONResponse({"error": "plugin route not found"}, status_code=404)
+            try:
+                return {"id": JobClient(self.jobs, name).rerun(job_id)}
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
 
         @router.api_route("/{name}/{path:path}", methods=["GET", "POST", "DELETE", "PATCH", "PUT"])
         async def dispatch(name: str, path: str, request: Request):

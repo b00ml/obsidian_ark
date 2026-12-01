@@ -114,7 +114,7 @@ patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：�
 
 ## 后台异步作业（`ctx.jobs`）
 
-一次作业是一次脱离前台连接的 Agent 运行：提交立刻返回作业 id，随后由一个宿主持有的 `asyncio` 任务在服务进程内驱动现有扁平回环跑完。它有**自己的** Agent 与**自己的**会话，不复用前台对话，也不受"面板关掉/请求断开"影响——前台对话那一轮仍然断开即收尾，作业不受此限。作业引擎在宿主 `ark-agent` 里，是通用能力；知识园丁只是它的一个使用者。
+一次作业是一次脱离前台连接的 Agent 运行：提交立刻返回作业 id，随后由宿主持有的后台 worker 在服务进程内驱动现有扁平回环跑完（同时最多 2 个，其余排队）。它有**自己的** Agent 与**自己的**会话，不复用前台对话，也不受"面板关掉/请求断开"影响——前台对话那一轮仍然断开即收尾，作业不受此限。作业引擎在宿主 `ark-agent` 里，是通用能力；知识园丁只是它的一个使用者。
 
 ```python
 job_id = ctx.jobs.submit(kind, input, exclude_tools=("delete",), on_finish=callback)
@@ -125,8 +125,16 @@ mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 - `submit(kind, input, *, exclude_tools=(), on_finish=None)` → 作业 id（`str`）。`kind` 是非空字符串，由插件自己定义语义（园丁用 `plan` / `synthesize`）；`input` 是任意可 JSON 序列化的对象，原样存进作业记录，其中 `input.prompt` 必填且非空——它就是作业内模型读到的指令。提交方名字由宿主打上，插件不传也传不了。作业在提交后立即以 `queued` 持久化，`submit` 在任何模型调用发生之前返回。
 - `get(job_id)` → 作业记录（`dict`）。不存在的 id 或**另一个插件**的 id 一律抛 `ValueError("unknown job: <id>")`：插件只能看到自己的作业，报"不存在"而不报"无权限"，不泄露 id 是否存在。
 - `list()` → 本插件作业记录的列表，最新在前。
+- `rerun(job_id)` → 新作业 id（`str`）。只接受 `failed` 或 `interrupted` 的作业：以**相同 `input`** 提交一个新作业（新 id、新会话、新操作作用域），原作业记录一个字节都不改。`succeeded` 的作业没有可重跑的（它的写入已经是一个提交好的快照），`queued` / `running` 的还是别人正在跑的——三种情况都抛 `ValueError` 并说明原因。
+- `on_finish(callback)` → `None`。注册本插件的**持久**结束回调（覆盖上一次注册），每个终态作业调用**恰好一次**。在 `setup` 里注册，或用 `await ctx.startup(...)`：回调本身过不了进程边界，所以重启后靠重新注册 + 宿主重放此前欠下的投递来兑现——`interrupted` 作业的回调就是这样在**下一个进程**里被调用一次。回调用 JobRecord 覆盖掉的注册是无法恢复的，因此注册要放在每次启动都会执行的位置。
 - `exclude_tools`：本次作业额外排除的工具名。写模型看到的全名（`mcp__ark-core__delete`）或裸名（`delete`）都可以，裸名对任何前缀生效。
-- `on_finish`：作业结束时的回调，收到终态的作业记录（`dict`）。回调返回 JSON 对象时，它被写进记录的 `result` 结构化槽；回调抛异常只记日志，不把已完成的作业改成失败。
+- 提交时的 `on_finish`：本次作业专属的回调，收到终态的作业记录（`dict`）。回调返回 JSON 对象时，它被写进记录的 `result` 结构化槽；回调抛异常只记日志，不把已完成的作业改成失败。**它只活在本进程里**，所以跨重启的可靠性来自 `ctx.jobs.on_finish`；两者都注册时，提交时的那个优先。
+
+**并发与排队**：同一时刻最多 2 个作业 `running`（常量 `MAX_RUNNING`，ADR 0007），其余保持 `queued`，按提交顺序取空位——提交顺序由宿主的 FIFO 队列保证，不是事件循环的调度顺序。
+
+**重启**：服务启动时，之前遗留的 `queued` / `running` 记录一律改为 `interrupted`（终态，`error` 写明"服务重启，作业被中断"）。这些作业已写入的内容由 Core 的既有恢复规则（`recover_incomplete_operations`）收束成一个 `Incomplete turn from last session` 快照，恢复在标记之前执行，所以记录说"被中断"时工作区已经是干净的，不会留下未提交改动。
+
+**预算用尽**：每日预算已用完时作业以 `failed` 结束，`error` 以"预算用尽"开头并附上追踪器自己的计量（如 `Daily token limit reached (500/4000)`）。这个措辞只属于作业记录，前台对话的 `ark.error` 文案保持不变。
 
 **工具面**：作业的工具表里没有任何 `external_write` 工具（不会出现无人值守又无人确认的外部写），也一定没有 `exclude_tools` 里的工具。过滤发生在宿主构建工具表的地方，不靠提示词约束：模型拿到的 `tools` 数组里就没有这些 schema，即使模型凭名字发起调用也会被拒绝、不会执行。工具分类沿用 `ark_core.contract` 的 `read` / `vault_write` / `external_write`，外部 `mcp.json` 服务自报的元数据一律视为 `external_write`。
 
@@ -142,7 +150,7 @@ mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 | `plugin` | 提交它的插件 |
 | `kind` | 作业种类，提交方定义 |
 | `input` | 提交时的输入对象，原样 |
-| `status` | `queued` → `running` → `succeeded` \| `failed` |
+| `status` | `queued` → `running` → `succeeded` \| `failed` \| `interrupted` |
 | `created_at` | 提交时刻 |
 | `started_at` | 开始运行的时刻，未开始为 `null` |
 | `ended_at` | 结束的时刻，未结束为 `null` |
@@ -153,6 +161,15 @@ mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 | `usage` | 本次作业的模型用量 `{"input": n, "output": n}` |
 | `session_id` | 作业自己的会话 id（`job-<id>`） |
 
-状态只按 `queued → running → succeeded | failed` 前进，终态不再变化。记录是只读事实：HTTP 侧只有 `GET /v1/jobs`（列出）与 `GET /v1/jobs/<id>`（单条），沿用与插件接口相同的 Bearer 与 Host/Origin 校验；提交、重跑等动作只有插件侧的 `ctx.jobs`，不注册到外部 `/mcp`，也不新增任何模型可见工具。
+状态只按 `queued → running → succeeded | failed | interrupted` 前进，终态（后三者）不再变化。记录是只读事实：HTTP 侧只有 `GET /v1/jobs`（列出）与 `GET /v1/jobs/<id>`（单条），沿用与插件接口相同的 Bearer 与 Host/Origin 校验；提交与重跑是插件的动作，不注册到外部 `/mcp`，也不新增任何模型可见工具。
+
+**重跑的 HTTP 入口**：重跑是插件自己的状态变更动作，所以它挂在插件路径下（ADR 0007 让 `/v1/jobs` 保持只读）：
+
+```
+POST /v1/plugins/<插件名>/jobs/<作业 id>/rerun   →  200 {"id": "<新作业 id>"}
+                                                 →  400 {"error": "<拒绝原因>"}
+```
+
+这是宿主统一提供的路由（不是 `ctx.http`——插件路由是字面量路径，带不了 `<id>`），鉴权与其它插件接口相同；`<插件名>` 必须是已启用的插件，且作业必须属于它：别人的 id 报 `unknown job: <id>`，`succeeded` 与未结束的作业各自说明原因。返回的是新作业 id，原记录不变。
 
 前端是独立 ES module，导出 `setup(ctx)`。`ctx.registerView({id,label,icon,mount})` 返回撤回函数，`mount(container)` 可返回视图清理函数；`ctx.request(path)` 访问自己的已鉴权接口，`ctx.openNote(path)` 打开笔记。后端与前端加载失败均撤回该次注册。插件清单、接口与声明资产使用同一 Bearer、Host/Origin 校验，不公开后端源码。
