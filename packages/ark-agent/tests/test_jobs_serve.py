@@ -449,31 +449,34 @@ def test_the_job_tool_table_has_no_external_write_tool_and_no_excluded_one(
 ):
     """The filter bites where the schemas are built: the fake model's own `tools` array carries
     no `external_write` tool (`runner_outside`), and not the tool the submitter excluded
-    (`move`) - while the read-only probe is still there and `write` is still how a job works."""
+    (`delete`, the one the gardener excludes) - while the read-only probe is still there and
+    `write` is still how a job does its work."""
     fake_model.script = [{"content": "没有外部写"}]
     server = start_jobs(start_serve, fake_model)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
-        accepted = submit(http, plugin="runner2", exclude_tools=["mcp__ark-core__move"])
+        accepted = submit(http, plugin="runner2", exclude_tools=["delete"])
         wait_job(http, accepted["id"], "succeeded")
 
     names = offered(fake_model.requests[0])
     assert "mcp__ark-core__runner_probe" in names  # a read-only plugin tool still reaches the job
     assert "mcp__ark-core__runner_outside" not in names  # the declared external_write does not
-    assert "mcp__ark-core__move" not in names  # the submitter's exclusion does not
+    assert "mcp__ark-core__delete" not in names  # a vault_write tool the submitter excluded
     assert "mcp__ark-core__write" in names  # a vault write is still how a job does its work
+    assert "mcp__ark-core__move" in names  # an unexcluded vault write stays offered
     assert {"mcp__ark-core__read", "mcp__ark-core__search"} <= names
 
 
 def test_an_excluded_tool_is_refused_at_dispatch_not_only_hidden(start_serve, fake_model, plugin_dirs):
     """A model that calls a withheld tool anyway is refused, and the call does not run: hiding
-    the schema is only the offer, refusing the call is the enforcement."""
+    the schema is only the offer, refusing the call is the enforcement. `delete` is the case
+    that matters - a job must never be able to delete a note, even by naming it."""
     fake_model.script = [
-        tool_call("mcp__ark-core__move", "m1", src="note.md", dst="moved.md"),
-        {"content": "移动被拒绝"},
+        tool_call("mcp__ark-core__delete", "d1", paths=[{"path": "note.md"}]),
+        {"content": "删除被拒绝"},
     ]
     server = start_jobs(start_serve, fake_model)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
-        accepted = submit(http, plugin="runner2", exclude_tools=["move"])
+        accepted = submit(http, plugin="runner2", exclude_tools=["delete"])
         wait_job(http, accepted["id"], "succeeded")
 
     entries = [
@@ -482,16 +485,16 @@ def test_an_excluded_tool_is_refused_at_dispatch_not_only_hidden(start_serve, fa
         if line.strip()
     ]
     refused = [entry for entry in entries if entry.get("type") == "tool_call"]
-    assert [entry["tool_name"] for entry in refused] == ["mcp__ark-core__move"]
+    assert [entry["tool_name"] for entry in refused] == ["mcp__ark-core__delete"]
     assert refused[0]["success"] is False
-    assert (server.vault / "note.md").is_file() and not (server.vault / "moved.md").exists()
+    assert (server.vault / "note.md").is_file()
 
 
 def test_the_same_vault_still_offers_the_foreground_chat_every_published_tool(
     start_serve, fake_model, plugin_dirs
 ):
     """The filter is the job's, not the host's: a foreground turn over the same vault is
-    offered the external-write probe and `move` exactly as before."""
+    offered the external-write probe and `delete` exactly as before."""
     from test_operation_isolation_serve import turn
 
     fake_model.script = [{"content": "前台回答"}, {"content": "作业回答"}]
@@ -499,14 +502,14 @@ def test_the_same_vault_still_offers_the_foreground_chat_every_published_tool(
     turn(server, "foreground")
     foreground = offered(fake_model.requests[0])
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
-        accepted = submit(http, plugin="runner2", exclude_tools=["mcp__ark-core__move"])
+        accepted = submit(http, plugin="runner2", exclude_tools=["delete"])
         wait_job(http, accepted["id"], "succeeded")
     background = offered(fake_model.requests[1])
 
     assert "mcp__ark-core__runner_outside" in foreground
-    assert "mcp__ark-core__move" in foreground
+    assert "mcp__ark-core__delete" in foreground
     assert "mcp__ark-core__runner_outside" not in background
-    assert "mcp__ark-core__move" not in background
+    assert "mcp__ark-core__delete" not in background
 
 
 # --------------------------------------------------------------------- step cap and routes
