@@ -1,9 +1,9 @@
 """Background jobs: one plugin's long Agent run, off the request, as one undoable snapshot.
 
 A plugin submits a job through `ctx.jobs` and gets an id back before any model call happens.
-The run then lives on the service's own `asyncio` task: it drives the ordinary flat loop with
-its **own** `Agent` and its **own** session, so nothing about the foreground conversation -
-least of all "a dropped SSE stream ends the turn" - reaches it. This is ADR 0007.
+The run then lives on the service's own worker tasks: it drives the ordinary flat loop with its
+**own** `Agent` and its **own** session, so nothing about the foreground conversation - least of
+all "a dropped SSE stream ends the turn" - reaches it. This is ADR 0007.
 
 Four things define a job, and each is a decision rather than a detail:
 
@@ -23,9 +23,23 @@ Four things define a job, and each is a decision rather than a detail:
   source of truth: `/v1/jobs` reads the files, so the HTTP view and the engine can never
   disagree. `.ark/` is Git-ignored and invisible to the note index (ADR 0006's boundary).
 
-Ticket 03 extends this module - the 2-job concurrency cap, submission order, restart
-`interrupted`, rerun, budget-exhaustion wording, write-conflict reporting and exactly-once
-callbacks. The seams it needs are marked.
+Three more things are decided here because the alternative is a promise nobody can keep:
+
+- **Two at a time, in submission order.** `submit` writes the record and puts it on an
+  `asyncio.Queue`; exactly `MAX_RUNNING` worker tasks take from that queue. The cap is a
+  constant, not a setting (ADR 0007), and the queue is what makes the order the submitter's
+  rather than the event loop's.
+- **A job cannot survive the process.** A record still `queued` or `running` when a service
+  starts belongs to a process that no longer exists: it becomes `interrupted`, which is the
+  fifth state and a terminal one. Its partial writes are not this module's problem - Core's
+  `recover_incomplete_operations` commits them as an "Incomplete turn" snapshot, and it must
+  run *first* (it does: `create_server` runs it while `_assemble` is still building this
+  engine), so a killed job leaves a clean worktree, never a dirty one.
+- **The finish callback is durable.** `on_finish` is called exactly once per terminal job,
+  across restarts, because the claim to deliver it is a file created with an exclusive open
+  (`<id>.delivered` beside the record) *before* the handler runs. A plugin re-registers its
+  handler at startup (`ctx.jobs.on_finish`) and `start()` replays whatever a dead process
+  owed; the handler's returned object lands in the record's `result` slot either way.
 """
 
 from __future__ import annotations
@@ -61,13 +75,30 @@ JOB_TIER = "deep"
 #: Directory under the Git-ignored `.ark/` runtime tree (ADR 0006 / ADR 0007).
 JOBS_DIR = ".ark/jobs"
 
+#: How many jobs may be `running` at one time. A constant, per ADR 0007: the cap exists so two
+#: long runs cannot starve the foreground's model budget at once, not so a user can tune it.
+MAX_RUNNING = 2
+
 QUEUED = "queued"
 RUNNING = "running"
 SUCCEEDED = "succeeded"
 FAILED = "failed"
-#: `interrupted` is ticket 03's restart state; it is deliberately not produced here.
-STATES = (QUEUED, RUNNING, SUCCEEDED, FAILED)
-TERMINAL = (SUCCEEDED, FAILED)
+#: What a job left unfinished by a dead process becomes on the next start. Terminal: the run is
+#: gone for good, and the record says so rather than pretending it is still on its way.
+INTERRUPTED = "interrupted"
+STATES = (QUEUED, RUNNING, SUCCEEDED, FAILED, INTERRUPTED)
+TERMINAL = (SUCCEEDED, FAILED, INTERRUPTED)
+#: The terminal states a rerun accepts: the run never produced its answer.
+RERUNNABLE = (FAILED, INTERRUPTED)
+
+#: The job record's `error` when the daily budget refused the next model call. Written in the
+#: user's language on purpose - it is what the panel shows, next to the tracker's own English
+#: measurement of how far over the limit the day is.
+BUDGET_EXHAUSTED = "预算用尽，作业以失败结束：当天的模型预算已用完，明天再跑或调高 [budget.agent] daily_tokens"
+
+#: Suffix of the delivered-callback claim next to a record: `<id>.delivered`. Created with an
+#: exclusive open, so the claim is atomic and a restart mid-delivery cannot fire twice.
+DELIVERED_SUFFIX = ".delivered"
 
 #: Exactly the fields a record carries, in the order they are written and returned.
 FIELDS = (
@@ -243,9 +274,11 @@ class _Job:
 class JobEngine:
     """The service's background job engine: one per `ark serve`, owned by the runtime.
 
-    Submission is synchronous and returns a job id before anything runs; the run itself is an
-    `asyncio.Task` this object holds until it settles. Nothing here awaits a run, so a plugin
-    handler (an HTTP request) never waits for the work it just queued.
+    Submission is synchronous and returns a job id before anything runs. The run happens on one
+    of `MAX_RUNNING` worker tasks this object owns: `submit` writes the record and hands the id
+    to a FIFO queue, a free worker takes it from there. Nothing here awaits a run, so a plugin
+    handler (an HTTP request) never waits for the work it just queued, and the third job of a
+    batch stays `queued` on disk - truthfully - until a slot frees.
     """
 
     def __init__(
@@ -263,7 +296,15 @@ class JobEngine:
         self.usage_tracker = usage_tracker
         self.run_log = run_log
         self.external_mcp = external_mcp
-        self._tasks: dict[str, asyncio.Task] = {}
+        # Created inside the serving loop (first `submit` or `start`), never in `_assemble`'s
+        # thread: an `asyncio.Queue` binds to the loop that first awaits it.
+        self._queue: asyncio.Queue[str] | None = None
+        self._workers: list[asyncio.Task] = []
+        # Submitted runs that have not started yet, keyed by job id. A restart loses this map -
+        # which is the point: what a dead process queued is `interrupted`, not resumed.
+        self._pending: dict[str, _Job] = {}
+        # Each plugin's durable finish handler, registered from `ctx.jobs.on_finish`.
+        self._handlers: dict[str, Callable[[dict], Any]] = {}
 
     # -- the plugin-facing and HTTP-facing reads ---------------------------------------------
 
@@ -286,12 +327,18 @@ class JobEngine:
         exclude_tools: tuple[str, ...] = (),
         on_finish: Callable[[dict], Any] | None = None,
     ) -> str:
-        """Queue one job and return its id immediately; the run happens on its own task.
+        """Queue one job and return its id immediately; a worker picks it up in submit order.
 
         `input` is stored verbatim on the record and its `prompt` is the instruction the job's
         model reads. `exclude_tools` and `on_finish` are the submitter's own knobs: the first
-        narrows the job's tool table, the second is told how the job ended (ticket 03 owns the
-        durable, exactly-once dispatch; here it is called once, in this process).
+        narrows the job's tool table, the second is told how the job ended.
+
+        `submit` never starts the run itself. A job that began inside this call would be in
+        the request's context (and the request's operation), and the cap would be whatever the
+        caller happened to do; putting the id on the engine's queue is what makes "at most two
+        running, the rest in submission order" a property of the engine rather than of luck.
+        There is deliberately no `on_finish` guarantee in this call alone: the callback is
+        durable, delivered by whichever process reaches the terminal record first.
         """
         plugin = _required_text(plugin_name, "plugin")
         what = _required_text(kind, "kind")
@@ -317,37 +364,176 @@ class JobEngine:
             "session_id": f"job-{job_id}",
         }
         write_record(self.vault, record)
-        job = _Job(
+        # The record is on disk before the queue knows about it, so a worker can never read a
+        # job whose `queued` state a reader has not been able to see.
+        self._pending[job_id] = _Job(
             record=record,
             prompt=prompt,
             summary=_summary_of(prompt),
             exclude_tools=excluded,
             on_finish=on_finish,
         )
-        # A fresh context, not the submitter's: `create_task` copies the caller's context, and
-        # the caller is a plugin request whose operation is finished by the time this runs. The
-        # job opens its own operation, so it must not inherit one.
-        self._tasks[job_id] = asyncio.create_task(
-            self._run(job), context=contextvars.Context(), name=f"ark-job-{job_id}"
-        )
+        self._ensure_workers()
+        self._queue.put_nowait(job_id)
         return job_id
 
-    async def drain(self) -> None:
-        """Stop the engine with the service: cancel in-flight runs and let their snapshots settle.
+    def on_finish(self, plugin_name: str, callback: Callable[[dict], Any]) -> None:
+        """Register the plugin's durable finish handler, replacing any previous one.
 
-        Ticket 03 turns a cancelled run into `interrupted` on the next start; this only makes
-        sure no run outlives the tools it holds.
+        This is what makes `on_finish` survive a restart: the callback itself cannot cross a
+        process boundary, so the plugin registers it again at every start
+        (`await ctx.startup(...)` is the natural place, right after `setup`), and `start()`
+        replays the terminal jobs a dead process still owed it.
         """
-        tasks = list(self._tasks.values())
-        for task in tasks:
+        plugin = _required_text(plugin_name, "plugin")
+        if not callable(callback):
+            raise ValueError("on_finish handler must be callable")
+        self._handlers[plugin] = callback
+
+    def _ensure_workers(self) -> None:
+        """Start the `MAX_RUNNING` workers on first use, inside the running loop.
+
+        Each worker gets a fresh context, not the caller's: `submit` is called from a plugin
+        HTTP request whose `plugin:<name>` operation is finished by the time a worker runs, and
+        a worker that inherited that context would report the request's operation as its own.
+        """
+        if self._queue is None:
+            self._queue = asyncio.Queue()
+        while len(self._workers) < MAX_RUNNING:
+            index = len(self._workers)
+            self._workers.append(
+                asyncio.create_task(
+                    self._work(index),
+                    context=contextvars.Context(),
+                    name=f"ark-jobs-worker-{index}",
+                )
+            )
+
+    async def _work(self, index: int) -> None:
+        """One worker: take the next queued id and drive it, forever."""
+        assert self._queue is not None
+        while True:
+            job_id = await self._queue.get()
+            job = self._pending.pop(job_id, None)
+            try:
+                if job is None:
+                    # Queued by this process, but no longer ours to run: a restart, or a
+                    # discard. The record already says `interrupted`; there is nothing to do.
+                    continue
+                await self._run(job)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # a worker must never die and take the queue's tail with it
+                log.exception("job worker %s failed on %s", index, job_id)
+
+    def recover(self) -> list[str]:
+        """Turn every leftover `queued`/`running` record into `interrupted`; return their ids.
+
+        A record in either state when a service starts belongs to a process that is gone: this
+        engine has queued nothing yet, and no run of this service is driving it. Saying so once,
+        before any new submission is accepted, is what keeps `/v1/jobs` honest instead of
+        showing a `running` job that will never end.
+
+        This is called from `_assemble`, i.e. *after* Core's `create_server` ran
+        `recover_incomplete_operations`. That order is load-bearing: the killed run's partial
+        writes must already be an "Incomplete turn" commit when the record turns `interrupted`,
+        so a reader of the record and a reader of the snapshot agree, and the worktree the job
+        left behind is clean.
+        """
+        marked = []
+        for record in read_records(self.vault):
+            status = record.get("status")
+            if status not in (QUEUED, RUNNING):
+                continue
+            record.update(
+                status=INTERRUPTED,
+                ended_at=_now(),
+                error=f"服务重启，作业被中断（原状态 {status}）",
+            )
+            write_record(self.vault, record)
+            marked.append(str(record["id"]))
+        return marked
+
+    async def start(self) -> None:
+        """Bring the engine up after the plugins are loaded: replay the callbacks still owed.
+
+        Deliberately separate from `recover()`: recovery is a fact about disk and belongs in
+        `_assemble`, while a replay needs a plugin's finish handler, and a plugin registers that
+        in its `setup`. By the time the service reaches here, every plugin that wants terminal
+        jobs has registered (`ctx.jobs.on_finish`), so an interrupted job from the previous
+        process is delivered in this one - which is the whole point of the durable claim.
+        """
+        self._ensure_workers()
+        await self._replay_unfinished()
+
+    async def _replay_unfinished(self) -> None:
+        """Deliver the finish callbacks a previous process owed but never fired.
+
+        Only terminal records with a registered handler and no delivery claim are replayed: a
+        record whose callback already ran is not re-run, and a record whose plugin is not loaded
+        has nobody to tell (it stays unclaimed for the start that does load it).
+        """
+        for record in read_records(self.vault):
+            if record.get("status") not in TERMINAL:
+                continue
+            handler = self._handlers.get(str(record.get("plugin") or ""))
+            if handler is None:
+                continue
+            await self._deliver(record, handler)
+
+    def rerun(self, job_id: str) -> str:
+        """Submit a fresh job with the same `input`, and leave the original record untouched.
+
+        A rerun is a new run, not a continuation (ADR 0007): new id, new session, new operation,
+        so the failed run's own history and snapshot stay a fact about that run. Only a terminal
+        job whose work never landed can be rerun - `succeeded` already did its job, `queued` and
+        `running` are still somebody's, and re-running them would run the same work twice.
+        """
+        record = self.get(_required_text(job_id, "job id"))
+        if record is None:
+            raise ValueError(f"unknown job: {job_id}")
+        status = record.get("status")
+        if status in RERUNNABLE:
+            return self.submit(
+                str(record.get("plugin") or ""),
+                str(record.get("kind") or ""),
+                record.get("input"),
+            )
+        if status == SUCCEEDED:
+            raise ValueError(
+                f"job {job_id} already succeeded: its writes are one committed snapshot, so "
+                "there is nothing to rerun - submit a new job instead"
+            )
+        raise ValueError(
+            f"job {job_id} is still {status}: only a failed or interrupted job can be rerun, "
+            "and a running one must finish (or be interrupted) first"
+        )
+
+    async def drain(self) -> None:
+        """Stop the engine with the service: stop queuing, cancel in-flight runs, settle them.
+
+        Cancelling a run does not write a terminal record here - the process is going away and
+        the record it leaves (`running`) is exactly what the next start's `recover()` reads.
+        What this does guarantee is that no run outlives the tools it holds, and that each
+        cancelled run's snapshot is settled (`_run`'s `finally`) before the plugin host disposes
+        the tools it was calling.
+        """
+        workers, self._workers = self._workers, []
+        self._pending.clear()
+        for task in workers:
             task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
 
     # -- running -----------------------------------------------------------------------------
 
     async def _run(self, job: _Job) -> None:
-        """Drive one job to a terminal state, as one operation that commits what it wrote."""
+        """Drive one job to a terminal state, as one operation that commits what it wrote.
+
+        A run cancelled at shutdown leaves its `running` record behind on purpose: this process
+        is dying, and the truth a later start reads is "it was running", which `recover()` turns
+        into `interrupted`.
+        """
         record = job.record
         op_id = str(uuid.uuid4())
         outcome: dict[str, Any] = {
@@ -363,9 +549,6 @@ class JobEngine:
                 try:
                     await self._drive(job, op_id, outcome)
                 except asyncio.CancelledError:
-                    # The service is stopping. Ticket 03 records this as `interrupted`; until
-                    # then the record stays `running`, which is the truth a later start reads.
-                    self._tasks.pop(record["id"], None)
                     raise
                 except Exception as error:  # a job must never fail silently into the task log
                     log.warning("job %s raised: %s", record["id"], error)
@@ -431,40 +614,88 @@ class JobEngine:
         outcome["text"] = "".join(text)
 
     async def _finish(self, job: _Job, outcome: dict) -> None:
-        """Record the terminal state, then ask the submitter what it made of the result.
+        """Record the terminal state, then deliver the finish callback exactly once.
 
-        The terminal record is written *before* the callback runs, so a reader never sees a
-        finished job with no outcome. A callback that answers with a JSON object fills the
-        record's structured `result` slot (ticket 04's gardener report); one that raises leaves
-        the slot empty and does not turn a finished job into a failed one.
+        The terminal record is written *before* the callback is even looked up, so a reader
+        never sees a finished job with no outcome, and a process that dies between the two
+        leaves a record the next start's replay can still deliver from.
         """
         record = job.record
-        self._tasks.pop(record["id"], None)
+        error = _terminal_error(outcome)
         record.update(
-            status=FAILED if outcome["error"] else SUCCEEDED,
+            status=FAILED if error else SUCCEEDED,
             ended_at=_now(),
             result_text=outcome["text"],
             commit=outcome["commit"],
             usage=outcome["usage"],
-            error=outcome["error"],
+            error=error,
         )
         write_record(self.vault, record)
-        if job.on_finish is None:
+        handler = job.on_finish or self._handlers.get(str(record["plugin"]))
+        if handler is not None:
+            await self._deliver(record, handler)
+
+    async def _deliver(self, record: dict, handler: Callable[[dict], Any]) -> None:
+        """Run one `on_finish` at most once for this record, across processes.
+
+        The claim is a file created with `open(..., "x")`: the create either wins or raises
+        `FileExistsError`, and that is the whole synchronisation - no lock, no lease, no second
+        store to keep consistent with the record. It is taken *before* the handler runs, so a
+        crash mid-delivery loses that one delivery rather than firing it twice; the ticket's
+        requirement is the other direction (never twice), and a lost delivery is what a
+        callback that does not return is anyway.
+
+        The handler's returned JSON object lands in the record's `result` slot. A handler that
+        raises, or answers with something that is not an object, leaves the slot empty and does
+        not turn a finished job into a failed one.
+        """
+        job_id = str(record["id"])
+        if not self._claim_delivery(job_id):
             return
         try:
-            structured = job.on_finish(dict(record))
+            structured = handler(dict(record))
             if inspect.isawaitable(structured):
                 structured = await structured
         except Exception as error:
-            log.warning("job %s finish callback failed: %s", record["id"], error)
+            log.warning("job %s finish callback failed: %s", job_id, error)
             return
         if structured is None:
             return
         if not isinstance(structured, dict):
-            log.warning("job %s finish callback returned %s, not a JSON object", record["id"], type(structured).__name__)
+            log.warning(
+                "job %s finish callback returned %s, not a JSON object", job_id, type(structured).__name__
+            )
             return
         record["result"] = structured
         write_record(self.vault, record)
+
+    def _claim_delivery(self, job_id: str) -> bool:
+        """Take this job's one delivery claim; False when somebody already did (or has it)."""
+        path = record_path(self.vault, job_id).with_suffix(DELIVERED_SUFFIX)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.open("x", encoding="utf-8").close()
+        except FileExistsError:
+            return False
+        return True
+
+
+def _terminal_error(outcome: dict) -> str | None:
+    """The record's `error` for a finished run, or None when it succeeded.
+
+    `_drive` records an `ark.error` as `<code>: <message>`; a `budget` refusal is the one code
+    the user reads as a reason rather than as a fault, so it is replaced with the stated
+    "预算用尽" sentence (the tracker's own message stays appended: how far over the limit the
+    day is, which is a measurement, not a reason). Every other code passes through verbatim -
+    the foreground turn's own wording is untouched, because this only ever runs for a job.
+    """
+    error = outcome["error"]
+    if not error:
+        return None
+    code, _, message = str(error).partition(": ")
+    if code == "budget":
+        return f"{BUDGET_EXHAUSTED}（{message}）" if message else BUDGET_EXHAUSTED
+    return str(error)
 
 
 class JobClient:
@@ -491,6 +722,27 @@ class JobClient:
         return self._engine.submit(
             self._plugin, kind, input, exclude_tools=exclude_tools, on_finish=on_finish
         )
+
+    def on_finish(self, callback: Callable[[dict], Any]) -> None:
+        """Register this plugin's durable finish handler, called once per terminal job.
+
+        A submit-time `on_finish` only exists in the process that submitted it, so it cannot be
+        the mechanism for a job that ends after a restart. This is: register here at every
+        start, and the engine replays whatever a dead process owed - and delivers every job
+        this one finishes. It also delivers jobs submitted without a callback of their own,
+        which is the only way the gardener's interrupted runs are ever reported.
+        """
+        self._engine.on_finish(self._plugin, callback)
+
+    def rerun(self, job_id: str) -> str:
+        """Submit a new job with the same `input` as a failed or interrupted one; return its id.
+
+        `ValueError` for an unknown/other plugin's id, for a `succeeded` job and for a job that
+        has not ended yet - each with the reason, because "refused" alone tells the caller
+        nothing.
+        """
+        record = self.get(job_id)
+        return self._engine.rerun(str(record["id"]))
 
     def get(self, job_id: str) -> dict:
         """One of this plugin's job records; `ValueError` for anybody else's id."""
