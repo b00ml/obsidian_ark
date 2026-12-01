@@ -387,13 +387,22 @@ def job_material_label(record):
     return "整理"
 
 
-def _outcome_text(result):
-    """`，新建 2 篇，修改 1 篇` for a parsed report, or "" when there is none to count."""
-    if not isinstance(result, dict):
+def _outcome_text(record):
+    """`，新建 2 篇，修改 1 篇` for a parsed report, or "" when there is none to count.
+
+    The report is read the same way `job_view` reads it - the stored `result` when the finish
+    callback has filled it, else parsed from `result_text` - so the notice's wording never
+    depends on whether a delivery round happened to land before or after that callback (which
+    is a real ordering: the startup round runs while the engine is still replaying the
+    callbacks a dead process owed). Pure either way, so it cannot disagree with the page.
+    """
+    stored = record.get("result")
+    report = stored if isinstance(stored, dict) else parse_report(record.get("result_text"))
+    if not isinstance(report, dict):
         return ""
     counts = []
     for key, verb in (("created", "新建"), ("modified", "修改")):
-        rows = result.get(key)
+        rows = report.get(key)
         if isinstance(rows, list) and rows:
             counts.append(f"{verb} {len(rows)} 篇")
     return "，" + "，".join(counts) if counts else ""
@@ -410,7 +419,7 @@ def notice_body(record):
     status = record.get("status")
     subject = f"作业 {str(record.get('id'))[:8]}（{job_material_label(record)}）"
     if status == "succeeded":
-        return f"{kind}完成：{subject}{_outcome_text(record.get('result'))}"
+        return f"{kind}完成：{subject}{_outcome_text(record)}"
     if status == "failed":
         return f"{kind}失败：{subject}：{record.get('error') or '没有原因记录'}"
     return f"{kind}中断：{subject}：{record.get('error') or '没有原因记录'}"

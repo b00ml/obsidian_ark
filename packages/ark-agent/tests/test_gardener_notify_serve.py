@@ -99,6 +99,31 @@ def confirm(http, notice_id: str) -> dict:
 # ------------------------------------------------------------------ one notice per terminal state
 
 
+def test_a_succeeded_notice_counts_the_report_even_before_the_callback_stored_it(
+    start_serve, fake_model
+):
+    """A delivery round can land between the terminal record and the finish callback.
+
+    That is a real ordering, not a hypothetical: the startup round runs while the engine is
+    still replaying the callbacks a dead process owed. The notice's body must read the report
+    the way the page does - the stored `result` when there is one, else the fence in
+    `result_text` - so the counts are never missing for a reason nobody can see.
+    """
+    fake_model.script = [reply("已整理。\n\n" + report_block(REPORT))]
+    clock = VirtualClock()
+    server = start(start_serve, fake_model, clock=clock)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A])
+        record = wait_plugin_status(http, accepted["id"], "succeeded")
+        # The callback's own write may not have landed yet; the fence in `result_text` has.
+        assert "gardener-report" in record["result_text"]
+        scan(clock)
+        notice = next(item for item in wait_for_notices(http, [f"{accepted['id']}:succeeded"])
+                      if item["id"] == f"{accepted['id']}:succeeded")
+
+    assert "新建 1 篇" in notice["body"]
+
+
 def test_a_succeeded_job_notifies_once_with_exactly_id_body_and_path(start_serve, fake_model):
     """The finished run shows up as exactly `{id, body, path}`: the id is the job plus its
     terminal state, the body says which run ended and how, the path is the gardener page at
