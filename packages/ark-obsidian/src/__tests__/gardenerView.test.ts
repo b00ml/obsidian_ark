@@ -445,6 +445,39 @@ describe('the gardener workbench view', () => {
     })).toEqual({ spacingViolations: [], offGrid: [] });
   });
 
+  it('keeps a newer mount’s reveal handler when an older disposer runs', async () => {
+    // `view.onReveal` is one slot. The shell disposes before mounting, so the ordinary path is fine,
+    // but a second mount without the first disposer would have its handler wiped by the older one.
+    const h = harness(served(library));
+    await h.views.refresh();
+    const view = h.views.views[0]!;
+
+    const first = dom.window.document.createElement('div');
+    dom.window.document.body.append(first);
+    const disposeFirst = view.mount(first) || null;
+    await vi.waitFor(() => expect(first.querySelectorAll('.ark-gardener-job').length).toBe(5));
+
+    // Mount again without disposing: the newer mount owns the slot now.
+    const second = dom.window.document.createElement('div');
+    dom.window.document.body.append(second);
+    disposeMount = view.mount(second) || null;
+    await vi.waitFor(() => expect(second.querySelectorAll('.ark-gardener-job').length).toBe(5));
+
+    // The stale disposer must not steal the live mount's reveal slot. Asserted through the public
+    // path only: `registerView` spreads the view (`pluginViews.ts:179`), so the object this test
+    // holds is the shell's copy - its `onReveal` is not the closure's slot, and reading it would
+    // test the copy rather than the view. What matters is that a reveal still lands in the mount
+    // that is up, which is exactly what a wiped slot would break.
+    disposeFirst?.();
+    view.reveal?.({ job: 'job-merged' });
+    await vi.waitFor(() => expect(second.querySelector('.ark-gardener-job-on')).not.toBeNull());
+
+    expect(saveResult('gardener-view-two-mounts', {
+      // The newer mount is the one that opens, and the stale disposer did not unhook it.
+      newerMountOpens: (second.querySelector('.ark-gardener-job-on .ark-gardener-status') as HTMLElement)?.textContent,
+      staleMountStayedEmpty: first.querySelector('.ark-gardener-job-on') === null,
+    })).toEqual({ newerMountOpens: '已完成', staleMountStayedEmpty: true });
+  });
   it('does not claim the job vanished when the notice arrives before the list has loaded', async () => {
     // On the mount path `revealTarget` is consumed before `void load()` resolves, so `jobs` is []
     // at that moment. Painting the report then wrote "这个作业已不在列表里。" for one frame - the

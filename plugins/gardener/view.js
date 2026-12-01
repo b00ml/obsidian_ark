@@ -1055,7 +1055,10 @@ export function setup(ctx) {
 
       return () => {
         disposed = true;
-        view.onReveal = null;
+        // Only clear the slot if it is still ours: a second mount without the first disposer
+        // (a plugin re-mount, or a caller that only drops the node) would otherwise have its
+        // reveal handler wiped by the older disposer, and both closures would arm their own poll.
+        if (view.onReveal === revealJob) view.onReveal = null;
         if (pollTimer) clearTimeout(pollTimer);
         pollTimer = null;
         run.onclick = null;
