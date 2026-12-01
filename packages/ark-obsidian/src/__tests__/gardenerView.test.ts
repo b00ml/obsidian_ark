@@ -67,8 +67,31 @@ const jobRows = (container: HTMLElement) => [...container.querySelectorAll('.ark
 
 interface CssRule { selectors: string[]; body: Record<string, string> }
 
+/** The stylesheet with `@media` / `@container` blocks removed: their bodies are conditional, so
+ *  folding them into the unconditional rule list would misreport a style as always applied. */
+function unconditionalCss(css: string): string {
+  let out = '';
+  let index = 0;
+  while (index < css.length) {
+    const at = css.indexOf('{', index);
+    if (at < 0) { out += css.slice(index); break; }
+    const prelude = css.slice(index, at);
+    if (!/@(?:media|container)\b/.test(prelude)) { out += prelude + '{'; index = at + 1; continue; }
+    // Skip the balanced block, keeping its prelude out of the result entirely.
+    let depth = 1;
+    let cursor = at + 1;
+    while (cursor < css.length && depth > 0) {
+      if (css[cursor] === '{') depth += 1;
+      else if (css[cursor] === '}') depth -= 1;
+      cursor += 1;
+    }
+    index = cursor;
+  }
+  return out;
+}
+
 function viewRules(container: HTMLElement): CssRule[] {
-  const css = container.querySelector('style')!.textContent!;
+  const css = unconditionalCss(container.querySelector('style')!.textContent!);
   return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectorList, body]) => ({
     selectors: selectorList!.split(',').map(selector => selector.trim()).filter(Boolean),
     body: Object.fromEntries((body!.match(/[\w-]+\s*:[^;]+/g) ?? [])
@@ -354,6 +377,37 @@ describe('the gardener workbench view', () => {
       sourcesIsCard: isCard(container.querySelector('.ark-gardener-sources')!),
       nested,
     })).toEqual({ formIsCard: true, sourcesIsCard: false, nested: [] });
+  });
+
+  it('cancels every transition under prefers-reduced-motion and animates named properties', async () => {
+    // DESIGN.md §3: 动效只做出现/展开类微动效（150–250ms），prefers-reduced-motion 下全部取消.
+    // Two halves, both from the shipped stylesheet: the escape exists and covers the whole view,
+    // and no rule animates `all` (a shorthand that would also animate a future width/padding change,
+    // which is not an appearance micro-animation).
+    const h = harness(served(library));
+    const container = await mounted(h);
+    const css = container.querySelector('style')!.textContent!;
+
+    // Both spellings a reader may use: `prefers-reduced-motion: reduce` and the older `:reduce`.
+    const escape = css.match(/@media[^{]*prefers-reduced-motion\s*:\s*(?:reduce|no-preference)[^{]*\{([\s\S]*?)\n\}/);
+    const escapeBody = escape ? escape[1]!.replace(/\s+/g, ' ').trim() : null;
+
+    // `transition:all` anywhere is the shape the review flagged; name the properties instead.
+    const animatesAll = [...css.matchAll(/(?:^|[{;\s])transition\s*:\s*([^;}]+)/g)]
+      .map(match => match[1]!.trim())
+      .filter(value => /^all\b/.test(value));
+
+    expect(saveResult('gardener-view-reduced-motion', {
+      hasEscape: escape !== null,
+      // The escape must neutralise transitions for the view root and everything under it, or a
+      // transition on a child still runs; `transition:none` (or 0s) is the only way to cancel it.
+      coversRoot: escapeBody !== null && /\.ark-gardener-view\b/.test(escapeBody),
+      coversDescendants: escapeBody !== null && /\*/.test(escapeBody),
+      cancels: escapeBody !== null && /transition\s*:\s*none/.test(escapeBody),
+      animatesAll,
+    })).toEqual({
+      hasEscape: true, coversRoot: true, coversDescendants: true, cancels: true, animatesAll: [],
+    });
   });
 
   it('submits a folder job and renders the running row with its status', async () => {

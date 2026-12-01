@@ -33,7 +33,7 @@ const VIEW_CSS = `
 /* ------- the material panel: three entries, one at a time ------- */
 .ark-gardener-form{display:flex;flex-direction:column;gap:var(--ark-space-3);border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-3)}
 .ark-gardener-entries{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
-button.ark-gardener-entry{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-entry{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-entry:hover{color:var(--ark-text);border-color:var(--ark-text-faint)}
 button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,transparent);border-color:var(--ark-accent);color:var(--ark-accent);font-weight:600}
 
@@ -65,7 +65,7 @@ button.ark-gardener-source-pick:hover .ark-gardener-source-title{color:var(--ark
 .ark-gardener-empty{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 
 .ark-gardener-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-button.ark-gardener-btn{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-btn{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),background-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-btn:hover{border-color:var(--ark-text-faint)}
 button.ark-gardener-btn:disabled{opacity:.6;cursor:default}
 button.ark-gardener-btn:disabled:hover{border-color:var(--ark-border)}
@@ -82,7 +82,7 @@ button.ark-gardener-ghost:hover{color:var(--ark-text);border-color:var(--ark-bor
 .ark-gardener-jobs{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-gardener-jobs-head{display:flex;align-items:center;gap:var(--ark-space-2)}
 .ark-gardener-subtitle{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text-muted)}
-button.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:background-color var(--ark-motion),border-color var(--ark-motion)}
 button.ark-gardener-job:hover{background:var(--ark-bg-sunken)}
 button.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
 .ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
@@ -104,7 +104,7 @@ button.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ar
 button.ark-gardener-note-path{border:0;background:none;color:var(--ark-accent);font:inherit;font-family:var(--ark-font-mono);font-size:var(--ark-text-sm);text-align:left;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
 button.ark-gardener-note-path:hover{text-decoration:underline}
 .ark-gardener-note-sources{display:flex;flex-wrap:wrap;gap:var(--ark-space-1)}
-button.ark-gardener-src{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-src{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
 .ark-gardener-invalid{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm)}
 .ark-gardener-raw{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm);white-space:pre-wrap;word-break:break-word}
@@ -122,7 +122,7 @@ button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-acc
 /* DESIGN.md §4: these declare border/background/color/padding, so every one is element-qualified
    - the host's button:not(.clickable-icon) rule outranks a bare class. check_button_cascade.py
    does not scan plugins/, so this is by hand. */
-button.ark-gardener-absorber{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:all var(--ark-motion)}
+button.ark-gardener-absorber{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-absorber:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
 /* The execute button reuses the ordinary button fill on purpose: DESIGN.md §2 keeps red for
    status only, and the invalid-report line and the failure line already spend the warn/danger
@@ -142,7 +142,7 @@ button.ark-gardener-absorber:hover{color:var(--ark-accent);border-color:var(--ar
 /* DESIGN.md §3 would hide a row-level secondary action until hover. This one stays visible on
    purpose: it is the only recovery affordance a broken row has, and a user who has just been
    told a run failed must be able to see how to retry it. It is styled quiet instead. */
-button.ark-gardener-rerun{flex:none;border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-rerun{flex:none;border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-rerun:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
 button.ark-gardener-rerun:disabled{opacity:.6;cursor:default}
 button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-color:var(--ark-border)}
@@ -159,6 +159,13 @@ button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-colo
 .ark-gardener-cluster-name{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text)}
 .ark-gardener-cluster-desc{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
 .ark-gardener-cluster-actions{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
+
+/* DESIGN.md §3: prefers-reduced-motion 下全部取消. Every transition above names its property, so
+   this one block cancels the lot; the host's own animations are outside this rule but inside the
+   media query, which is why the selector is the view root and everything under it. */
+@media (prefers-reduced-motion: reduce){
+  .ark-gardener-view,.ark-gardener-view *{transition:none}
+}
 `;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
