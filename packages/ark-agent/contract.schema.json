@@ -1980,7 +1980,7 @@
       },
       "/v1/jobs": {
         "get": {
-          "description": "Every background job in this vault, newest first.\n\nRead straight from `.ark/jobs/*.json`, so what the panel shows and what the engine wrote\ncannot disagree, and a job left by a previous process is still listed. Read-only: there\nis no HTTP surface for submitting, rerunning or cancelling a job (ADR 0007) - a plugin\ndoes that through `ctx.jobs`.",
+          "description": "Every background job in this vault, newest first.\n\nRead straight from `.ark/jobs/*.json`, so what the panel shows and what the engine wrote\ncannot disagree, and a job left by a previous process is still listed. Read-only: there\nis no HTTP surface for submitting, rerunning or cancelling a job (ADR 0007) - a plugin\ndoes that through `ctx.jobs`.\n\n`limit` is a *count*, so it is bounded rather than trusted: `read_records(...)[:limit]`\nturns a negative value into \"everything but the last N\" (`-1` silently dropped the newest\njob, `-99` answered an empty list with a 200), which a caller would read as \"this vault\nhas no jobs\". Outside 1..500 is a 422 instead of a quietly wrong list, and the ceiling\nkeeps one poll from asking for an unbounded answer.",
           "operationId": "list_jobs_v1_jobs_get",
           "parameters": [
             {
@@ -1989,6 +1989,8 @@
               "required": false,
               "schema": {
                 "default": 100,
+                "maximum": 500,
+                "minimum": 1,
                 "title": "Limit",
                 "type": "integer"
               }

@@ -403,6 +403,42 @@ def test_jobs_routes_hang_off_the_existing_bearer_and_host_origin_rules(
     assert httpx.get(server.base + "/v1/jobs/..%2F..%2Fark.toml", headers=server.headers).status_code == 404
 
 
+def test_the_jobs_list_limit_is_bounded_and_never_a_negative_slice(start_serve, fake_model, plugin_dirs):
+    """`limit` caps the list, so it has to be a count - and the route used to accept any int.
+
+    `read_records(...)[:limit]` with a negative `limit` is not "no limit", it is "everything but
+    the last N": `?limit=-1` silently dropped the newest row and `?limit=-99` dropped every row,
+    answering 200 with an empty list rather than refusing a parameter that cannot mean a count.
+    A caller that got that back would read it as "this vault has no jobs".
+
+    So the parameter is declared with bounds (`ge=1, le=500`): outside them is a request the
+    server cannot honour, and FastAPI answers 422 - a diagnostic, not a quietly wrong list. The
+    upper bound also keeps one poll from asking for an unbounded answer.
+    """
+    fake_model.content = "完成"
+    server = start_jobs(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        first = submit(http)
+        wait_job(http, first["id"], "succeeded")
+        second = submit(http)
+        wait_job(http, second["id"], "succeeded")
+
+        full = http.get("/v1/jobs")
+        one = http.get("/v1/jobs", params={"limit": 1})
+        refused = {
+            value: http.get("/v1/jobs", params={"limit": value}).status_code
+            for value in ("-1", "0", "501", "abc")
+        }
+        # The default is unchanged, and a legal bound really does slice.
+        at_most = http.get("/v1/jobs", params={"limit": 500})
+
+    ids = [row["id"] for row in full.json()["data"]]
+    assert ids[:2] == [second["id"], first["id"]]  # newest first
+    assert [row["id"] for row in one.json()["data"]] == [second["id"]]
+    assert refused == {"-1": 422, "0": 422, "501": 422, "abc": 422}
+    assert at_most.json()["data"] == full.json()["data"]
+
+
 def test_the_external_mcp_tool_surface_gains_no_job_tool(start_serve, fake_model, plugin_dirs):
     """`/v1/jobs` is HTTP only: the tools `/mcp` publishes are the registry's own, and the job
     engine contributes no tool to them."""

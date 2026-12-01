@@ -10,7 +10,7 @@ import json
 import uuid
 from typing import AsyncIterator, Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from ark_agent.contracts import (
@@ -356,13 +356,21 @@ def create_router(config: Config, session_manager: SessionManager, usage_tracker
         return {"data": feedback_store.list(limit=limit, rating=rating)}
 
     @router.get("/jobs", response_model=JobListResponse)
-    async def list_jobs(limit: int = 100) -> dict:
+    async def list_jobs(
+        limit: int = Query(100, ge=1, le=500),
+    ) -> dict:
         """Every background job in this vault, newest first.
 
         Read straight from `.ark/jobs/*.json`, so what the panel shows and what the engine wrote
         cannot disagree, and a job left by a previous process is still listed. Read-only: there
         is no HTTP surface for submitting, rerunning or cancelling a job (ADR 0007) - a plugin
         does that through `ctx.jobs`.
+
+        `limit` is a *count*, so it is bounded rather than trusted: `read_records(...)[:limit]`
+        turns a negative value into "everything but the last N" (`-1` silently dropped the newest
+        job, `-99` answered an empty list with a 200), which a caller would read as "this vault
+        has no jobs". Outside 1..500 is a 422 instead of a quietly wrong list, and the ceiling
+        keeps one poll from asking for an unbounded answer.
         """
         return {"data": read_records(config.vault)[:limit]}
 
