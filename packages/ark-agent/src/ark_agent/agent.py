@@ -2020,8 +2020,8 @@ class Agent:
 
         The same one predicate answers both halves of the question, because a job's tool table
         and a job's execution must not be able to disagree: what the model cannot see it also
-        cannot call, and a name it was never offered is refused at dispatch with the same
-        message a hidden group uses. The ordinary agent has no policy, so nothing changes there.
+        cannot call, and a name it was never offered is refused at dispatch. The ordinary agent
+        has no policy, so nothing about it changes.
         """
         return self.tool_allow is None or self.tool_allow(tool_name, contract_meta)
 
