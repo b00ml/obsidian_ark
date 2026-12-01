@@ -240,6 +240,39 @@ def migrate(vault: Path, from_path: str, to_path: str) -> Migration:
     return plan
 
 
+@dataclass(frozen=True)
+class Removal:
+    """What deleting one note does to the annotations filed under it.
+
+    The mirror image of `Migration`: a note that goes away takes its review record with it, and
+    because the record is a file of its own it is dropped by a *file deletion* the next commit
+    records. Computed before anything is touched, so `delete` can fold the path into its single
+    committed file set and one undo restores the note and its remarks together.
+    """
+
+    src_rel: str | None
+
+    @property
+    def touched(self) -> list[str]:
+        """The vault-relative files this removal drops: the annotation file, when one exists."""
+        return [self.src_rel] if self.src_rel is not None else []
+
+    def apply(self, vault: Path) -> None:
+        if self.src_rel is not None:
+            (vault / self.src_rel).unlink(missing_ok=True)
+
+
+def plan_removal(vault: Path, note_path: str) -> Removal:
+    """What deleting `note_path` does to that note's annotations: drops them with it.
+
+    Unlike a move this can never conflict: a note has at most one record, and a record left
+    behind by an earlier deletion of the same path is still that note's own — dropping it is the
+    same act. Nothing is read from the file, so a corrupt record cannot block a deletion.
+    """
+    rel = annotation_rel(note_path)
+    return Removal(rel if (vault / rel).is_file() else None)
+
+
 def _check_choice(value: Any, allowed: tuple[str, ...], what: str) -> str:
     if value not in allowed:
         raise ValueError(f"{what} must be one of {', '.join(allowed)}, got {value!r}")
