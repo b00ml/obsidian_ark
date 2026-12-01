@@ -648,8 +648,11 @@ def test_the_topic_box_submits_a_plan_job_whose_answer_becomes_one_cluster(
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
         accepted = submit_plan(http, scope="topic", text="结合库内笔记写一份记忆方向的学习计划")
         record = wait_plugin_job(http, accepted["id"])
+        listed = http.get("/v1/plugins/gardener/jobs").json()["jobs"]
 
     assert accepted["scope"] == "topic" and accepted["text"] == "结合库内笔记写一份记忆方向的学习计划"
+    # The job list the page renders from: one plan row, and it is the job just submitted.
+    assert [(row["id"], row["kind"]) for row in listed] == [(accepted["id"], "plan")]
     assert record["kind"] == "plan"
     assert record["scope"] == "topic"
     assert record["text"] == "结合库内笔记写一份记忆方向的学习计划"
