@@ -108,6 +108,24 @@ button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-acc
 .ark-gardener-failed{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);white-space:pre-wrap;word-break:break-word}
 .ark-gardener-progress{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
 
+/* ------- ticket 05: the deletion suggestions ------- */
+.ark-gardener-invalid-report{display:flex;flex-direction:column;gap:var(--ark-space-2)}
+.ark-gardener-deletions{display:flex;flex-direction:column;gap:var(--ark-space-2)}
+.ark-gardener-deletion{display:flex;align-items:flex-start;gap:var(--ark-space-2);padding:var(--ark-space-2) 0;min-width:0}
+/* the checkbox is a primary decision, never a hover-only secondary action (DESIGN.md §3) */
+.ark-gardener-deletion input{flex:none;margin:0;accent-color:var(--ark-accent)}
+.ark-gardener-deletion-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-gardener-deletion-reason{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-xs)}
+/* DESIGN.md §4: these declare border/background/color/padding, so every one is element-qualified
+   - the host's button:not(.clickable-icon) rule outranks a bare class. check_button_cascade.py
+   does not scan plugins/, so this is by hand. */
+button.ark-gardener-absorber{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:all var(--ark-motion)}
+button.ark-gardener-absorber:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
+/* The execute button reuses the ordinary button fill on purpose: DESIGN.md §2 keeps red for
+   status only, and the invalid-report line and the failure line already spend the warn/danger
+   slots on this page. The decision is made deliberate by the checkbox, not by colouring a button. */
+.ark-gardener-outcome{flex:none;font-size:var(--ark-text-xs);font-weight:600;color:var(--ark-text-muted);font-family:var(--ark-font-mono)}
+
 @container (min-width:640px){
   .ark-gardener-report-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--ark-space-4);align-items:start}
 }
@@ -129,6 +147,10 @@ button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-colo
 `;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+// The exact sentence the spec pins for a report that could not be parsed. It is a constant
+// rather than an inline string so the invalid branch and any test read the same one text.
+const INVALID_SENTENCE = '报告格式无效，删除建议不可执行';
 
 const STATUS_TEXT = {
   queued: '排队中',
@@ -324,10 +346,10 @@ export function setup(ctx) {
 
       /* ------------------------------------------------------------ report -- */
       const reportSection = el('section', 'ark-gardener-report');
-      // Seam for ticket 05: the deletion suggestions and the `执行删除` button belong here,
-      // rendered from report.deletions only when report_is_valid. Not built in ticket 04.
-      // Seam for ticket 06: topic/vault-plan entries and cluster confirmation belong above,
-      // beside the three material entries. Not built in ticket 04.
+      // Ticket 05's deletion renders are appended below as their own functions (renderDeletions,
+      // renderInvalidReport); `renderReport` calls them from its two branches and owns no deletion
+      // markup itself. Seam for ticket 06: topic/vault-plan entries and cluster confirmation
+      // belong above, beside the three material entries.
 
       container.append(style, head, form, jobsSection, reportSection);
 
@@ -481,10 +503,10 @@ export function setup(ctx) {
           return;
         }
         if (!job.report_is_valid || !job.report) {
-          // The exact sentence the spec pins: an unusable report means no deletion option at
-          // all, and the model's own answer stays readable.
-          reportSection.append(el('p', 'ark-gardener-invalid', '报告格式无效，删除建议不可执行'));
-          if (job.result_text) reportSection.append(el('p', 'ark-gardener-raw', job.result_text));
+          // The one branch that renders an unusable report. It builds its own subtree in
+          // `renderInvalidReport` and returns nothing else, which is what makes "no checkbox"
+          // structural: there is no shared node the valid branch and this one both append to.
+          reportSection.append(renderInvalidReport(job));
           return;
         }
         const groups = el('div', 'ark-gardener-report-groups');
@@ -506,6 +528,95 @@ export function setup(ctx) {
         if (!created.length && !modified.length) {
           reportSection.append(el('p', 'ark-gardener-empty', '这次整理没有写入任何笔记。'));
         }
+        reportSection.append(renderDeletions(job));
+      }
+
+      /* ------------------------------------------------- ticket 05: deletions -- */
+      // Everything below is ticket 05's, appended in one block so the ticket-04 render above stays
+      // untouched (tickets 06 and 07 add their own blocks the same way).
+
+      /** The invalid-report subtree: the pinned sentence plus the model's own answer, and nothing
+       *  else. It takes no checkbox and no button, and it is a *separate* construction from
+       *  `renderDeletions` - so "an unusable report renders no deletion option" cannot regress by
+       *  a shared helper learning to emit one. */
+      function renderInvalidReport(job) {
+        const wrap = el('div', 'ark-gardener-invalid-report');
+        wrap.append(el('p', 'ark-gardener-invalid', INVALID_SENTENCE));
+        if (job.result_text) wrap.append(el('p', 'ark-gardener-raw', job.result_text));
+        return wrap;
+      }
+
+      /** The deletion suggestions: one row per suggestion with its source, its absorber, its
+       *  reason and a checkbox, plus the execute button (or the per-row outcomes once executed). */
+      function renderDeletions(job) {
+        const wrap = el('div', 'ark-gardener-deletions');
+        const rows = job.report && Array.isArray(job.report.deletions) ? job.report.deletions : [];
+        const executed = job.execution !== null && job.execution !== undefined;
+        const head = el('p', 'ark-gardener-group-head', '删除建议');
+        wrap.append(head);
+        if (!rows.length) {
+          wrap.append(el('p', 'ark-gardener-empty', '这次整理没有删除建议。'));
+          return wrap;
+        }
+        const boxes = new Map();
+        for (const row of rows) {
+          const entry = el('div', 'ark-gardener-deletion');
+          // The outcome replaces the checkbox once an execution is recorded: after it, the row is
+          // a fact, not a choice - which is also why a second click cannot delete anything.
+          if (executed) {
+            entry.append(el('span', 'ark-gardener-outcome', row.outcome || '未选'));
+          } else {
+            const box = el('input', 'ark-gardener-deletion-pick');
+            box.type = 'checkbox';
+            box.setAttribute('aria-label', `删除 ${row.path}`);
+            boxes.set(row.path, box);
+            entry.append(box);
+          }
+          const body = el('div', 'ark-gardener-deletion-body');
+          const open = btn('ark-gardener-note-path', row.path);
+          open.title = '在 Obsidian 中打开被删除的来源';
+          open.onclick = () => ctx.openNote(row.path);
+          const absorber = btn('ark-gardener-absorber', `并入 ${row.absorbed_by}`);
+          absorber.title = '在 Obsidian 中打开吸收它的成熟笔记';
+          absorber.onclick = () => ctx.openNote(row.absorbed_by);
+          body.append(open, absorber, el('p', 'ark-gardener-deletion-reason', row.reason));
+          entry.append(body);
+          wrap.append(entry);
+        }
+        if (executed) {
+          wrap.append(el('p', 'ark-gardener-hint', '这次执行已经记录，重复点执行不会再次删除。'));
+          return wrap;
+        }
+        const actions = el('div', 'ark-gardener-actions');
+        const run = btn('ark-gardener-btn ark-gardener-delete-run', '执行删除');
+        const problem = el('p', 'ark-gardener-problem');
+        const chosenPaths = () => [...boxes.entries()].filter(([, box]) => box.checked).map(([path]) => path);
+        const sync = () => { run.disabled = chosenPaths().length === 0; };
+        for (const [path, box] of boxes) {
+          box.onchange = () => { box.dataset.path = path; sync(); };
+        }
+        run.disabled = true;
+        run.onclick = () => {
+          const selected = chosenPaths();
+          if (!selected.length) return;
+          run.disabled = true;
+          problem.textContent = '';
+          ctx.request('/delete', {
+            method: 'POST',
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ job: job.id, selected }),
+          }).then(() => {
+            if (!disposed) void load();
+          }).catch(error => {
+            if (!disposed) {
+              problem.textContent = `执行失败：${error.message}`;
+              run.disabled = false;
+            }
+          });
+        };
+        actions.append(run, problem);
+        wrap.append(actions);
+        return wrap;
       }
 
       /* ------------------------------------------------------------ loading -- */
