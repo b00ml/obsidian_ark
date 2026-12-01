@@ -13,7 +13,8 @@
 // so every rule that declares height/padding/background/border/color on a button is written
 // as `button.ark-gardener-…`. The literal px here are layout measures only (the 1px hairline
 // borders, the input's 160px floor, the 200px source-list cap, the 640px/240px container-query
-// breakpoints, the 2px focus ring and stack gap), never a colour, size or radius.
+// breakpoints, the 2px focus ring), never a colour, size, radius or spacing - spacing is always a
+// --ark-space-* token, since DESIGN.md §2 allows no exception to the 4px grid.
 
 const VIEW_CSS = `
 .ark-gardener-view{display:flex;flex-direction:column;gap:var(--ark-space-3);color:var(--ark-text);font-size:var(--ark-text-base)}
@@ -33,7 +34,7 @@ const VIEW_CSS = `
 /* ------- the material panel: three entries, one at a time ------- */
 .ark-gardener-form{display:flex;flex-direction:column;gap:var(--ark-space-3);border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-3)}
 .ark-gardener-entries{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
-button.ark-gardener-entry{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-entry{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-entry:hover{color:var(--ark-text);border-color:var(--ark-text-faint)}
 button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,transparent);border-color:var(--ark-accent);color:var(--ark-accent);font-weight:600}
 
@@ -47,8 +48,11 @@ button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,
 .ark-gardener-hint{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 .ark-gardener-hint code{font-family:var(--ark-font-mono);color:var(--ark-text-muted)}
 
-/* the hand-picked list: one row per candidate note, checkbox + path */
-.ark-gardener-sources{display:flex;flex-direction:column;gap:var(--ark-space-1);max-height:200px;overflow-y:auto;border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2)}
+/* the hand-picked list / a cluster's candidate list: one row per note, checkbox + path.
+   No border and no fill: DESIGN.md §1, 禁止盒子里套盒子. The material form around this list is
+   already the region's one card, and the plan section groups by whitespace (§147). Padding stays
+   because the scroll region needs its rows off the scrollbar; it is the only thing left to keep. */
+.ark-gardener-sources{display:flex;flex-direction:column;gap:var(--ark-space-1);max-height:200px;overflow-y:auto;padding:var(--ark-space-1) 0}
 .ark-gardener-source{display:flex;align-items:center;gap:var(--ark-space-2);padding:var(--ark-space-1) 0;min-width:0}
 .ark-gardener-source input{flex:none;margin:0;accent-color:var(--ark-accent)}
 .ark-gardener-source-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -62,7 +66,7 @@ button.ark-gardener-source-pick:hover .ark-gardener-source-title{color:var(--ark
 .ark-gardener-empty{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 
 .ark-gardener-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-button.ark-gardener-btn{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-btn{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),background-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-btn:hover{border-color:var(--ark-text-faint)}
 button.ark-gardener-btn:disabled{opacity:.6;cursor:default}
 button.ark-gardener-btn:disabled:hover{border-color:var(--ark-border)}
@@ -79,10 +83,10 @@ button.ark-gardener-ghost:hover{color:var(--ark-text);border-color:var(--ark-bor
 .ark-gardener-jobs{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-gardener-jobs-head{display:flex;align-items:center;gap:var(--ark-space-2)}
 .ark-gardener-subtitle{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text-muted)}
-button.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:background-color var(--ark-motion),border-color var(--ark-motion)}
 button.ark-gardener-job:hover{background:var(--ark-bg-sunken)}
 button.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
-.ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-gardener-job-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ark-gardener-job-sub{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ark-gardener-status{flex:none;font-size:var(--ark-text-xs);font-weight:600;white-space:nowrap}
@@ -101,7 +105,7 @@ button.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ar
 button.ark-gardener-note-path{border:0;background:none;color:var(--ark-accent);font:inherit;font-family:var(--ark-font-mono);font-size:var(--ark-text-sm);text-align:left;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
 button.ark-gardener-note-path:hover{text-decoration:underline}
 .ark-gardener-note-sources{display:flex;flex-wrap:wrap;gap:var(--ark-space-1)}
-button.ark-gardener-src{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-src{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
 .ark-gardener-invalid{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm)}
 .ark-gardener-raw{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm);white-space:pre-wrap;word-break:break-word}
@@ -119,7 +123,7 @@ button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-acc
 /* DESIGN.md §4: these declare border/background/color/padding, so every one is element-qualified
    - the host's button:not(.clickable-icon) rule outranks a bare class. check_button_cascade.py
    does not scan plugins/, so this is by hand. */
-button.ark-gardener-absorber{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:all var(--ark-motion)}
+button.ark-gardener-absorber{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-absorber:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
 /* The execute button reuses the ordinary button fill on purpose: DESIGN.md §2 keeps red for
    status only, and the invalid-report line and the failure line already spend the warn/danger
@@ -139,14 +143,15 @@ button.ark-gardener-absorber:hover{color:var(--ark-accent);border-color:var(--ar
 /* DESIGN.md §3 would hide a row-level secondary action until hover. This one stays visible on
    purpose: it is the only recovery affordance a broken row has, and a user who has just been
    told a run failed must be able to see how to retry it. It is styled quiet instead. */
-button.ark-gardener-rerun{flex:none;border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-rerun{flex:none;border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
 button.ark-gardener-rerun:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
 button.ark-gardener-rerun:disabled{opacity:.6;cursor:default}
 button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-color:var(--ark-border)}
 
 /* ------- ticket 06: the plan section -------
-   No new bordered box: the plan section groups by whitespace and type weight (DESIGN.md §1), and
-   each cluster's note list reuses .ark-gardener-sources, which stays the page's one bordered list.
+   No new bordered box: the plan section groups by whitespace and type weight (DESIGN.md §1). A
+   cluster's note list reuses .ark-gardener-sources, which is a scroll region with no border and no
+   fill - the box lives on the enclosing card, never on the list (see the rule at its definition).
    The add-note row reuses .ark-gardener-input, so nothing here invents a control. */
 .ark-gardener-plan{display:flex;flex-direction:column;gap:var(--ark-space-2)}
 .ark-gardener-plan-head{display:flex;align-items:baseline;gap:var(--ark-space-2);flex-wrap:wrap}
@@ -155,6 +160,13 @@ button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-colo
 .ark-gardener-cluster-name{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text)}
 .ark-gardener-cluster-desc{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
 .ark-gardener-cluster-actions{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
+
+/* DESIGN.md §3: prefers-reduced-motion 下全部取消. Every transition above names its property, so
+   this one block cancels the lot; the host's own animations are outside this rule but inside the
+   media query, which is why the selector is the view root and everything under it. */
+@media (prefers-reduced-motion: reduce){
+  .ark-gardener-view,.ark-gardener-view *{transition:none}
+}
 `;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -274,6 +286,15 @@ export function setup(ctx) {
       const clusterDrops = new Map();   // key -> Set of dropped paths
       const clusterAdds = new Map();    // key -> array of added paths
       const discarded = new Set();      // keys the user threw away
+      // Ticket 05's deletion ticks, keyed by `<job id>` -> Set of ticked paths. Kept here for the
+      // same reason as the cluster edits above, and more urgently: 删除始终是我的决定 (story 34),
+      // so a poll repaint that silently cleared a tick would put a real deletion one click away
+      // from a decision the user had already made. `executed` jobs drop their key (the rows become
+      // facts, and the outcome text replaces the checkboxes).
+      const tickedDeletions = new Map();
+      // A half-typed path in a cluster's "补充一篇笔记的路径" field. The field is rebuilt by every
+      // `renderPlan()`, so its value would otherwise be lost when a poll lands mid-typing.
+      const clusterDrafts = new Map();  // key -> the text the user has typed but not submitted
 
       /* --------------------------------------------------------------- header -- */
       const head = el('div', 'ark-gardener-head');
@@ -347,7 +368,10 @@ export function setup(ctx) {
         '填了就并入这篇笔记（用 patch 带内容哈希），不新建文件。'));
 
       const actions = el('div', 'ark-gardener-actions');
-      const run = btn('ark-gardener-run', '开始整理');
+      // The base class carries the box (padding/radius/font); `ark-gardener-run` only adds the
+      // accent fill. Without it the page's primary action renders at the host's 30px, off-grid
+      // height - `check_button_cascade.py` does not scan plugins/, so this is by hand (DESIGN.md §4).
+      const run = btn('ark-gardener-btn ark-gardener-run', '开始整理');
       const problem = el('p', 'ark-gardener-problem');
       actions.append(run, problem);
 
@@ -613,6 +637,19 @@ export function setup(ctx) {
           wrap.append(el('p', 'ark-gardener-empty', '这次整理没有删除建议。'));
           return wrap;
         }
+        // The user's ticks outlive this render: they live in `tickedDeletions`, so a poll that
+        // repaints the pane re-creates the checkboxes from the record rather than from the DOM.
+        // Intersected with this run's own suggestions so a stale key cannot tick a row that is
+        // gone, and dropped once an execution is on record (the rows are facts by then).
+        const paths = rows.map(row => row.path);
+        if (executed) {
+          tickedDeletions.delete(job.id);
+        } else {
+          const kept = new Set([...(tickedDeletions.get(job.id) || new Set())].filter(path => paths.includes(path)));
+          if (kept.size) tickedDeletions.set(job.id, kept);
+          else tickedDeletions.delete(job.id);
+        }
+        const ticked = () => tickedDeletions.get(job.id) || new Set();
         const boxes = new Map();
         for (const row of rows) {
           const entry = el('div', 'ark-gardener-deletion');
@@ -623,6 +660,7 @@ export function setup(ctx) {
           } else {
             const box = el('input', 'ark-gardener-deletion-pick');
             box.type = 'checkbox';
+            box.checked = ticked().has(row.path);
             box.setAttribute('aria-label', `删除 ${row.path}`);
             boxes.set(row.path, box);
             entry.append(box);
@@ -645,12 +683,22 @@ export function setup(ctx) {
         const actions = el('div', 'ark-gardener-actions');
         const run = btn('ark-gardener-btn ark-gardener-delete-run', '执行删除');
         const problem = el('p', 'ark-gardener-problem');
-        const chosenPaths = () => [...boxes.entries()].filter(([, box]) => box.checked).map(([path]) => path);
+        const chosenPaths = () => paths.filter(path => ticked().has(path));
         const sync = () => { run.disabled = chosenPaths().length === 0; };
         for (const [path, box] of boxes) {
-          box.onchange = () => { box.dataset.path = path; sync(); };
+          box.onchange = () => {
+            // The Set is the state; the checkbox only reflects it. `dataset.path` is for the
+            // tests and for a reader of the DOM, not the source of truth.
+            const next = new Set(ticked());
+            if (box.checked) next.add(path);
+            else next.delete(path);
+            if (next.size) tickedDeletions.set(job.id, next);
+            else tickedDeletions.delete(job.id);
+            box.dataset.path = path;
+            sync();
+          };
         }
-        run.disabled = true;
+        run.disabled = chosenPaths().length === 0;
         run.onclick = () => {
           const selected = chosenPaths();
           if (!selected.length) return;
@@ -746,6 +794,12 @@ export function setup(ctx) {
         const addInput = el('input', 'ark-gardener-input');
         addInput.type = 'text';
         addInput.placeholder = '补充一篇笔记的路径';
+        // Re-created on every render, so a poll landing mid-typing would otherwise clear it.
+        addInput.value = clusterDrafts.get(key) || '';
+        addInput.oninput = () => {
+          if (addInput.value) clusterDrafts.set(key, addInput.value);
+          else clusterDrafts.delete(key);
+        };
         const addButton = btn('ark-gardener-btn ark-gardener-cluster-add', '添加');
         addButton.onclick = () => {
           const path = addInput.value.trim();
@@ -753,6 +807,7 @@ export function setup(ctx) {
           const added = clusterAdds.get(key) || [];
           if (!added.includes(path)) added.push(path);
           clusterAdds.set(key, added);
+          clusterDrafts.delete(key);
           addInput.value = '';
           renderPlan();
         };
@@ -971,14 +1026,21 @@ export function setup(ctx) {
       function revealJob(jobId) {
         revealTarget = null;
         picked = jobId;
+        // Paint only once the list actually holds this job. On the mount path `revealTarget` is
+        // consumed *before* `void load()` resolves, so `jobs` is still [] here: painting then would
+        // write "这个作业已不在列表里。" - the opposite of what the notice just promised - and a load
+        // that subsequently fails would leave that sentence standing for good. The load that
+        // follows paints the panes, so there is nothing to do in that case.
+        const job = jobs.find(item => item.id === jobId);
         renderJobs();
-        renderReport();
-        renderPlan();
+        if (job) {
+          renderReport();
+          renderPlan();
+        }
         // The report region is below the job list on a narrow panel; bring the region that
         // actually belongs to this job into view, so the notice's promise ("open the page at that
         // report") holds without scrolling. A plan's answer is in the plan section, not the
         // report pane - which only says where to look.
-        const job = jobs.find(item => item.id === jobId);
         const target = job && job.kind === 'plan' ? planSection : reportSection;
         target.scrollIntoView?.({ block: 'nearest' });
       }
@@ -993,7 +1055,10 @@ export function setup(ctx) {
 
       return () => {
         disposed = true;
-        view.onReveal = null;
+        // Only clear the slot if it is still ours: a second mount without the first disposer
+        // (a plugin re-mount, or a caller that only drops the node) would otherwise have its
+        // reveal handler wiped by the older disposer, and both closures would arm their own poll.
+        if (view.onReveal === revealJob) view.onReveal = null;
         if (pollTimer) clearTimeout(pollTimer);
         pollTimer = null;
         run.onclick = null;

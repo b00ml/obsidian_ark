@@ -55,6 +55,71 @@ async function mounted(
 
 const jobRows = (container: HTMLElement) => [...container.querySelectorAll('.ark-gardener-job')];
 
+/* ------------------------------------------------ reading the view's own CSS ---
+   Two rules in DESIGN.md are properties of the *shipped* stylesheet plus the DOM the view builds,
+   not of any single node a test could grab: "a button must get its box from our rules, never the
+   host's" (§4) and "no card inside a card" (§1). Both are asserted by parsing `VIEW_CSS` out of the
+   rendered `<style>` element and matching it against the rendered tree, so the test reads what the
+   browser would read instead of a copy of the rules that can drift.
+   The parser only needs the subset this file writes: flat rules, comma-separated selectors, no
+   nesting - and it takes the *subject* of each selector (its rightmost compound), so a descendant
+   rule like `.ark-gardener-source input` counts for `input`, not for `.ark-gardener-source`. */
+
+interface CssRule { selectors: string[]; body: Record<string, string> }
+
+/** The stylesheet with `@media` / `@container` blocks removed: their bodies are conditional, so
+ *  folding them into the unconditional rule list would misreport a style as always applied. */
+function unconditionalCss(css: string): string {
+  let out = '';
+  let index = 0;
+  while (index < css.length) {
+    const at = css.indexOf('{', index);
+    if (at < 0) { out += css.slice(index); break; }
+    const prelude = css.slice(index, at);
+    if (!/@(?:media|container)\b/.test(prelude)) { out += prelude + '{'; index = at + 1; continue; }
+    // Skip the balanced block, keeping its prelude out of the result entirely.
+    let depth = 1;
+    let cursor = at + 1;
+    while (cursor < css.length && depth > 0) {
+      if (css[cursor] === '{') depth += 1;
+      else if (css[cursor] === '}') depth -= 1;
+      cursor += 1;
+    }
+    index = cursor;
+  }
+  return out;
+}
+
+function viewRules(container: HTMLElement): CssRule[] {
+  const css = unconditionalCss(container.querySelector('style')!.textContent!);
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectorList, body]) => ({
+    selectors: selectorList!.split(',').map(selector => selector.trim()).filter(Boolean),
+    body: Object.fromEntries((body!.match(/[\w-]+\s*:[^;]+/g) ?? [])
+      .map(declaration => {
+        const at = declaration.indexOf(':');
+        return [declaration.slice(0, at).trim(), declaration.slice(at + 1).trim()];
+      })),
+  }));
+}
+
+/** The classes a selector's subject carries: its rightmost compound, pseudo-classes stripped. */
+const subjectClasses = (selector: string): string[] => {
+  const subject = selector.split(/[\s>+~]+/).filter(Boolean).pop() ?? '';
+  return [...subject.replace(/::?[\w-]+(\([^)]*\))?/g, '').matchAll(/\.([\w-]+)/g)]
+    .map(match => match[1]!);
+};
+
+/** Every declaration any rule applying to this class makes, later rules winning. */
+function styleOf(rules: CssRule[], className: string): Record<string, string> {
+  return rules
+    .filter(rule => rule.selectors.some(selector => subjectClasses(selector).includes(className)))
+    .reduce<Record<string, string>>((all, rule) => ({ ...all, ...rule.body }), {});
+}
+
+/** Does this class reach a rule that declares `prop`? */
+const declares = (rules: CssRule[], className: string, prop: string): boolean =>
+  styleOf(rules, className)[prop] !== undefined;
+
 const click = (node: Element | null | undefined) =>
   (node as HTMLElement).dispatchEvent(new dom.window.Event('click', { bubbles: true }));
 
@@ -244,6 +309,202 @@ describe('the gardener workbench view', () => {
     });
   });
 
+  it('gives every button its box from our own rules, never from the host button', async () => {
+    // DESIGN.md §4: Obsidian's `button:not(.clickable-icon)` outranks a bare class, so a button whose
+    // rule declares only colour/border-color and expects a base rule to supply its box renders at the
+    // host's 30px height with the host's padding and radius. `开始整理` did exactly that: it was the
+    // one button on the page that did not join `ark-gardener-btn`, and the page's primary action is
+    // the worst place for the defect. Asserted over the shipped CSS and the rendered tree, so a new
+    // button that forgets the base class fails here too, not just this one.
+    const h = harness(served(library));
+    const container = await mounted(h);
+    const rules = viewRules(container);
+
+    // The property that identifies the defect: the host rule sets `padding` (and height) on every
+    // button, so a rule of ours that never declares `padding` leaves the box to the host - which is
+    // how `开始整理` rendered at 30px with the host's padding. Declaring `padding:0` counts: it is a
+    // choice, not a fall-through. (Border-radius/font are deliberately not required: several buttons
+    // legitimately reset themselves with `font:inherit` and no radius.)
+    const boxless = [...container.querySelectorAll('button')]
+      .filter(button => ![...button.classList]
+        .filter(name => name.startsWith('ark-gardener-'))
+        .some(name => declares(rules, name, 'padding')))
+      .map(button => button.className);
+
+    expect(saveResult('gardener-view-button-boxes', {
+      runJoinsBase: container.querySelector('.ark-gardener-run')!.classList.contains('ark-gardener-btn'),
+      boxless,
+    })).toEqual({ runJoinsBase: true, boxless: [] });
+  });
+
+  it('never puts a card inside a card: one bordered box per region', async () => {
+    // DESIGN.md §1: 禁止盒子里套盒子 - no nested cards, and 分组靠对齐与留白，不靠再加一层边框.
+    // A "card" here is a box that declares its own visible border, fill, or both; a borderless,
+    // transparent wrapper is grouping and is what the rule asks for. Form controls are not cards
+    // (§1's subject is panels/cards, and a bordered button or input is not a nested panel), so the
+    // walk skips them - which is also how the review separated `.ark-gardener-src` (a button) from
+    // the list it sits in.
+    const h = harness(served(withSuggestions));
+    const container = await mounted(h);
+    const rules = viewRules(container);
+
+    const CONTROL = /^(BUTTON|INPUT|TEXTAREA|SELECT|LABEL)$/;
+    const isCard = (node: Element): boolean => {
+      if (CONTROL.test(node.tagName)) return false;
+      const names = [...node.classList].filter(name => name.startsWith('ark-gardener-'));
+      return names.some(name => {
+        const style = styleOf(rules, name);
+        const border = (style.border ?? '').trim();
+        const bordered = border !== '' && !/\btransparent\b/.test(border) && !/^0\b/.test(border);
+        const filled = [style.background, style['background-color']]
+          .some(value => value !== undefined && value.trim() !== '' && !/\btransparent\b/.test(value));
+        return bordered || filled;
+      });
+    };
+
+    // Walk each card's subtree and record every card found below it (any depth, not only children:
+    // a list inside a field inside a form is still nested).
+    const nested: string[] = [];
+    for (const card of [...container.querySelectorAll('*')].filter(isCard)) {
+      for (const inner of [...card.querySelectorAll('*')].filter(isCard)) {
+        nested.push(`${card.className} > ${inner.className}`);
+      }
+    }
+
+    expect(saveResult('gardener-view-no-nested-cards', {
+      // The material form and the hand-picked list it holds are the pair the review named.
+      formIsCard: isCard(container.querySelector('.ark-gardener-form')!),
+      sourcesIsCard: isCard(container.querySelector('.ark-gardener-sources')!),
+      nested,
+    })).toEqual({ formIsCard: true, sourcesIsCard: false, nested: [] });
+  });
+
+  it('cancels every transition under prefers-reduced-motion and animates named properties', async () => {
+    // DESIGN.md §3: 动效只做出现/展开类微动效（150–250ms），prefers-reduced-motion 下全部取消.
+    // Two halves, both from the shipped stylesheet: the escape exists and covers the whole view,
+    // and no rule animates `all` (a shorthand that would also animate a future width/padding change,
+    // which is not an appearance micro-animation).
+    const h = harness(served(library));
+    const container = await mounted(h);
+    const css = container.querySelector('style')!.textContent!;
+
+    // Both spellings a reader may use: `prefers-reduced-motion: reduce` and the older `:reduce`.
+    const escape = css.match(/@media[^{]*prefers-reduced-motion\s*:\s*(?:reduce|no-preference)[^{]*\{([\s\S]*?)\n\}/);
+    const escapeBody = escape ? escape[1]!.replace(/\s+/g, ' ').trim() : null;
+
+    // `transition:all` anywhere is the shape the review flagged; name the properties instead.
+    const animatesAll = [...css.matchAll(/(?:^|[{;\s])transition\s*:\s*([^;}]+)/g)]
+      .map(match => match[1]!.trim())
+      .filter(value => /^all\b/.test(value));
+
+    expect(saveResult('gardener-view-reduced-motion', {
+      hasEscape: escape !== null,
+      // The escape must neutralise transitions for the view root and everything under it, or a
+      // transition on a child still runs; `transition:none` (or 0s) is the only way to cancel it.
+      coversRoot: escapeBody !== null && /\.ark-gardener-view\b/.test(escapeBody),
+      coversDescendants: escapeBody !== null && /\*/.test(escapeBody),
+      cancels: escapeBody !== null && /transition\s*:\s*none/.test(escapeBody),
+      animatesAll,
+    })).toEqual({
+      hasEscape: true, coversRoot: true, coversDescendants: true, cancels: true, animatesAll: [],
+    });
+  });
+
+  it('keeps every literal pixel on the 4px grid, and only as a layout measure', async () => {
+    // DESIGN.md §2: 4px 栅格，无例外. The file's own comment claims its literal px are layout
+    // measures only; this pins that claim instead of trusting it. `gap:2px` on the job row's stack
+    // was the one violation (a *spacing* value, where --ark-space-1 exists), so spacing is checked
+    // separately from the measures that are allowed to be 1px hairlines or round layout floors.
+    const h = harness(served(library));
+    const container = await mounted(h);
+    // Strip comments first: prose in a comment ("... 30px") is not a declaration.
+    const css = container.querySelector('style')!.textContent!.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    // Every `prop: … <n>px` in the sheet, as { property, value }.
+    const literals = [...css.matchAll(/([\w-]+)\s*:\s*([^;{}]*)/g)]
+      .flatMap(([, prop, body]) => [...body!.matchAll(/(\d+)px/g)]
+        .map(([, digits]) => ({ property: prop!, value: Number(digits!) })));
+
+    // Spacing properties must use a token; a literal here breaks the grid with no exception.
+    const SPACING = ['gap', 'row-gap', 'column-gap', 'padding', 'margin'];
+    const spacingViolations = literals
+      .filter(item => SPACING.includes(item.property))
+      .filter(item => item.value % 4 !== 0);
+
+    // Everything else may be a layout measure, but still on the grid (1px hairlines are borders,
+    // which are not spacing - they are excluded above and allowed to be 1). The 2px focus ring is
+    // the documented outline exemption.
+    const offGrid = literals
+      .filter(item => item.property !== 'border' && item.property !== 'outline')
+      .filter(item => !SPACING.includes(item.property))
+      .filter(item => item.value % 4 !== 0 && item.value !== 1 && item.value !== 2);
+
+    expect(saveResult('gardener-view-four-px-grid', {
+      spacingViolations,
+      offGrid,
+    })).toEqual({ spacingViolations: [], offGrid: [] });
+  });
+
+  it('keeps a newer mount’s reveal handler when an older disposer runs', async () => {
+    // `view.onReveal` is one slot. The shell disposes before mounting, so the ordinary path is fine,
+    // but a second mount without the first disposer would have its handler wiped by the older one.
+    const h = harness(served(library));
+    await h.views.refresh();
+    const view = h.views.views[0]!;
+
+    const first = dom.window.document.createElement('div');
+    dom.window.document.body.append(first);
+    const disposeFirst = view.mount(first) || null;
+    await vi.waitFor(() => expect(first.querySelectorAll('.ark-gardener-job').length).toBe(5));
+
+    // Mount again without disposing: the newer mount owns the slot now.
+    const second = dom.window.document.createElement('div');
+    dom.window.document.body.append(second);
+    disposeMount = view.mount(second) || null;
+    await vi.waitFor(() => expect(second.querySelectorAll('.ark-gardener-job').length).toBe(5));
+
+    // The stale disposer must not steal the live mount's reveal slot. Asserted through the public
+    // path only: `registerView` spreads the view (`pluginViews.ts:179`), so the object this test
+    // holds is the shell's copy - its `onReveal` is not the closure's slot, and reading it would
+    // test the copy rather than the view. What matters is that a reveal still lands in the mount
+    // that is up, which is exactly what a wiped slot would break.
+    disposeFirst?.();
+    view.reveal?.({ job: 'job-merged' });
+    await vi.waitFor(() => expect(second.querySelector('.ark-gardener-job-on')).not.toBeNull());
+
+    expect(saveResult('gardener-view-two-mounts', {
+      // The newer mount is the one that opens, and the stale disposer did not unhook it.
+      newerMountOpens: (second.querySelector('.ark-gardener-job-on .ark-gardener-status') as HTMLElement)?.textContent,
+      staleMountStayedEmpty: first.querySelector('.ark-gardener-job-on') === null,
+    })).toEqual({ newerMountOpens: '已完成', staleMountStayedEmpty: true });
+  });
+  it('does not claim the job vanished when the notice arrives before the list has loaded', async () => {
+    // On the mount path `revealTarget` is consumed before `void load()` resolves, so `jobs` is []
+    // at that moment. Painting the report then wrote "这个作业已不在列表里。" for one frame - the
+    // opposite of the notice's promise - and if that load fails the false sentence stays for good.
+    const h = harness(served(library));
+    await h.views.refresh();
+    const view = h.views.views[0]!;
+    view.reveal?.({ job: 'job-reported' });   // revealed while unmounted, as the shell may do
+    const container = dom.window.document.createElement('div');
+    dom.window.document.body.append(container);
+    disposeMount = view.mount(container) || null;
+
+    // Read the pane synchronously, before the mount's load can paint: this is the frame in question.
+    const immediately = container.querySelector('.ark-gardener-report')!.textContent;
+
+    await vi.waitFor(() => expect(jobRows(container).length).toBe(5));
+    await vi.waitFor(() =>
+      expect(container.querySelector('.ark-gardener-report')!.textContent).toContain('整理/甲乙两篇的实证结论.md'));
+
+    expect(saveResult('gardener-view-reveal-before-load', {
+      // Nothing was asserted about a job the view had not fetched yet.
+      wrongSentenceOnFirstFrame: (immediately ?? '').includes('这个作业已不在列表里'),
+      // ...and once the list lands, the notice's promise is honoured.
+      reportAfterLoad: container.querySelector('.ark-gardener-report')!.textContent!.includes('整理/甲乙两篇的实证结论.md'),
+    })).toEqual({ wrongSentenceOnFirstFrame: false, reportAfterLoad: true });
+  });
+
   it('submits a folder job and renders the running row with its status', async () => {
     const posted: Array<{ url: string; body: unknown }> = [];
     const h = harness(async (url, init) => {
@@ -338,7 +599,12 @@ describe('the gardener workbench view', () => {
     const h = harness(served(library));
     const container = await mounted(h);
     click(jobRows(container)[1]);
-    await vi.waitFor(() => expect(container.textContent).toContain('整理报告'));
+    // Wait inside the report section for the note link the report branch builds, and not on any
+    // string or class the shell already carries: 整理报告 is in the static empty-state sentence
+    // (选择一个作业查看整理报告。), and `.ark-gardener-report-title` is *also* the plan section's
+    // heading (`view.js:418`), which renders at mount. Either target would return before the click's
+    // repaint, so the wait could not fail for the reason it means to test.
+    await vi.waitFor(() => expect(container.querySelector('.ark-gardener-report .ark-gardener-note-path')).not.toBeNull());
 
     const text = container.textContent!;
     const path = container.querySelector('.ark-gardener-note-path') as HTMLButtonElement;
@@ -419,7 +685,12 @@ describe('the gardener workbench view', () => {
     const h2 = harness(served({ folder: '整理/', jobs: [queued] }));
     const container2 = await mounted(h2);
     click(jobRows(container2)[0]);
-    await vi.waitFor(() => expect(container2.textContent).toContain('排队'));
+    // Scoped to the report section: 排队中 is also the static STATUS_TEXT.queued label
+    // (`view.js:167`), and `.ark-gardener-progress` is also the plan section's in-progress line
+    // (`view.js:876`), which renders at mount. Either one satisfied a whole-container wait before the
+    // click's repaint, so the wait could not fail for the reason it means to test.
+    await vi.waitFor(() =>
+      expect(container2.querySelector('.ark-gardener-report .ark-gardener-progress')).not.toBeNull());
 
     expect(saveResult('gardener-view-states', {
       failedReason: container.querySelector('.ark-gardener-failed')?.textContent,
@@ -756,6 +1027,41 @@ describe('the gardener workbench view', () => {
     });
   });
 
+  it('keeps a half-typed cluster path across a poll instead of clearing the field', async () => {
+    // Same class as the deletion ticks: the field is re-created by every `renderPlan()`, so without
+    // closure state a poll landing mid-typing silently empties what the user was writing.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const queuedElsewhere = { ...running, id: 'job-queued', status: 'queued', started_at: null };
+    let loads = 0;
+    const h = harness(async url => {
+      if (url.endsWith('/jobs')) {
+        loads += 1;
+        return new Response(JSON.stringify({ folder: '整理/', jobs: [planned, queuedElsewhere] }));
+      }
+      throw Error(url);
+    });
+    const container = await mounted(h);
+    await vi.waitFor(() => expect(clusters(container).length).toBe(2));
+
+    const addInput = () => clusters(container)[0]!.querySelector('.ark-gardener-input') as HTMLInputElement;
+    addInput().value = '整理/还没写完的笔记';
+    addInput().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+
+    // Wait for the *repaint*, not for the request: `loads` counts requests, which happen before the
+    // render, so waiting on it alone would leave the assertion reading the pre-poll DOM (the same
+    // vacuous-wait trap the review found in two other tests). Node identity is the real signal.
+    const nodeBefore = addInput();
+    const loadsBefore = loads;
+    vi.advanceTimersByTime(4000);
+    await vi.waitFor(() => expect(loads).toBeGreaterThan(loadsBefore));
+    await vi.waitFor(() => expect(addInput()).not.toBe(nodeBefore));
+
+    expect(saveResult('gardener-view-cluster-draft-survives-poll', {
+      repainted: addInput() !== nodeBefore,
+      afterPoll: addInput().value,
+    })).toEqual({ repainted: true, afterPoll: '整理/还没写完的笔记' });
+  });
+
   it('confirming one cluster submits a synthesize with only the checked paths', async () => {
     const posted: Array<Record<string, unknown>> = [];
     const h = harness(async (url, init) => {
@@ -1020,6 +1326,62 @@ describe('the gardener workbench deletion suggestions', () => {
 
     expect(saveResult('gardener-view-deletion-open', h.openNote.mock.calls.map(call => call[0])))
       .toEqual(['笔记/甲.md', '整理/甲乙两篇的实证结论.md']);
+  });
+
+  it('keeps the ticked deletion rows across a poll, so a refresh cannot undo a decision', async () => {
+    // Story 34: 删除始终是我的决定. The tick is a safety decision, so a background repaint must not
+    // silently discard it - the exact failure the file already avoids for cluster edits
+    // (`clusterDrops` / `clusterAdds` keep the user's edit outside the DOM for this reason).
+    // The bug: the checkboxes lived in a Map local to one `renderDeletions` call, and the 4 s poll
+    // re-runs `renderReport()` whenever any job is queued/running.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // A second job is queued, which is what arms the poll while the report is open.
+    const queuedElsewhere = { ...running, id: 'job-queued', status: 'queued', started_at: null };
+    let loads = 0;
+    const h = harness(async url => {
+      if (url.endsWith('/jobs')) {
+        loads += 1;
+        // The report job's record is unchanged by the poll: only its re-render is the hazard.
+        return new Response(JSON.stringify({
+          folder: '整理/', jobs: [withDeletions, executed, queuedElsewhere],
+        }));
+      }
+      throw Error(url);
+    });
+    const container = await mounted(h);
+    click(jobRows(container)[0]);
+    await vi.waitFor(() => expect(container.querySelector('.ark-gardener-deletions')).not.toBeNull());
+
+    const boxesNow = () => [...container.querySelectorAll('.ark-gardener-deletions input[type="checkbox"]')] as HTMLInputElement[];
+    boxesNow()[0]!.click();
+    const beforePoll = {
+      ticked: boxesNow().map(box => box.checked),
+      executeEnabled: !(container.querySelector('.ark-gardener-delete-run') as HTMLButtonElement).disabled,
+    };
+    expect(beforePoll).toEqual({ ticked: [true, false], executeEnabled: true });
+
+    // Let the 4 s poll fire and land.
+    const paneBefore = container.querySelector('.ark-gardener-deletions');
+    const loadsBefore = loads;
+    vi.advanceTimersByTime(4000);
+    await vi.waitFor(() => expect(loads).toBeGreaterThan(loadsBefore));
+    await vi.waitFor(() =>
+      expect(container.querySelector('.ark-gardener-deletions')).not.toBe(paneBefore));
+
+    expect(saveResult('gardener-view-deletion-tick-survives-poll', {
+      beforePoll,
+      // The pane is a *fresh* node after the poll, so these are the re-created checkboxes.
+      afterPoll: {
+        ticked: boxesNow().map(box => box.checked),
+        executeEnabled: !(container.querySelector('.ark-gardener-delete-run') as HTMLButtonElement).disabled,
+      },
+      // Proof the assertion is about a real repaint and not a no-op: the pane node was replaced.
+      paneRebuilt: container.querySelector('.ark-gardener-deletions') !== paneBefore,
+    })).toEqual({
+      beforePoll: { ticked: [true, false], executeEnabled: true },
+      afterPoll: { ticked: [true, false], executeEnabled: true },
+      paneRebuilt: true,
+    });
   });
 
   it('a report with no suggestions says so instead of showing an empty execute row', async () => {
