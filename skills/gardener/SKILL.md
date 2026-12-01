@@ -1,6 +1,6 @@
 ---
 name: gardener
-description: 知识园丁的后台整理作业启动时加载。把一批碎片笔记整理成成熟笔记并交回整理报告；作业已把本 Skill 正文读进系统区，按它写就行。
+description: 知识园丁的后台整理作业启动时加载：把一批碎片笔记整理成成熟笔记，并在末尾以 gardener-report 代码块交回整理报告。用户提交整理材料、规划主题簇或问「把最近采集的整理一下」时使用。
 metadata:
   ark_toolsets: core
 ---
