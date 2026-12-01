@@ -232,6 +232,14 @@ def test_a_restart_turns_queued_and_running_jobs_into_interrupted(start_serve, f
         ids = [submit(http, prompt=f"作业{index}")["id"] for index in range(1, 4)]
         wait_until(lambda: sorted(statuses(http, ids)) == ["queued", "running", "running"],
                    "two running and one queued")
+        # A record reads `running` as soon as the worker writes it, which is *before* the run
+        # gets as far as its first model request - and a cold process spends seconds in LiteLLM
+        # setup before that request lands. Sampling the count here alone therefore raced the
+        # model and read 0 about as often as 2 (deterministically 0 on a cold interpreter, which
+        # is why this test failed 10/10 in isolation while a warm whole-file run passed). Wait
+        # for the two in-flight runs to actually reach the model, so the assertion below still
+        # proves what it claims: exactly those two asked, and the restart resumed nothing.
+        wait_until(lambda: len(fake_model.requests) == 2, "both running jobs to reach the model")
         asked_before = len(fake_model.requests)
 
         server.restart()
