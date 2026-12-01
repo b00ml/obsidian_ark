@@ -922,6 +922,41 @@ describe('the gardener workbench view', () => {
     });
   });
 
+  it('keeps a half-typed cluster path across a poll instead of clearing the field', async () => {
+    // Same class as the deletion ticks: the field is re-created by every `renderPlan()`, so without
+    // closure state a poll landing mid-typing silently empties what the user was writing.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const queuedElsewhere = { ...running, id: 'job-queued', status: 'queued', started_at: null };
+    let loads = 0;
+    const h = harness(async url => {
+      if (url.endsWith('/jobs')) {
+        loads += 1;
+        return new Response(JSON.stringify({ folder: '整理/', jobs: [planned, queuedElsewhere] }));
+      }
+      throw Error(url);
+    });
+    const container = await mounted(h);
+    await vi.waitFor(() => expect(clusters(container).length).toBe(2));
+
+    const addInput = () => clusters(container)[0]!.querySelector('.ark-gardener-input') as HTMLInputElement;
+    addInput().value = '整理/还没写完的笔记';
+    addInput().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+
+    // Wait for the *repaint*, not for the request: `loads` counts requests, which happen before the
+    // render, so waiting on it alone would leave the assertion reading the pre-poll DOM (the same
+    // vacuous-wait trap the review found in two other tests). Node identity is the real signal.
+    const nodeBefore = addInput();
+    const loadsBefore = loads;
+    vi.advanceTimersByTime(4000);
+    await vi.waitFor(() => expect(loads).toBeGreaterThan(loadsBefore));
+    await vi.waitFor(() => expect(addInput()).not.toBe(nodeBefore));
+
+    expect(saveResult('gardener-view-cluster-draft-survives-poll', {
+      repainted: addInput() !== nodeBefore,
+      afterPoll: addInput().value,
+    })).toEqual({ repainted: true, afterPoll: '整理/还没写完的笔记' });
+  });
+
   it('confirming one cluster submits a synthesize with only the checked paths', async () => {
     const posted: Array<Record<string, unknown>> = [];
     const h = harness(async (url, init) => {

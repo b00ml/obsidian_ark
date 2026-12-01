@@ -291,6 +291,9 @@ export function setup(ctx) {
       // from a decision the user had already made. `executed` jobs drop their key (the rows become
       // facts, and the outcome text replaces the checkboxes).
       const tickedDeletions = new Map();
+      // A half-typed path in a cluster's "补充一篇笔记的路径" field. The field is rebuilt by every
+      // `renderPlan()`, so its value would otherwise be lost when a poll lands mid-typing.
+      const clusterDrafts = new Map();  // key -> the text the user has typed but not submitted
 
       /* --------------------------------------------------------------- header -- */
       const head = el('div', 'ark-gardener-head');
@@ -790,6 +793,12 @@ export function setup(ctx) {
         const addInput = el('input', 'ark-gardener-input');
         addInput.type = 'text';
         addInput.placeholder = '补充一篇笔记的路径';
+        // Re-created on every render, so a poll landing mid-typing would otherwise clear it.
+        addInput.value = clusterDrafts.get(key) || '';
+        addInput.oninput = () => {
+          if (addInput.value) clusterDrafts.set(key, addInput.value);
+          else clusterDrafts.delete(key);
+        };
         const addButton = btn('ark-gardener-btn ark-gardener-cluster-add', '添加');
         addButton.onclick = () => {
           const path = addInput.value.trim();
@@ -797,6 +806,7 @@ export function setup(ctx) {
           const added = clusterAdds.get(key) || [];
           if (!added.includes(path)) added.push(path);
           clusterAdds.set(key, added);
+          clusterDrafts.delete(key);
           addInput.value = '';
           renderPlan();
         };
