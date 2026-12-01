@@ -13,7 +13,8 @@
 // so every rule that declares height/padding/background/border/color on a button is written
 // as `button.ark-gardener-…`. The literal px here are layout measures only (the 1px hairline
 // borders, the input's 160px floor, the 200px source-list cap, the 640px/240px container-query
-// breakpoints, the 2px focus ring and stack gap), never a colour, size or radius.
+// breakpoints, the 2px focus ring), never a colour, size, radius or spacing - spacing is always a
+// --ark-space-* token, since DESIGN.md §2 allows no exception to the 4px grid.
 
 const VIEW_CSS = `
 .ark-gardener-view{display:flex;flex-direction:column;gap:var(--ark-space-3);color:var(--ark-text);font-size:var(--ark-text-base)}
@@ -85,7 +86,7 @@ button.ark-gardener-ghost:hover{color:var(--ark-text);border-color:var(--ark-bor
 button.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:background-color var(--ark-motion),border-color var(--ark-motion)}
 button.ark-gardener-job:hover{background:var(--ark-bg-sunken)}
 button.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
-.ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-gardener-job-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ark-gardener-job-sub{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ark-gardener-status{flex:none;font-size:var(--ark-text-xs);font-weight:600;white-space:nowrap}

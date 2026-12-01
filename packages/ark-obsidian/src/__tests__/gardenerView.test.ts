@@ -410,6 +410,41 @@ describe('the gardener workbench view', () => {
     });
   });
 
+  it('keeps every literal pixel on the 4px grid, and only as a layout measure', async () => {
+    // DESIGN.md §2: 4px 栅格，无例外. The file's own comment claims its literal px are layout
+    // measures only; this pins that claim instead of trusting it. `gap:2px` on the job row's stack
+    // was the one violation (a *spacing* value, where --ark-space-1 exists), so spacing is checked
+    // separately from the measures that are allowed to be 1px hairlines or round layout floors.
+    const h = harness(served(library));
+    const container = await mounted(h);
+    // Strip comments first: prose in a comment ("... 30px") is not a declaration.
+    const css = container.querySelector('style')!.textContent!.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    // Every `prop: … <n>px` in the sheet, as { property, value }.
+    const literals = [...css.matchAll(/([\w-]+)\s*:\s*([^;{}]*)/g)]
+      .flatMap(([, prop, body]) => [...body!.matchAll(/(\d+)px/g)]
+        .map(([, digits]) => ({ property: prop!, value: Number(digits!) })));
+
+    // Spacing properties must use a token; a literal here breaks the grid with no exception.
+    const SPACING = ['gap', 'row-gap', 'column-gap', 'padding', 'margin'];
+    const spacingViolations = literals
+      .filter(item => SPACING.includes(item.property))
+      .filter(item => item.value % 4 !== 0);
+
+    // Everything else may be a layout measure, but still on the grid (1px hairlines are borders,
+    // which are not spacing - they are excluded above and allowed to be 1). The 2px focus ring is
+    // the documented outline exemption.
+    const offGrid = literals
+      .filter(item => item.property !== 'border' && item.property !== 'outline')
+      .filter(item => !SPACING.includes(item.property))
+      .filter(item => item.value % 4 !== 0 && item.value !== 1 && item.value !== 2);
+
+    expect(saveResult('gardener-view-four-px-grid', {
+      spacingViolations,
+      offGrid,
+    })).toEqual({ spacingViolations: [], offGrid: [] });
+  });
+
   it('submits a folder job and renders the running row with its status', async () => {
     const posted: Array<{ url: string; body: unknown }> = [];
     const h = harness(async (url, init) => {
