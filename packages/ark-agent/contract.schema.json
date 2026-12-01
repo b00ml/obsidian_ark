@@ -731,6 +731,130 @@
           "title": "InlineRewriteUsage",
           "type": "object"
         },
+        "JobListResponse": {
+          "description": "GET /v1/jobs: every job in this vault, newest first - read straight from disk.",
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/components/schemas/JobRecord"
+              },
+              "title": "Data",
+              "type": "array"
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "title": "JobListResponse",
+          "type": "object"
+        },
+        "JobRecord": {
+          "description": "One background job, as `.ark/jobs/<id>.json` records it (ADR 0007).\n\nExactly the fourteen fields the record carries, and no others: this model is the record's\nwire shape, so a field added to the engine without a matching field here (or the reverse)\nis a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`\nis `queued` / `running` / `succeeded` / `failed` (ticket 03 adds `interrupted`); `commit`\nis the single snapshot the whole run's writes landed as; `result` is the submitter's own\nstructured slot, null until a finish callback fills it.",
+          "properties": {
+            "commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Commit"
+            },
+            "created_at": {
+              "default": "",
+              "title": "Created At",
+              "type": "string"
+            },
+            "ended_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ended At"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "input": {
+              "title": "Input"
+            },
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "plugin": {
+              "title": "Plugin",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result"
+            },
+            "result_text": {
+              "default": "",
+              "title": "Result Text",
+              "type": "string"
+            },
+            "session_id": {
+              "default": "",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "started_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started At"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "usage": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "title": "Usage",
+              "type": "object"
+            }
+          },
+          "required": [
+            "id",
+            "plugin",
+            "kind",
+            "status"
+          ],
+          "title": "JobRecord",
+          "type": "object"
+        },
         "Message": {
           "description": "Chat message.",
           "properties": {
@@ -1831,6 +1955,87 @@
             }
           },
           "summary": "Inline Rewrite"
+        }
+      },
+      "/v1/jobs": {
+        "get": {
+          "description": "Every background job in this vault, newest first.\n\nRead straight from `.ark/jobs/*.json`, so what the panel shows and what the engine wrote\ncannot disagree, and a job left by a previous process is still listed. Read-only: there\nis no HTTP surface for submitting, rerunning or cancelling a job (ADR 0007) - a plugin\ndoes that through `ctx.jobs`.",
+          "operationId": "list_jobs_v1_jobs_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/JobListResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "List Jobs"
+        }
+      },
+      "/v1/jobs/{job_id}": {
+        "get": {
+          "description": "One background job record, or 404.\n\n`GET /v1/jobs` and this route are the only job surface, and they are on `/v1` only: per\nADR 0005 the external `/mcp` tool table carries no job tool.",
+          "operationId": "get_job_v1_jobs__job_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "job_id",
+              "required": true,
+              "schema": {
+                "title": "Job Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/JobRecord"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Get Job"
         }
       },
       "/v1/models": {

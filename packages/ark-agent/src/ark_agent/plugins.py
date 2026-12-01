@@ -25,6 +25,7 @@ from ark_core.identity import code_identity
 from ark_core.thinking import strip_think_blocks
 from ark_core.inprocess import connect_inprocess
 from ark_core.paths import PathGuardError, resolve_in_vault
+from ark_agent.jobs import JobClient
 from ark_agent.scheduling import Scheduler
 
 ARK_PLUGIN_VERSION = "0.1"
@@ -465,6 +466,9 @@ class PluginContext:
         self.vault = PluginVault(host.server, plugin.name)
         self.llm = PluginLLM(host.server.config, host.usage_tracker, plugin.name)
         self.clock = host.scheduler.clock
+        # This plugin's jobs, and only this plugin's: the client stamps and checks the name, so
+        # a plugin never passes it and can never read another plugin's job id (ADR 0007).
+        self.jobs = JobClient(host.jobs, plugin.name)
         # one plugin, one cursor file: its saves (anchors and handled-through) go one at a time
         self.progress_lock = asyncio.Lock()
 
@@ -773,11 +777,14 @@ class PluginContext:
 
 
 class PluginHost:
-    def __init__(self, server, usage_tracker, context_sources, *, clock=None):
+    def __init__(self, server, usage_tracker, context_sources, *, clock=None, jobs):
         self.server = server
         self.usage_tracker = usage_tracker
         self.scheduler = Scheduler() if clock is None else Scheduler(clock=clock, sleep=clock.sleep)
         self.context_sources = context_sources
+        # The service's one job engine (ADR 0007): `ctx.jobs` is only a view onto it. The runtime
+        # owns it, because it is the same object `/v1/jobs` reads and the one the service stops.
+        self.jobs = jobs
         self.plugins = discover(server.config)
         self.routes = {}
         self.taken = set()
@@ -858,6 +865,10 @@ class PluginHost:
                 plugin.error = f"{plugin.error or ''}; cleanup: {e}"
 
     async def stop(self):
+        # Jobs first: a queued job must be stopped before the tools it would call are disposed,
+        # and a running one must not keep using a plugin whose registrations are already gone.
+        if self.jobs is not None:
+            await self.jobs.drain()
         await self.scheduler.drain()  # stop new triggers first, then let runs finish
         self.context_sources.set(None)
         for plugin in reversed(self.plugins):
