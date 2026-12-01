@@ -125,7 +125,7 @@ mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 - `submit(kind, input, *, exclude_tools=(), on_finish=None)` → 作业 id（`str`）。`kind` 是非空字符串，由插件自己定义语义（园丁用 `plan` / `synthesize`）；`input` 是任意可 JSON 序列化的对象，原样存进作业记录，其中 `input.prompt` 必填且非空——它就是作业内模型读到的指令。提交方名字由宿主打上，插件不传也传不了。作业在提交后立即以 `queued` 持久化，`submit` 在任何模型调用发生之前返回。
 - `get(job_id)` → 作业记录（`dict`）。不存在的 id 或**另一个插件**的 id 一律抛 `ValueError("unknown job: <id>")`：插件只能看到自己的作业，报"不存在"而不报"无权限"，不泄露 id 是否存在。
 - `list()` → 本插件作业记录的列表，最新在前。
-- `rerun(job_id)` → 新作业 id（`str`）。只接受 `failed` 或 `interrupted` 的作业：以**相同 `input`** 提交一个新作业（新 id、新会话、新操作作用域），原作业记录一个字节都不改。`succeeded` 的作业没有可重跑的（它的写入已经是一个提交好的快照），`queued` / `running` 的还是别人正在跑的——三种情况都抛 `ValueError` 并说明原因。
+- `rerun(job_id)` → 新作业 id（`str`）。只接受 `failed` 或 `interrupted` 的作业：以**相同 `input`** 和**相同 `exclude_tools`** 提交一个新作业（新 id、新会话、新操作作用域），原作业记录一个字节都不改。`succeeded` 的作业没有可重跑的（它的写入已经是一个提交好的快照），`queued` / `running` 的还是别人正在跑的——三种情况都抛 `ValueError` 并说明原因。
 - `on_finish(callback)` → `None`。注册本插件的**持久**结束回调（覆盖上一次注册），每个终态作业调用**恰好一次**。在 `setup` 里注册，或用 `await ctx.startup(...)`：回调本身过不了进程边界，所以重启后靠重新注册 + 宿主重放此前欠下的投递来兑现——`interrupted` 作业的回调就是这样在**下一个进程**里被调用一次。回调用 JobRecord 覆盖掉的注册是无法恢复的，因此注册要放在每次启动都会执行的位置。
 - `exclude_tools`：本次作业额外排除的工具名。写模型看到的全名（`mcp__ark-core__delete`）或裸名（`delete`）都可以，裸名对任何前缀生效。
 - 提交时的 `on_finish`：本次作业专属的回调，收到终态的作业记录（`dict`）。回调返回 JSON 对象时，它被写进记录的 `result` 结构化槽；回调抛异常只记日志，不把已完成的作业改成失败。**它只活在本进程里**，所以跨重启的可靠性来自 `ctx.jobs.on_finish`；两者都注册时，提交时的那个优先。
@@ -150,6 +150,7 @@ mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 | `plugin` | 提交它的插件 |
 | `kind` | 作业种类，提交方定义 |
 | `input` | 提交时的输入对象，原样 |
+| `exclude_tools` | 提交时排除的工具名，原样保存（重跑据此还原同一份工具表） |
 | `status` | `queued` → `running` → `succeeded` \| `failed` \| `interrupted` |
 | `created_at` | 提交时刻 |
 | `started_at` | 开始运行的时刻，未开始为 `null` |

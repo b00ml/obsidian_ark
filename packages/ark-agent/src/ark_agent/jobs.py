@@ -106,6 +106,10 @@ FIELDS = (
     "plugin",
     "kind",
     "input",
+    #: The submitter's tool exclusions. Persisted because `rerun` rebuilds the job from the
+    #: record alone: without this, a rerun would run the same input with a *wider* tool table,
+    #: and the gardener's `delete` exclusion would quietly vanish on the second run.
+    "exclude_tools",
     "status",
     "created_at",
     "started_at",
@@ -174,7 +178,14 @@ def read_record(vault: Path, job_id: str) -> dict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    # A record written before `exclude_tools` existed has no such key. Fill the empty default
+    # here, at the one place every reader and writer goes through: `recover()` rewrites the
+    # records it reads, and writing `null` back would both misstate the record and fail the
+    # `list[str]` contract field on the next `/v1/jobs`.
+    data.setdefault("exclude_tools", [])
+    return data
 
 
 def read_records(vault: Path) -> list[dict]:
@@ -352,6 +363,7 @@ class JobEngine:
             "plugin": plugin,
             "kind": what,
             "input": input,
+            "exclude_tools": list(excluded),
             "status": QUEUED,
             "created_at": _now(),
             "started_at": None,
@@ -498,6 +510,10 @@ class JobEngine:
                 str(record.get("plugin") or ""),
                 str(record.get("kind") or ""),
                 record.get("input"),
+                # The original run's own exclusions, carried over verbatim: a rerun repeats the
+                # same job, so it must offer the same tools - otherwise the gardener's excluded
+                # `delete` would reappear on the retry, unattended.
+                exclude_tools=tuple(str(name) for name in (record.get("exclude_tools") or ())),
             )
         if status == SUCCEEDED:
             raise ValueError(

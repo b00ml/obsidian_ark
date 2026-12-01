@@ -670,13 +670,15 @@ class TurnFeedbackListResponse(BaseModel):
 class JobRecord(BaseModel):
     """One background job, as `.ark/jobs/<id>.json` records it (ADR 0007).
 
-    Exactly the fourteen fields the record carries, and no others: this model is the record's
+    Exactly the fifteen fields the record carries, and no others: this model is the record's
     wire shape, so a field added to the engine without a matching field here (or the reverse)
     is a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`
     is `queued` / `running` / `succeeded` / `failed` / `interrupted` - the last one meaning the
     process running it died, so the run is gone but its input can be submitted again. `commit`
     is the single snapshot the whole run's writes landed as; `result` is the submitter's own
-    structured slot, null until a finish callback fills it.
+    structured slot, null until a finish callback fills it; `exclude_tools` is what the
+    submitter withheld from the job's tool table, kept on the record because `rerun` rebuilds
+    the job from here and a retry must offer exactly the tools the original did.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -685,6 +687,7 @@ class JobRecord(BaseModel):
     plugin: str
     kind: str
     input: Any = None
+    exclude_tools: list[str] = Field(default_factory=list)
     status: str
     created_at: str = ""
     started_at: str | None = None

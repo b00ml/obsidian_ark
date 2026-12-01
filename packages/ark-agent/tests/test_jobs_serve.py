@@ -26,6 +26,7 @@ RECORD_FIELDS = {
     "plugin",
     "kind",
     "input",
+    "exclude_tools",
     "status",
     "created_at",
     "started_at",
@@ -244,7 +245,7 @@ def test_submit_returns_the_id_before_the_run_finishes(start_serve, fake_model, 
 def test_the_record_lives_under_ark_jobs_and_carries_exactly_the_agreed_fields(
     start_serve, fake_model, plugin_dirs
 ):
-    """The record is `<vault>/.ark/jobs/<id>.json`, atomic, with exactly the fourteen fields -
+    """The record is `<vault>/.ark/jobs/<id>.json`, atomic, with exactly the fifteen fields -
     and `.ark/` never enters Git."""
     fake_model.content = "整理好了"
     server = start_jobs(start_serve, fake_model)
@@ -271,6 +272,50 @@ def test_the_record_lives_under_ark_jobs_and_carries_exactly_the_agreed_fields(
     # Nothing under `.ark/` is tracked, and no commit ever names it.
     assert not [path for path in tracked(server) if path.startswith(".ark/")]
     assert not [subject for subject in commits(server) if ".ark" in subject]
+
+
+def test_a_record_written_before_exclude_tools_existed_still_reads(
+    start_serve, fake_model, plugin_dirs
+):
+    """Upgrade path: ticket 03 added `exclude_tools` to the record, so a record a ticket-02
+    process left behind has no such key. `/v1/jobs` must still answer for it (an empty list),
+    and the restart sweep - which rewrites every `queued`/`running` record it reads - must not
+    write `null` back into the contract's `list[str]` field.
+    """
+    server = start_jobs(start_serve, fake_model)
+    legacy = {
+        "id": "legacy-run",
+        "plugin": "runner",
+        "kind": "probe",
+        "input": {"prompt": "旧进程留下的作业"},
+        "status": "running",  # the sweep will rewrite exactly this record
+        "created_at": "2026-11-30T10:00:00+08:00",
+        "started_at": "2026-11-30T10:00:01+08:00",
+        "ended_at": None,
+        "result_text": "",
+        "result": None,
+        "error": None,
+        "commit": None,
+        "usage": {"input": 0, "output": 0},
+        "session_id": "job-legacy-run",
+    }
+    (server.vault / ".ark" / "jobs").mkdir(parents=True, exist_ok=True)
+    (server.vault / ".ark" / "jobs" / "legacy-run.json").write_text(
+        json.dumps(legacy, ensure_ascii=False), encoding="utf-8"
+    )
+    server.restart()
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
+        single = http.get("/v1/jobs/legacy-run")
+        listed = http.get("/v1/jobs")
+
+    assert single.status_code == 200, single.text
+    assert single.json()["exclude_tools"] == []
+    assert single.json()["status"] == "interrupted"  # the sweep still saw it
+    assert listed.status_code == 200, listed.text
+    assert {"id": "legacy-run", "exclude_tools": []}.items() <= next(
+        row for row in listed.json()["data"] if row["id"] == "legacy-run"
+    ).items()
 
 
 def test_job_records_are_invisible_to_search_and_query_notes(start_serve, fake_model, plugin_dirs):

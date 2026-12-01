@@ -369,6 +369,35 @@ def test_rerun_of_another_plugins_job_reads_as_not_found(start_serve, fake_model
     assert foreign.json()["error"] == f"unknown job: {accepted['id']}"
 
 
+def test_a_rerun_keeps_the_tool_exclusions_of_the_run_it_repeats(
+    start_serve, fake_model, plugin_dirs, tmp_path
+):
+    """A rerun repeats the same job, so its model must be offered the same tools.
+
+    The gardener excludes `delete` from every job it submits (spec line 87). If the rerun
+    rebuilt the job from `input` alone, the retry would be a *wider* run than the original -
+    an unattended model with `delete` in its table, which is exactly what the exclusion exists
+    to prevent. So `exclude_tools` rides on the record and the rerun carries it over.
+    """
+    fake_model.script = [{"status": 503}, {"content": "重跑成功"}]
+    server = start(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, prompt="排除 delete 的作业", exclude_tools=["delete"])
+        wait_status(http, accepted["id"], "failed")
+        rerun = http.post(f"/v1/plugins/lifecycle/jobs/{accepted['id']}/rerun")
+        assert rerun.status_code == 200, rerun.text
+        wait_status(http, rerun.json()["id"], "succeeded")
+        original = job(http, accepted["id"])
+        repeated = job(http, rerun.json()["id"])
+
+    # Both records say what the submitter withheld, and the second run's model saw no `delete`.
+    assert original["exclude_tools"] == repeated["exclude_tools"] == ["delete"]
+    for request in fake_model.requests:
+        names = {tool["function"]["name"] for tool in request.get("tools") or []}
+        assert "mcp__ark-core__delete" not in names, names
+        assert "mcp__ark-core__write" in names  # the rest of the table is unchanged
+
+
 # -------------------------------------------------------------------------------- budget
 
 

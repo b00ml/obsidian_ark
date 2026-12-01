@@ -749,7 +749,7 @@
           "type": "object"
         },
         "JobRecord": {
-          "description": "One background job, as `.ark/jobs/<id>.json` records it (ADR 0007).\n\nExactly the fourteen fields the record carries, and no others: this model is the record's\nwire shape, so a field added to the engine without a matching field here (or the reverse)\nis a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`\nis `queued` / `running` / `succeeded` / `failed` / `interrupted` - the last one meaning the\nprocess running it died, so the run is gone but its input can be submitted again. `commit`\nis the single snapshot the whole run's writes landed as; `result` is the submitter's own\nstructured slot, null until a finish callback fills it.",
+          "description": "One background job, as `.ark/jobs/<id>.json` records it (ADR 0007).\n\nExactly the fifteen fields the record carries, and no others: this model is the record's\nwire shape, so a field added to the engine without a matching field here (or the reverse)\nis a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`\nis `queued` / `running` / `succeeded` / `failed` / `interrupted` - the last one meaning the\nprocess running it died, so the run is gone but its input can be submitted again. `commit`\nis the single snapshot the whole run's writes landed as; `result` is the submitter's own\nstructured slot, null until a finish callback fills it; `exclude_tools` is what the\nsubmitter withheld from the job's tool table, kept on the record because `rerun` rebuilds\nthe job from here and a retry must offer exactly the tools the original did.",
           "properties": {
             "commit": {
               "anyOf": [
@@ -788,6 +788,13 @@
                 }
               ],
               "title": "Error"
+            },
+            "exclude_tools": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Exclude Tools",
+              "type": "array"
             },
             "id": {
               "title": "Id",
