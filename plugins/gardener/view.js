@@ -135,7 +135,6 @@ button.ark-gardener-absorber:hover{color:var(--ark-accent);border-color:var(--ar
    so the row only gains a flex context (the wrapper is not a card: no border, no background). */
 .ark-gardener-job-row{display:flex;align-items:center;gap:var(--ark-space-1)}
 .ark-gardener-job-row>button.ark-gardener-job{flex:1;min-width:0}
-.ark-gardener-job-usage{flex:none;color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);white-space:nowrap}
 .ark-gardener-job-reason{color:var(--ark-danger);font-size:var(--ark-text-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* DESIGN.md §3 would hide a row-level secondary action until hover. This one stays visible on
    purpose: it is the only recovery affordance a broken row has, and a user who has just been

@@ -210,3 +210,62 @@ it('learns the open-remark count without the 批注 tab ever being opened', asyn
   expect(badge?.textContent).toBe('4');
   await view.onClose();
 });
+
+it('routes a notified location to its view, mounting it before revealing and refusing an unknown id', async () => {
+  // Ticket 07 put this branch in the shared shell, so it is pinned here rather than left to the
+  // plugin view's own test: a reveal that ran before the mount would be lost (the mount is what
+  // starts the view's load), and an id the catalog no longer holds must be reported, not obeyed.
+  // The plugin module is imported from a data: URL, so it has no closure here: the observations
+  // ride a global, the same way `pluginViews.test.ts` pins its reveal hook.
+  const probe = { mounts: 0, seen: [] as Array<Record<string, string>>, order: [] as string[] };
+  (globalThis as { __arkProbe?: typeof probe }).__arkProbe = probe;
+  const views = new PluginViews(() => DEFAULT_SETTINGS, vi.fn(), async (url: string) => new Response(
+    url.endsWith('/v1/plugins')
+      ? JSON.stringify({ plugins: [
+        { name: 'gardener', state: 'enabled', version: '0.1.0', error: null, view: '/v1/plugins/gardener/assets/view.js' },
+      ] })
+      : `export function setup(ctx) {
+          ctx.registerView({id:'workbench',label:'知识园丁',icon:'sprout',
+            mount(container) {
+              globalThis.__arkProbe.mounts += 1;
+              globalThis.__arkProbe.order.push('mount');
+              container.textContent = 'mounted';
+            },
+            reveal(target) {
+              globalThis.__arkProbe.seen.push(target);
+              globalThis.__arkProbe.order.push('reveal:' + target.job);
+            }});
+        }`,
+  ), source => import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')));
+  const view = new ArkMainView({ app: { workspace: { on: vi.fn(), offref: vi.fn(), getActiveFile: () => null }, vault: { on: vi.fn(), getName: () => 'test' } } } as never, {
+    settings: DEFAULT_SETTINGS, pluginViews: views, mcp: vi.fn(), rememberSession: vi.fn(),
+    app: { vault: { adapter: { basePath: 'test-vault' } } },
+  } as never);
+  document.body.append(view.containerEl);
+  await view.onOpen();
+  await vi.waitFor(() => expect(views.views.map(v => v.id)).toEqual(['plugin:gardener/workbench']));
+
+  try {
+    // The mounted-through path: the tab switch mounts the view, then the reveal positions it.
+    // The order is the contract, not an incidental: a reveal before the mount would be lost.
+    expect(view.revealPluginView('plugin:gardener/workbench', { job: 'job-1' })).toBe(true);
+    expect(probe.mounts).toBe(1);
+    expect(view.containerEl.querySelector('.ark-content')!.textContent).toBe('mounted');
+    expect(probe.seen).toEqual([{ job: 'job-1' }]);
+    expect(probe.order).toEqual(['mount', 'reveal:job-1']);
+
+    // Revealing the tab already on screen must not remount it (a second mount would double-fetch).
+    expect(view.revealPluginView('plugin:gardener/workbench', { job: 'job-2' })).toBe(true);
+    expect(probe.mounts).toBe(1);
+    expect(probe.seen).toEqual([{ job: 'job-1' }, { job: 'job-2' }]);
+
+    // An id the catalog no longer holds (the plugin was disabled since): false, so main.ts says so.
+    expect(view.revealPluginView('plugin:gardener/gone', { job: 'job-3' })).toBe(false);
+    expect(view.containerEl.querySelector('.ark-content')!.textContent).toBe('mounted');
+  } finally {
+    delete (globalThis as { __arkProbe?: typeof probe }).__arkProbe;
+  }
+
+  await view.onClose();
+  views.dispose();
+});
