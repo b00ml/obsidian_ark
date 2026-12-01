@@ -567,6 +567,13 @@ class PluginContext:
         a ValueError carrying the tool's own message instead of inventing a result: the
         SDK's stable `Error executing tool <name>: ` wrapper around an anticipated failure
         is stripped, so the caller sees what the tool itself said.
+
+        Every text part is returned, joined by newlines - the same text the model itself
+        reads, because `Agent._format_tool_result` joins them the same way. This matters for
+        the list-returning Core tools: the SDK gives a list result one text part per row, so
+        reading only the first part silently answered a vault query with one note (and raised
+        `IndexError` for an empty answer). A plugin that needs the rows parses the joined
+        text with `json.JSONDecoder.raw_decode` in a loop; a single-part tool is unchanged.
         """
         if not isinstance(name, str) or not name:
             raise ValueError("call_tool needs a nonempty tool name")
@@ -579,9 +586,12 @@ class PluginContext:
             raise ValueError(f"unknown tool: {name}")
         async with connect_inprocess(self.host.server) as client:
             result = await client.call_tool(name, arguments, meta={"ark/operation": op_id})
+        text = "\n".join(
+            part.text for part in (result.content or []) if isinstance(getattr(part, "text", None), str)
+        )
         if result.is_error:
-            raise ValueError(_tool_error_message(name, result.content[0].text))
-        return result.content[0].text
+            raise ValueError(_tool_error_message(name, text))
+        return text
 
     def schedule(self, id, expression, callback, *, timezone="UTC", catch_up=False):
         """Register one cron job for this plugin; the returned disposer stops it.

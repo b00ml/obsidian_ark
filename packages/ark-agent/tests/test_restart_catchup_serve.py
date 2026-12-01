@@ -133,9 +133,10 @@ def test_catch_up_merges_missed_triggers_into_one_run_and_a_later_restart_replay
         clock=clock)
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
         states = {p["name"]: p["state"] for p in http.get("/v1/plugins").json()["plugins"]}
-        # the collect plugin ships with the repo, so it is discovered (and disabled) here too
+        # the collect and gardener plugins ship with the repo, so they are discovered (and
+        # disabled) here too
         assert states == {"tasks": "enabled", "catcher": "enabled", "skipper": "enabled",
-                          "collect": "disabled"}
+                          "collect": "disabled", "gardener": "disabled"}
 
         clock.wait_for_sleepers(3)  # tasks scan and both registrations arm before the first boundary
         first_enable_replayed_nothing = (marker_names(server, "catcher", "tick"),

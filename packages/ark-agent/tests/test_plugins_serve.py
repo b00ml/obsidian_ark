@@ -227,6 +227,7 @@ def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, m
                 "duplicate_name": "duplicate plugin name" in output},
     }) == {
         "states": {"disabled": "disabled", "healthy": "enabled", "collect": "disabled",
+                   "gardener": "disabled",
                    "tasks": "error", "broken": "error",
                    "incompatible": "error", "missing": "error", "malformed": "error"},
         "duplicate_name_error": True, "tool_conflict_error": True, "rollback_route_status": 404,

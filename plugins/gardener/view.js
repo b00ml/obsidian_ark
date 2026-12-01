@@ -1,0 +1,506 @@
+// Standalone ES module served only while this trusted Ark plugin is enabled.
+// Every color, font, radius and spacing value comes from the Ark shell tokens (--ark-*)
+// so the page follows the user's Obsidian theme; no gardener rules live in the shell's
+// styles.css (same contract as plugins/tasks/view.js and plugins/collect/view.js).
+//
+// Ticket 04's page: three ways to name the material (a directory, a tag, a hand-picked
+// list) plus an optional target note to merge into, a submit button, the job list with
+// status, and the parsed report. The deletion UI (ticket 05) and the plan/topic entries
+// (ticket 06) are deliberately absent - see the two seams marked below, which are labelled
+// rather than half-built.
+//
+// DESIGN.md §4 note: Obsidian's `button:not(.clickable-icon)` rule outranks a bare class,
+// so every rule that declares height/padding/background/border/color on a button is written
+// as `button.ark-gardener-…`. The layout measures that are literal px are the documented
+// exemption (grid tracks, textarea height floors, tag input width) and are commented.
+
+const VIEW_CSS = `
+.ark-gardener-view{display:flex;flex-direction:column;gap:var(--ark-space-3);color:var(--ark-text);font-size:var(--ark-text-base)}
+/* the view is its own query container: an Obsidian panel is not the window, so the report's
+   two-column layout keys off the panel's real width (the collect view's precedent) */
+.ark-gardener-view{container-type:inline-size}
+.ark-gardener-view :focus-visible{outline:2px solid var(--ark-accent)}
+/* author display values beat the UA [hidden] rule, so a hidden panel would render empty */
+.ark-gardener-view [hidden]{display:none!important}
+
+/* ------- header ------- */
+.ark-gardener-head{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-gardener-title{font-size:var(--ark-text-md);font-weight:600;margin:0}
+.ark-gardener-head-meta{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:0}
+.ark-gardener-spacer{flex:1}
+
+/* ------- the material panel: three entries, one at a time ------- */
+.ark-gardener-form{display:flex;flex-direction:column;gap:var(--ark-space-3);border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-3)}
+.ark-gardener-entries{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
+button.ark-gardener-entry{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-entry:hover{color:var(--ark-text);border-color:var(--ark-text-faint)}
+button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,transparent);border-color:var(--ark-accent);color:var(--ark-accent);font-weight:600}
+
+.ark-gardener-field{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-gardener-row{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-gardener-label{color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+/* layout exemption: the source list is a bounded scroll box, so it needs a real height */
+.ark-gardener-input{flex:1;min-width:160px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
+.ark-gardener-input:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 22%,transparent)}
+.ark-gardener-input::placeholder{color:var(--ark-text-faint)}
+.ark-gardener-hint{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-gardener-hint code{font-family:var(--ark-font-mono);color:var(--ark-text-muted)}
+
+/* the hand-picked list: one row per candidate note, checkbox + path */
+.ark-gardener-sources{display:flex;flex-direction:column;gap:var(--ark-space-1);max-height:200px;overflow-y:auto;border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius);padding:var(--ark-space-2)}
+.ark-gardener-source{display:flex;align-items:center;gap:var(--ark-space-2);padding:var(--ark-space-1) 0;min-width:0}
+.ark-gardener-source input{flex:none;margin:0;accent-color:var(--ark-accent)}
+.ark-gardener-source-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-gardener-source-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-gardener-source-pick{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--ark-space-2);border:0;background:none;color:inherit;font:inherit;text-align:left;padding:0;cursor:pointer}
+.ark-gardener-source-pick:hover .ark-gardener-source-title{color:var(--ark-accent)}
+.ark-gardener-empty{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+
+.ark-gardener-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+button.ark-gardener-btn{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-btn:hover{border-color:var(--ark-text-faint)}
+button.ark-gardener-btn:disabled{opacity:.6;cursor:default}
+button.ark-gardener-btn:disabled:hover{border-color:var(--ark-border)}
+button.ark-gardener-run{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600;white-space:nowrap}
+button.ark-gardener-run:hover{background:color-mix(in srgb,var(--ark-accent) 85%,var(--ark-text))}
+button.ark-gardener-ghost{background:transparent;border-color:transparent;color:var(--ark-text-muted)}
+button.ark-gardener-ghost:hover{color:var(--ark-text);border-color:var(--ark-border)}
+
+/* feedback lines: the problem is the server's own reason, kept visible */
+.ark-gardener-problem{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm)}
+.ark-gardener-problem:empty{display:none}
+
+/* ------- job list ------- */
+.ark-gardener-jobs{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-gardener-jobs-head{display:flex;align-items:center;gap:var(--ark-space-2)}
+.ark-gardener-subtitle{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text-muted)}
+.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:all var(--ark-motion)}
+.ark-gardener-job:hover{background:var(--ark-bg-sunken)}
+.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
+.ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ark-gardener-job-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-gardener-job-sub{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-gardener-status{flex:none;font-size:var(--ark-text-xs);font-weight:600;white-space:nowrap}
+.ark-gardener-status-queued,.ark-gardener-status-running{color:var(--ark-warn)}
+.ark-gardener-status-succeeded{color:var(--ark-ok)}
+.ark-gardener-status-failed,.ark-gardener-status-interrupted{color:var(--ark-danger)}
+
+/* ------- the report ------- */
+.ark-gardener-report{display:flex;flex-direction:column;gap:var(--ark-space-3)}
+.ark-gardener-report-head{display:flex;align-items:baseline;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-gardener-report-title{font-size:var(--ark-text-sm);font-weight:600;margin:0}
+.ark-gardener-report-meta{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:0;font-family:var(--ark-font-mono)}
+.ark-gardener-group{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-gardener-group-head{color:var(--ark-text-muted);font-size:var(--ark-text-xs);font-weight:600;margin:0}
+.ark-gardener-note{display:flex;flex-direction:column;gap:var(--ark-space-1);padding:var(--ark-space-2) 0;min-width:0}
+.ark-gardener-note-path{border:0;background:none;color:var(--ark-accent);font:inherit;font-family:var(--ark-font-mono);font-size:var(--ark-text-sm);text-align:left;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
+.ark-gardener-note-path:hover{text-decoration:underline}
+.ark-gardener-note-sources{display:flex;flex-wrap:wrap;gap:var(--ark-space-1)}
+button.ark-gardener-src{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;transition:all var(--ark-motion)}
+button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
+.ark-gardener-invalid{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm)}
+.ark-gardener-raw{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm);white-space:pre-wrap;word-break:break-word}
+.ark-gardener-failed{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);white-space:pre-wrap;word-break:break-word}
+.ark-gardener-progress{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+
+@container (min-width:640px){
+  .ark-gardener-report-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--ark-space-4);align-items:start}
+}
+`;
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+const STATUS_TEXT = {
+  queued: '排队中',
+  running: '运行中',
+  succeeded: '已完成',
+  failed: '失败',
+  interrupted: '已中断',
+};
+
+// The three entries, in the ticket's order. `plan`/topic entries are ticket 06's and are
+// intentionally absent: a half-built entry would be worse than a missing one.
+const ENTRIES = [
+  { key: 'folder', label: '目录' },
+  { key: 'tag', label: '标签' },
+  { key: 'paths', label: '手动多选' },
+];
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function btn(className, text) {
+  const node = el('button', className, text);
+  node.type = 'button';
+  return node;
+}
+
+/** One job's material as a readable line: the folder, the tag, or how many notes were picked. */
+function materialLine(job) {
+  if (job.entry === 'folder') return `目录 ${job.material || '—'}`;
+  if (job.entry === 'tag') return `标签 ${job.material || '—'}`;
+  if (job.entry === 'paths') return `手动多选 ${job.source_count} 篇`;
+  return job.kind === 'plan' ? '规划' : '整理';
+}
+
+/** The subject line: what to sort, or which note it was merged into. */
+function jobSubject(job) {
+  if (job.target) return `并入 ${job.target}`;
+  const created = job.report && Array.isArray(job.report.created) ? job.report.created : [];
+  if (created.length === 1) return created[0].path;
+  if (created.length > 1) return `${created.length} 篇成熟笔记`;
+  return materialLine(job);
+}
+
+export function setup(ctx) {
+  return ctx.registerView({
+    id: 'workbench', label: '知识园丁', icon: 'sprout',
+    mount(container) {
+      const style = el('style');
+      style.textContent = VIEW_CSS;
+      container.classList.add('ark-gardener-view');
+
+      let disposed = false;
+      let jobs = [];
+      let folder = '整理/';
+      let entry = 'folder';
+      let picked = null;          // the selected job id whose report is open
+      let candidates = [];        // the hand-picked list's rows, from the notes endpoint
+      let pollTimer = null;
+      const chosen = new Set();   // paths ticked in the manual multi-select
+
+      /* --------------------------------------------------------------- header -- */
+      const head = el('div', 'ark-gardener-head');
+      const heading = el('h2', 'ark-gardener-title', '知识园丁');
+      const folderNote = el('p', 'ark-gardener-head-meta ark-gardener-folder');
+      const spacer = el('span', 'ark-gardener-spacer');
+      const refresh = btn('ark-gardener-btn ark-gardener-ghost', '⟳');
+      refresh.title = '刷新作业列表';
+      head.append(heading, folderNote, spacer, refresh);
+
+      /* ----------------------------------------------------------- the form -- */
+      const form = el('div', 'ark-gardener-form');
+      const entries = el('div', 'ark-gardener-entries');
+      const entryButtons = {};
+      for (const item of ENTRIES) {
+        const button = btn('ark-gardener-entry', item.label);
+        button.dataset.entry = item.key;
+        button.onclick = () => { entry = item.key; renderEntryPanels(); };
+        entryButtons[item.key] = button;
+        entries.append(button);
+      }
+
+      // directory panel
+      const folderPanel = el('div', 'ark-gardener-field');
+      const folderRow = el('div', 'ark-gardener-row');
+      const folderLabel = el('label', 'ark-gardener-label', '整理哪个目录');
+      const folderInput = el('input', 'ark-gardener-input');
+      folderInput.type = 'text';
+      folderInput.placeholder = '笔记';
+      folderLabel.htmlFor = 'ark-gardener-folder';
+      folderInput.id = 'ark-gardener-folder';
+      folderRow.append(folderLabel, folderInput);
+      folderPanel.append(folderRow, el('p', 'ark-gardener-hint',
+        '子目录一并纳入；留空即全库。只读来源，整理结果写进成熟笔记文件夹。'));
+
+      // tag panel
+      const tagPanel = el('div', 'ark-gardener-field');
+      const tagRow = el('div', 'ark-gardener-row');
+      const tagLabel = el('label', 'ark-gardener-label', '整理哪个标签');
+      const tagInput = el('input', 'ark-gardener-input');
+      tagInput.type = 'text';
+      tagInput.placeholder = '结论';
+      tagLabel.htmlFor = 'ark-gardener-tag';
+      tagInput.id = 'ark-gardener-tag';
+      tagRow.append(tagLabel, tagInput);
+      tagPanel.append(tagRow, el('p', 'ark-gardener-hint',
+        '按笔记的标签匹配；正文里的 #标签 同样算。'));
+
+      // manual multi-select panel
+      const pathsPanel = el('div', 'ark-gardener-field');
+      const pathsRow = el('div', 'ark-gardener-row');
+      const pathsLabel = el('label', 'ark-gardener-label', '多选要整理的笔记');
+      const pathsLoad = btn('ark-gardener-btn ark-gardener-ghost ark-gardener-load', '载入笔记列表');
+      const pathsCount = el('span', 'ark-gardener-hint');
+      pathsRow.append(pathsLabel, pathsLoad, pathsCount);
+      const pathsBox = el('div', 'ark-gardener-sources');
+      pathsPanel.append(pathsRow, pathsBox, el('p', 'ark-gardener-hint',
+        '点「载入笔记列表」列出库内笔记，勾选要整理的几篇。'));
+
+      // the target note and the submit row
+      const targetField = el('div', 'ark-gardener-field');
+      const targetRow = el('div', 'ark-gardener-row');
+      const targetLabel = el('label', 'ark-gardener-label', '并入已有笔记（可选）');
+      const targetInput = el('input', 'ark-gardener-input');
+      targetInput.type = 'text';
+      targetInput.placeholder = '整理/某篇成熟笔记.md';
+      targetLabel.htmlFor = 'ark-gardener-target';
+      targetInput.id = 'ark-gardener-target';
+      targetRow.append(targetLabel, targetInput);
+      targetField.append(targetRow, el('p', 'ark-gardener-hint',
+        '填了就并入这篇笔记（用 patch 带内容哈希），不新建文件。'));
+
+      const actions = el('div', 'ark-gardener-actions');
+      const run = btn('ark-gardener-run', '开始整理');
+      const problem = el('p', 'ark-gardener-problem');
+      actions.append(run, problem);
+
+      form.append(entries, folderPanel, tagPanel, pathsPanel, targetField, actions);
+
+      /* -------------------------------------------------------------- jobs -- */
+      const jobsSection = el('section', 'ark-gardener-jobs');
+      const jobsHead = el('div', 'ark-gardener-jobs-head');
+      const jobsTitle = el('h3', 'ark-gardener-subtitle', '整理作业');
+      const jobsCount = el('span', 'ark-gardener-hint');
+      jobsHead.append(jobsTitle, jobsCount);
+      const jobList = el('div', 'ark-gardener-jobs');
+      jobsSection.append(jobsHead, jobList);
+
+      /* ------------------------------------------------------------ report -- */
+      const reportSection = el('section', 'ark-gardener-report');
+      // Seam for ticket 05: the deletion suggestions and the `执行删除` button belong here,
+      // rendered from report.deletions only when report_is_valid. Not built in ticket 04.
+      // Seam for ticket 06: topic/vault-plan entries and cluster confirmation belong above,
+      // beside the three material entries. Not built in ticket 04.
+
+      container.append(style, head, form, jobsSection, reportSection);
+
+      /* ------------------------------------------------------------ render -- */
+      function renderEntryPanels() {
+        for (const item of ENTRIES) {
+          entryButtons[item.key].classList.toggle('ark-gardener-entry-on', entry === item.key);
+          entryButtons[item.key].setAttribute('aria-pressed', String(entry === item.key));
+        }
+        folderPanel.hidden = entry !== 'folder';
+        tagPanel.hidden = entry !== 'tag';
+        pathsPanel.hidden = entry !== 'paths';
+      }
+
+      function renderCandidates() {
+        pathsBox.replaceChildren();
+        if (!candidates.length) {
+          pathsBox.append(el('p', 'ark-gardener-empty', '还没有载入笔记列表。'));
+          pathsCount.textContent = '';
+          return;
+        }
+        pathsCount.textContent = `已选 ${chosen.size} / ${candidates.length}`;
+        for (const note of candidates) {
+          const row = el('div', 'ark-gardener-source');
+          const box = el('input');
+          box.type = 'checkbox';
+          box.checked = chosen.has(note.path);
+          box.onchange = () => {
+            if (box.checked) chosen.add(note.path);
+            else chosen.delete(note.path);
+            pathsCount.textContent = `已选 ${chosen.size} / ${candidates.length}`;
+          };
+          const pick = btn('ark-gardener-source-pick');
+          pick.append(
+            el('span', 'ark-gardener-source-title', note.title || note.path),
+            el('span', 'ark-gardener-source-path', note.path),
+          );
+          pick.title = '在 Obsidian 中打开';
+          pick.onclick = () => ctx.openNote(note.path);
+          row.append(box, pick);
+          pathsBox.append(row);
+        }
+      }
+
+      function renderJobs() {
+        jobList.replaceChildren();
+        jobsCount.textContent = jobs.length ? `${jobs.length} 个` : '';
+        if (!jobs.length) {
+          jobList.append(el('p', 'ark-gardener-empty', '还没有整理作业。'));
+          return;
+        }
+        for (const job of jobs) {
+          const row = btn('ark-gardener-job');
+          if (job.id === picked) row.classList.add('ark-gardener-job-on');
+          const main = el('div', 'ark-gardener-job-main');
+          main.append(
+            el('span', 'ark-gardener-job-title', jobSubject(job)),
+            el('span', 'ark-gardener-job-sub',
+              `${materialLine(job)} · ${(job.created_at || '').replace('T', ' ').slice(0, 16)}`),
+          );
+          const status = el('span', `ark-gardener-status ark-gardener-status-${job.status}`,
+            STATUS_TEXT[job.status] || job.status);
+          row.append(main, status);
+          row.onclick = () => { picked = job.id; renderJobs(); renderReport(); };
+          jobList.append(row);
+        }
+      }
+
+      function noteRow(path, sources) {
+        const wrap = el('div', 'ark-gardener-note');
+        const open = btn('ark-gardener-note-path', path);
+        open.title = '在 Obsidian 中打开';
+        open.onclick = () => ctx.openNote(path);
+        const list = el('div', 'ark-gardener-note-sources');
+        for (const source of sources) {
+          const chip = btn('ark-gardener-src', source);
+          chip.title = '在 Obsidian 中打开来源';
+          chip.onclick = () => ctx.openNote(source);
+          list.append(chip);
+        }
+        wrap.append(open, list);
+        return wrap;
+      }
+
+      function renderReport() {
+        reportSection.replaceChildren();
+        if (!picked) {
+          reportSection.append(el('p', 'ark-gardener-empty', '选择一个作业查看整理报告。'));
+          return;
+        }
+        const job = jobs.find(item => item.id === picked);
+        if (!job) {
+          reportSection.append(el('p', 'ark-gardener-empty', '这个作业已不在列表里。'));
+          return;
+        }
+        const reportHead = el('div', 'ark-gardener-report-head');
+        reportHead.append(
+          el('h3', 'ark-gardener-report-title', '整理报告'),
+          el('p', 'ark-gardener-report-meta',
+            `${STATUS_TEXT[job.status] || job.status} · ${materialLine(job)}`
+            + (job.target ? ` · 并入 ${job.target}` : '')),
+        );
+        reportSection.append(reportHead);
+        if (job.status === 'queued' || job.status === 'running') {
+          reportSection.append(el('p', 'ark-gardener-progress',
+            job.status === 'queued'
+              ? '作业已排队，轮到时开始整理。'
+              : '正在整理，写入会在完成后合成一个可撤销快照。'));
+          return;
+        }
+        if (job.status === 'failed' || job.status === 'interrupted') {
+          reportSection.append(el('p', 'ark-gardener-failed', job.error || '作业失败，没有原因记录。'));
+          if (job.result_text) reportSection.append(el('p', 'ark-gardener-raw', job.result_text));
+          return;
+        }
+        if (!job.report_is_valid || !job.report) {
+          // The exact sentence the spec pins: an unusable report means no deletion option at
+          // all, and the model's own answer stays readable.
+          reportSection.append(el('p', 'ark-gardener-invalid', '报告格式无效，删除建议不可执行'));
+          if (job.result_text) reportSection.append(el('p', 'ark-gardener-raw', job.result_text));
+          return;
+        }
+        const groups = el('div', 'ark-gardener-report-groups');
+        const created = job.report.created || [];
+        const modified = job.report.modified || [];
+        if (created.length) {
+          const group = el('div', 'ark-gardener-group');
+          group.append(el('p', 'ark-gardener-group-head', `新建 ${created.length} 篇`));
+          for (const note of created) group.append(noteRow(note.path, note.sources || []));
+          groups.append(group);
+        }
+        if (modified.length) {
+          const group = el('div', 'ark-gardener-group');
+          group.append(el('p', 'ark-gardener-group-head', `修改 ${modified.length} 篇`));
+          for (const note of modified) group.append(noteRow(note.path, note.sources || []));
+          groups.append(group);
+        }
+        reportSection.append(groups);
+        if (!created.length && !modified.length) {
+          reportSection.append(el('p', 'ark-gardener-empty', '这次整理没有写入任何笔记。'));
+        }
+      }
+
+      /* ------------------------------------------------------------ loading -- */
+      async function load() {
+        try {
+          const data = await ctx.request('/jobs');
+          if (disposed) return;
+          folder = typeof data.folder === 'string' ? data.folder : folder;
+          jobs = Array.isArray(data.jobs) ? data.jobs : [];
+          folderNote.textContent = `成熟笔记文件夹：${folder}`;
+          renderJobs();
+          renderReport();
+          schedulePoll();
+        } catch (error) {
+          if (!disposed) problem.textContent = `作业列表读取失败：${error.message}`;
+        }
+      }
+
+      /** Poll only while something is unsettled, so an idle page costs nothing. */
+      function schedulePoll() {
+        if (pollTimer) clearTimeout(pollTimer);
+        pollTimer = null;
+        if (disposed) return;
+        const live = jobs.some(job => job.status === 'queued' || job.status === 'running');
+        if (!live) return;
+        pollTimer = setTimeout(() => { pollTimer = null; void load(); }, 4000);
+      }
+
+      async function loadCandidates() {
+        try {
+          // The plugin's own route resolves the vault's note list; the view never reassembles
+          // a data_dir prefix (docs/plugins.md: every route answers vault-relative paths).
+          const data = await ctx.request('/notes');
+          if (disposed) return;
+          candidates = Array.isArray(data.notes) ? data.notes : [];
+          for (const path of [...chosen]) {
+            if (!candidates.some(note => note.path === path)) chosen.delete(path);
+          }
+          renderCandidates();
+        } catch (error) {
+          if (!disposed) problem.textContent = `笔记列表读取失败：${error.message}`;
+        }
+      }
+
+      async function submit() {
+        problem.textContent = '';
+        run.disabled = true;
+        const body = { entry };
+        if (entry === 'folder') body.folder = folderInput.value.trim();
+        if (entry === 'tag') body.tag = tagInput.value.trim();
+        if (entry === 'paths') body.paths = [...chosen];
+        const target = targetInput.value.trim();
+        if (target) body.target = target;
+        try {
+          const accepted = await ctx.request('/jobs', {
+            method: 'POST',
+            headers: JSON_HEADERS,
+            body: JSON.stringify(body),
+          });
+          if (disposed) return;
+          picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
+          await load();
+        } catch (error) {
+          // The server's own reason, kept visible: it names the empty folder or the missing path.
+          if (!disposed) problem.textContent = `提交失败：${error.message}`;
+        } finally {
+          if (!disposed) run.disabled = false;
+        }
+      }
+
+      run.onclick = () => { void submit(); };
+      refresh.onclick = () => { void load(); };
+      pathsLoad.onclick = () => { void loadCandidates(); };
+      for (const input of [folderInput, tagInput, targetInput]) {
+        input.onkeydown = event => {
+          if (event.key === 'Enter') { event.preventDefault(); void submit(); }
+        };
+      }
+
+      renderEntryPanels();
+      renderCandidates();
+      void load();
+
+      return () => {
+        disposed = true;
+        if (pollTimer) clearTimeout(pollTimer);
+        pollTimer = null;
+        run.onclick = null;
+        refresh.onclick = null;
+        pathsLoad.onclick = null;
+        for (const input of [folderInput, tagInput, targetInput]) input.onkeydown = null;
+        for (const button of Object.values(entryButtons)) button.onclick = null;
+        container.classList.remove('ark-gardener-view');
+      };
+    },
+  });
+}
