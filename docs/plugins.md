@@ -107,8 +107,52 @@ patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：�
 - `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
 - `ctx.settings({...})`：声明设置项并获得 settings 路由。
 - `ctx.llm.complete(system, prompt)`：一次预算内的非流式模型补全（共享对话模型配置与 `[budget.agent]`）。返回文本已经统一 think 净化：推理模型输出里的 `<think>` 思考块不会出现在插件拿到的结果里。
+- `ctx.jobs`：提交与查询后台异步作业（ADR 0007），见下节。
 - `ctx.clock()`：宿主当前时刻（调度与到期判定统一取它）。
 
 每次注册返回清理函数，加载失败与退出时按反序撤回。Vault 内容通过 Core MCP 读写；宿主只有一个实例，服务于 HTTP 与 Agent。
+
+## 后台异步作业（`ctx.jobs`）
+
+一次作业是一次脱离前台连接的 Agent 运行：提交立刻返回作业 id，随后由一个宿主持有的 `asyncio` 任务在服务进程内驱动现有扁平回环跑完。它有**自己的** Agent 与**自己的**会话，不复用前台对话，也不受"面板关掉/请求断开"影响——前台对话那一轮仍然断开即收尾，作业不受此限。作业引擎在宿主 `ark-agent` 里，是通用能力；知识园丁只是它的一个使用者。
+
+```python
+job_id = ctx.jobs.submit(kind, input, exclude_tools=("delete",), on_finish=callback)
+record = ctx.jobs.get(job_id)   # 另一个插件的作业 id 抛 ValueError("unknown job: <id>")
+mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
+```
+
+- `submit(kind, input, *, exclude_tools=(), on_finish=None)` → 作业 id（`str`）。`kind` 是非空字符串，由插件自己定义语义（园丁用 `plan` / `synthesize`）；`input` 是任意可 JSON 序列化的对象，原样存进作业记录，其中 `input.prompt` 必填且非空——它就是作业内模型读到的指令。提交方名字由宿主打上，插件不传也传不了。作业在提交后立即以 `queued` 持久化，`submit` 在任何模型调用发生之前返回。
+- `get(job_id)` → 作业记录（`dict`）。不存在的 id 或**另一个插件**的 id 一律抛 `ValueError("unknown job: <id>")`：插件只能看到自己的作业，报"不存在"而不报"无权限"，不泄露 id 是否存在。
+- `list()` → 本插件作业记录的列表，最新在前。
+- `exclude_tools`：本次作业额外排除的工具名。写模型看到的全名（`mcp__ark-core__delete`）或裸名（`delete`）都可以，裸名对任何前缀生效。
+- `on_finish`：作业结束时的回调，收到终态的作业记录（`dict`）。回调返回 JSON 对象时，它被写进记录的 `result` 结构化槽；回调抛异常只记日志，不把已完成的作业改成失败。
+
+**工具面**：作业的工具表里没有任何 `external_write` 工具（不会出现无人值守又无人确认的外部写），也一定没有 `exclude_tools` 里的工具。过滤发生在宿主构建工具表的地方，不靠提示词约束：模型拿到的 `tools` 数组里就没有这些 schema，即使模型凭名字发起调用也会被拒绝、不会执行。工具分类沿用 `ark_core.contract` 的 `read` / `vault_write` / `external_write`，外部 `mcp.json` 服务自报的元数据一律视为 `external_write`。
+
+**运行参数**：单个作业最多 60 步（前台默认 20 步）；档位默认 `deep`，未配置 `[model] deep` 时按现有回退规则用对话模型；用量计入现有的每日预算 `[budget.agent] daily_tokens`，作业的会话用量记在 `job-<id>` 这个独立预算域里，不占前台会话的额度。
+
+**写入**：整个作业在一个操作作用域内运行，可以新建和修改库内笔记；一次作业的全部写入合为**一个**可撤销快照，Git 提交来源是 `ark(plugin:<插件名>)`，一次 `undo` 全部还原。作业中途崩溃或被取消时，已写入的内容仍会被收束成快照（可撤销，不回滚）。
+
+**作业记录**：存于知识库的 `.ark/jobs/<id>.json`，原子替换写入；`.ark/` 不进 Git、不进库内容，`search` / `query_notes` 也检索不到它。字段恰好这些：
+
+| 字段 | 含义 |
+| --- | --- |
+| `id` | 作业 id |
+| `plugin` | 提交它的插件 |
+| `kind` | 作业种类，提交方定义 |
+| `input` | 提交时的输入对象，原样 |
+| `status` | `queued` → `running` → `succeeded` \| `failed` |
+| `created_at` | 提交时刻 |
+| `started_at` | 开始运行的时刻，未开始为 `null` |
+| `ended_at` | 结束的时刻，未结束为 `null` |
+| `result_text` | 模型最后的回答正文 |
+| `result` | 结构化结果槽，默认 `null`，由结束回调回写 |
+| `error` | 失败原因，成功为 `null` |
+| `commit` | 本次作业写入合成的那一个 Git 快照，无写入为 `null` |
+| `usage` | 本次作业的模型用量 `{"input": n, "output": n}` |
+| `session_id` | 作业自己的会话 id（`job-<id>`） |
+
+状态只按 `queued → running → succeeded | failed` 前进，终态不再变化。记录是只读事实：HTTP 侧只有 `GET /v1/jobs`（列出）与 `GET /v1/jobs/<id>`（单条），沿用与插件接口相同的 Bearer 与 Host/Origin 校验；提交、重跑等动作只有插件侧的 `ctx.jobs`，不注册到外部 `/mcp`，也不新增任何模型可见工具。
 
 前端是独立 ES module，导出 `setup(ctx)`。`ctx.registerView({id,label,icon,mount})` 返回撤回函数，`mount(container)` 可返回视图清理函数；`ctx.request(path)` 访问自己的已鉴权接口，`ctx.openNote(path)` 打开笔记。后端与前端加载失败均撤回该次注册。插件清单、接口与声明资产使用同一 Bearer、Host/Origin 校验，不公开后端源码。
