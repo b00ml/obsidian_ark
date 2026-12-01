@@ -122,6 +122,46 @@ const failed = {
 
 const library = { folder: '整理/', jobs: [running, reported, merged, invalidReport, failed] };
 
+// Ticket 05: a finished job whose report carries deletion suggestions, and one whose execution has
+// already happened. The suggestion rows are what the report pane must turn into checkboxes.
+const withDeletions = {
+  ...reported,
+  id: 'job-deletions',
+  report: {
+    created: [{ path: '整理/甲乙两篇的实证结论.md', sources: ['笔记/甲.md', '笔记/乙.md'] }],
+    modified: [],
+    deletions: [
+      { path: '笔记/甲.md', absorbed_by: '整理/甲乙两篇的实证结论.md', reason: '结论已全部并入该笔记', outcome: null },
+      { path: '笔记/乙.md', absorbed_by: '整理/甲乙两篇的实证结论.md', reason: '结论已全部并入该笔记', outcome: null },
+    ],
+  },
+  execution: null,
+  created_at: '2026-12-01T05:00:00+08:00', ended_at: '2026-12-01T05:01:00+08:00',
+};
+
+const executed = {
+  ...withDeletions,
+  id: 'job-executed',
+  report: {
+    ...withDeletions.report,
+    deletions: [
+      { path: '笔记/甲.md', absorbed_by: '整理/甲乙两篇的实证结论.md', reason: '结论已全部并入该笔记', outcome: '已删除' },
+      { path: '笔记/乙.md', absorbed_by: '整理/甲乙两篇的实证结论.md', reason: '结论已全部并入该笔记', outcome: '未选' },
+    ],
+  },
+  execution: {
+    executed_at: '2026-12-01T05:02:00+08:00',
+    results: [
+      { path: '笔记/甲.md', outcome: '已删除' },
+      { path: '笔记/乙.md', outcome: '未选' },
+    ],
+    summary: 'deleted 笔记/甲.md',
+  },
+  created_at: '2026-12-01T04:00:00+08:00', ended_at: '2026-12-01T04:01:00+08:00',
+};
+
+const withSuggestions = { folder: '整理/', jobs: [withDeletions, executed] };
+
 const notes = { notes: [
   { path: '笔记/甲.md', title: '甲' },
   { path: '笔记/乙.md', title: '乙' },
@@ -408,5 +448,130 @@ describe('the gardener workbench view', () => {
       polledWhileSettled,
       rootClassRemoved: container.classList.contains('ark-gardener-view'),
     })).toEqual({ polledWhileSettled: false, rootClassRemoved: false });
+  });
+});
+
+// ---------------------------------------------- ticket 05: the deletion suggestions
+//
+// Every assertion below is scoped to `.ark-gardener-deletions` or `.ark-gardener-invalid-report`,
+// never to `container.textContent`: the static form hints mention deletion-adjacent words, so a
+// whole-container substring check passes for the wrong reason (ticket 04 hit that twice).
+
+describe('the gardener workbench deletion suggestions', () => {
+  /** Open one job's report and wait for the pane class the branch under test writes. */
+  async function openReport(h: ReturnType<typeof harness>, index = 0, pane = '.ark-gardener-deletions') {
+    const container = await mounted(h);
+    click(jobRows(container)[index]);
+    await vi.waitFor(() => expect(container.querySelector(pane)).not.toBeNull());
+    return container;
+  }
+
+  it('renders each suggestion with its source, absorber and reason, and one checkbox', async () => {
+    const h = harness(served(withSuggestions));
+    const container = await openReport(h);
+    const pane = container.querySelector('.ark-gardener-deletions') as HTMLElement;
+
+    expect(saveResult('gardener-view-deletions', {
+      sources: [...pane.querySelectorAll('.ark-gardener-note-path')].map(n => n.textContent),
+      absorbers: [...pane.querySelectorAll('.ark-gardener-absorber')].map(n => n.textContent),
+      reasons: [...pane.querySelectorAll('.ark-gardener-deletion-reason')].map(n => n.textContent),
+      // the checkbox is the only input the deletion pane may own, and each row has exactly one
+      checkboxes: pane.querySelectorAll('input[type="checkbox"]').length,
+      executeLabel: (pane.querySelector('.ark-gardener-delete-run') as HTMLButtonElement)?.textContent,
+      executeDisabledUntilTicked: (pane.querySelector('.ark-gardener-delete-run') as HTMLButtonElement)?.disabled,
+    })).toEqual({
+      sources: ['笔记/甲.md', '笔记/乙.md'],
+      absorbers: ['并入 整理/甲乙两篇的实证结论.md', '并入 整理/甲乙两篇的实证结论.md'],
+      reasons: ['结论已全部并入该笔记', '结论已全部并入该笔记'],
+      checkboxes: 2,
+      executeLabel: '执行删除',
+      executeDisabledUntilTicked: true,
+    });
+  });
+
+  it('posts exactly the ticked paths to /delete and nothing for the unticked ones', async () => {
+    const posted: Array<{ url: string; body: { job: string; selected: string[] } }> = [];
+    const h = harness(async (url, init) => {
+      if (url.endsWith('/delete') && init?.method === 'POST') {
+        posted.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ job: 'job-deletions', executed: true }));
+      }
+      return new Response(JSON.stringify(withSuggestions));
+    });
+    const container = await openReport(h);
+    const pane = container.querySelector('.ark-gardener-deletions') as HTMLElement;
+    const boxes = [...pane.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[];
+    boxes[0]!.click();
+    await vi.waitFor(() => expect((pane.querySelector('.ark-gardener-delete-run') as HTMLButtonElement).disabled).toBe(false));
+    click(pane.querySelector('.ark-gardener-delete-run'));
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+
+    expect(saveResult('gardener-view-delete-request', posted[0]!.body)).toEqual({
+      job: 'job-deletions',
+      selected: ['笔记/甲.md'],
+    });
+  });
+
+  it('shows 已删除 / 未选 per suggestion once an execution is recorded, with no checkbox left', async () => {
+    const h = harness(served(withSuggestions));
+    const container = await openReport(h, 1);
+    const pane = container.querySelector('.ark-gardener-deletions') as HTMLElement;
+
+    expect(saveResult('gardener-view-deletion-outcomes', {
+      outcomes: [...pane.querySelectorAll('.ark-gardener-outcome')].map(n => n.textContent),
+      // a decided row is a fact, so there is nothing left to tick and no way to click again
+      checkboxes: pane.querySelectorAll('input[type="checkbox"]').length,
+      hasExecute: pane.querySelector('.ark-gardener-delete-run') !== null,
+    })).toEqual({
+      outcomes: ['已删除', '未选'],
+      checkboxes: 0,
+      hasExecute: false,
+    });
+  });
+
+  it('shows the pinned sentence and the raw answer with no checkbox at all when the report is invalid', async () => {
+    const h = harness(served(library));
+    const container = await openReport(h, 3, '.ark-gardener-invalid-report');
+    const pane = container.querySelector('.ark-gardener-invalid-report') as HTMLElement;
+
+    expect(saveResult('gardener-view-invalid-no-checkbox', {
+      sentence: pane.querySelector('.ark-gardener-invalid')?.textContent,
+      raw: pane.querySelector('.ark-gardener-raw')?.textContent,
+      // Structural, not incidental: the invalid branch builds this subtree and returns it, so
+      // there is no deletion pane for a checkbox to appear in.
+      noDeletionPane: container.querySelector('.ark-gardener-deletions') === null,
+      noCheckboxesAnywhere: container.querySelectorAll('input[type="checkbox"]').length === 0,
+      noExecuteButton: [...container.querySelectorAll('button')]
+        .every(button => !String(button.textContent).includes('执行删除')),
+    })).toEqual({
+      sentence: '报告格式无效，删除建议不可执行',
+      raw: '我整理了一下，但忘了附报告。',
+      noDeletionPane: true,
+      noCheckboxesAnywhere: true,
+      noExecuteButton: true,
+    });
+  });
+
+  it('opens the source and the absorbing mature note from a suggestion row', async () => {
+    const h = harness(served(withSuggestions));
+    const container = await openReport(h);
+    const pane = container.querySelector('.ark-gardener-deletions') as HTMLElement;
+    click(pane.querySelector('.ark-gardener-note-path'));
+    click(pane.querySelector('.ark-gardener-absorber'));
+
+    expect(saveResult('gardener-view-deletion-open', h.openNote.mock.calls.map(call => call[0])))
+      .toEqual(['笔记/甲.md', '整理/甲乙两篇的实证结论.md']);
+  });
+
+  it('a report with no suggestions says so instead of showing an empty execute row', async () => {
+    const h = harness(served(library));
+    const container = await openReport(h, 1);
+    const pane = container.querySelector('.ark-gardener-deletions') as HTMLElement;
+
+    expect(saveResult('gardener-view-no-deletions', {
+      text: pane.textContent,
+      checkboxes: pane.querySelectorAll('input[type="checkbox"]').length,
+      hasExecute: pane.querySelector('.ark-gardener-delete-run') !== null,
+    })).toEqual({ text: '删除建议这次整理没有删除建议。', checkboxes: 0, hasExecute: false });
   });
 });

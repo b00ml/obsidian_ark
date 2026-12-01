@@ -472,6 +472,27 @@ class PluginContext:
         # one plugin, one cursor file: its saves (anchors and handled-through) go one at a time
         self.progress_lock = asyncio.Lock()
 
+    @property
+    def readonly(self):
+        """The vault's read-only directory prefixes, as `[core] readonly` spells them.
+
+        A plugin that must decide *before* acting whether a path is writable - the gardener drops
+        a deletion suggestion under a read-only directory instead of failing the whole batch -
+        has no way to ask by trying: the only probe for "may I write here" is a write. So the
+        policy is readable here.
+
+        Note the two config lists are stored differently: `[core] ai_exclude` is normalised at
+        load time (`ark_core.config.parse_exclude`), `[core] readonly` is kept verbatim - so
+        `raw/` still has its trailing slash. A caller comparing prefixes with `ExcludeDirs` must
+        normalise this one first; `ai_exclude` is already in the spelling `matches` compares.
+        """
+        return self.host.server.config.readonly
+
+    @property
+    def ai_exclude(self):
+        """The vault's AI-invisible directory prefixes (`[core] ai_exclude`)."""
+        return self.host.server.config.ai_exclude
+
     def _retain(self, disposer):
         self.plugin.disposers.append(disposer)
         return disposer

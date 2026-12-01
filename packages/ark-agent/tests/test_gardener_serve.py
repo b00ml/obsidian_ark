@@ -77,7 +77,7 @@ def reply(text: str) -> dict:
     return {"content_chunks": [text]}
 
 
-def gardener_toml(api_base: str, *, daily: int = 1000000) -> str:
+def gardener_toml(api_base: str, *, daily: int = 1000000, core: str = "") -> str:
     """The vault config every test shares: one fake model, the gardener enabled.
 
     `tool_disclosure_threshold` is raised so every published group mounts on a bare surface.
@@ -87,8 +87,14 @@ def gardener_toml(api_base: str, *, daily: int = 1000000) -> str:
     progressive-disclosure reason, and the test would pass while proving nothing about the job's
     own `exclude_tools` filter. The `test_toolsets_serve.py` `MOUNT_ALL` idiom, pinned here per
     `test_tasks_create_serve.py`'s same fix.
+
+    `core` is extra key lines for the *existing* `[core]` table: `start_serve` writes that header
+    and `listen` before appending `toml`, so the first thing `toml` contributes - `core` - is
+    still inside `[core]`, and a second `[core]` header would be a TOML error. Ticket 05's tests
+    use it to add an `ai_exclude` prefix.
     """
     return (
+        f"{core}"
         f'[model]\nchat = "openai/fake-chat"\nchat_api_base = "{api_base}"\n'
         f"\n[budget.agent]\nsession_tokens = 100000\ndaily_tokens = {daily}\n"
         "\n[agent]\ntool_disclosure_threshold = 1000\n"
@@ -96,11 +102,11 @@ def gardener_toml(api_base: str, *, daily: int = 1000000) -> str:
     )
 
 
-def start_gardener(start_serve, fake_model, *, daily: int = 1000000):
+def start_gardener(start_serve, fake_model, *, daily: int = 1000000, files=None):
     return start_serve(
         toml=gardener_toml(fake_model.api_base, daily=daily),
         env=ENV,
-        files=VAULT_FILES,
+        files=VAULT_FILES if files is None else files,
         seed_commit=True,
     )
 
@@ -132,7 +138,17 @@ def wait_plugin_job(http, job_id: str, status: str = "succeeded", timeout: float
 
 
 def bytes_of(server, paths) -> dict[str, bytes]:
+    """Each note's raw bytes - the same bytes a `content_hash` is taken over."""
     return {path: (server.vault / path).read_bytes() for path in paths}
+
+
+def content_of(server, paths) -> dict[str, bytes]:
+    """Each note's bytes with line endings normalised, for before/after `undo` comparisons.
+
+    `git revert` may check files out with CRLF on Windows, so a raw comparison after an undo would
+    fail on the checkout's style rather than on what the undo restored.
+    """
+    return {path: raw.replace(b"\r\n", b"\n") for path, raw in bytes_of(server, paths).items()}
 
 
 def streamed(request: dict) -> str:
@@ -500,3 +516,311 @@ def test_an_empty_material_selection_is_refused_before_a_job_exists(start_serve,
     assert response.status_code == 400 and "来源" in response.json()["error"]
     assert empty_tag.status_code == 400 and "来源" in empty_tag.json()["error"]
     assert not job_ids(server.vault / ".ark" / "jobs")
+
+
+# =========================================================== ticket 05: 删除建议与勾选执行
+#
+# The seam is still the plugin's own HTTP surface plus the vault, the Git history and the
+# `tools` array the fake model was offered. Nothing here imports the gardener backend, and no
+# test asserts an internal variable: a suggestion is "shown" when the job's route carries it,
+# and a note is "deleted" when the file is gone from disk and the commit says so.
+
+#: The third source: a note that links to 甲, so deleting 甲 with a replacement re-points it.
+SOURCE_C = f"{NOTES}/丙.md"
+LINKER = f"{NOTES}/引用甲的笔记.md"
+
+#: A note under the default `[core] readonly` prefix, and one the vault is told to hide from the
+#: AI. Both exist on disk, so a suggestion naming them is refused for its own reason and not
+#: because the file is missing.
+READONLY_NOTE = "raw/原文.md"
+EXCLUDED_DIR = "私人/"
+EXCLUDED_NOTE = f"{EXCLUDED_DIR}日记.md"
+EXCLUDED_FLAG_NOTE = f"{NOTES}/只给自己看.md"
+
+#: What the deletion tests' vault holds: the two sources, a mature note that absorbed 甲, a note
+#: that links to 甲 (to prove the re-point), and the three notes a suggestion must never reach.
+DELETE_FILES = {
+    **VAULT_FILES,
+    MATURE: MATURE_NOTE,
+    LINKER: "# 引用甲的笔记\n\n见 [[笔记/甲]] 的结论。\n",
+    READONLY_NOTE: "# 原文\n\n只读。\n",
+    EXCLUDED_NOTE: "# 日记\n\n私密。\n",
+    EXCLUDED_FLAG_NOTE: "---\nark_ai: false\n---\n\n# 只给自己看\n\n私密。\n",
+}
+
+#: The config every deletion test runs under: the readonly prefix is the default, the ai-excluded
+#: directory is explicit so the test exercises the `[core] ai_exclude` valve rather than assuming it.
+DELETE_CORE = 'ai_exclude = ["私人/"]\n'
+
+#: The report with one suggestion per source, so "delete only what was ticked" has two rows.
+DELETE_REPORT = {
+    "created": [{"path": MATURE, "sources": [SOURCE_A, SOURCE_B]}],
+    "modified": [],
+    "deletions": [
+        {"path": SOURCE_A, "absorbed_by": MATURE, "reason": "结论已全部并入该笔记"},
+        {"path": SOURCE_B, "absorbed_by": MATURE, "reason": "结论已全部并入该笔记"},
+    ],
+}
+
+
+def delete_toml(api_base: str, *, daily: int = 1000000) -> str:
+    """`gardener_toml` plus the `[core] ai_exclude` this ticket's privacy rule is tested against."""
+    return gardener_toml(api_base, daily=daily, core=DELETE_CORE)
+
+
+def start_deleting(start_serve, fake_model, *, files=None, seed_commit=True):
+    return start_serve(
+        toml=delete_toml(fake_model.api_base),
+        env=ENV,
+        files=DELETE_FILES if files is None else files,
+        seed_commit=seed_commit,
+    )
+
+
+def execute(http, job_id: str, selected) -> dict:
+    response = http.post("/v1/plugins/gardener/delete", json={"job": job_id, "selected": selected})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def tool_text(result) -> str:
+    """A tool result's text, from whichever half of it the server filled in."""
+    structured = getattr(result, "structured_content", None)
+    if structured:
+        value = structured["result"] if "result" in structured else structured
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return "\n".join(part.text for part in (result.content or []) if isinstance(part.text, str))
+
+
+def history_rows(server) -> list[str]:
+    """The history page's own source: the `history` tool's rows, one commit each.
+
+    Deliberately not `git log`: the ticket is that the deletion commit is visible *in the history
+    page*, so the fact under test is what that page reads, through the tool it reads it with.
+    """
+    from test_operation_isolation_serve import mcp
+
+    return [row for row in tool_text(mcp(server, "history", {})).splitlines() if row.strip()]
+
+
+def commit_message(server, rev: str = "HEAD") -> str:
+    """One commit's full message (subject and body) - what the history page shows per snapshot."""
+    return subprocess.check_output(
+        ["git", "-c", "core.quotePath=false", "log", "-1", "--format=%B", rev],
+        cwd=server.vault, text=True, encoding="utf-8",
+    ).strip()
+
+
+def head_commit(server) -> str:
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=server.vault, text=True, encoding="utf-8"
+    ).strip()
+
+
+def test_a_valid_report_offers_each_deletion_suggestion_with_its_absorber_and_reason(
+    start_serve, fake_model
+):
+    """The three facts the page needs per suggestion - 来源路径、吸收它的成熟笔记、理由 - all reach
+    the workbench, and each carries no outcome yet because nothing has been executed."""
+    fake_model.script = [reply("整理好了。\n\n" + report_block(DELETE_REPORT))]
+    server = start_deleting(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        record = wait_plugin_job(http, accepted["id"])
+
+    assert record["report_is_valid"] is True
+    assert record["report"]["deletions"] == [
+        {"path": SOURCE_A, "absorbed_by": MATURE, "reason": "结论已全部并入该笔记", "outcome": None},
+        {"path": SOURCE_B, "absorbed_by": MATURE, "reason": "结论已全部并入该笔记", "outcome": None},
+    ]
+    # Nothing has been executed, so there is no execution to report - and both sources still exist.
+    assert record["execution"] is None
+    assert (server.vault / SOURCE_A).is_file() and (server.vault / SOURCE_B).is_file()
+
+
+def test_executing_deletes_exactly_the_ticked_sources_in_one_commit_and_undo_restores_them(
+    start_serve, fake_model
+):
+    """The ticket's core promise, on the two facts that can be observed: the files, and the history.
+
+    One tick of the two suggestions deletes one note and keeps the other; the whole execution is a
+    single `ark(...)` commit; and one `undo` puts every byte back - the deleted note, and the note
+    whose link was re-pointed.
+    """
+    fake_model.script = [reply("整理好了。\n\n" + report_block(DELETE_REPORT))]
+    server = start_deleting(start_serve, fake_model)
+    before = content_of(server, [SOURCE_A, SOURCE_B, LINKER])
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        wait_plugin_job(http, accepted["id"])
+        before_execute = len(commits(server))
+        executed = execute(http, accepted["id"], [SOURCE_A])
+        listed = http.get("/v1/plugins/gardener/job", params={"id": accepted["id"]}).json()["job"]
+
+    # Exactly the ticked note is gone; the unticked one is untouched, byte for byte.
+    assert not (server.vault / SOURCE_A).exists()
+    assert content_of(server, [SOURCE_B]) == {SOURCE_B: before[SOURCE_B]}
+
+    # One commit for the whole execution, attributed to the plugin, and the deletion is named in
+    # it - the subject is the plugin operation's own summary and the body lists the delete call.
+    new_commits = commits(server)[: len(commits(server)) - before_execute]
+    assert len(new_commits) == 1, new_commits
+    assert new_commits[0].startswith("ark(plugin:gardener):"), new_commits
+    message = commit_message(server)
+    assert "delete" in message and SOURCE_A in message, message
+
+    # Both suggestions carry an outcome: the ticked one 已删除, the other 未选.
+    assert [(row["path"], row["outcome"]) for row in listed["report"]["deletions"]] == [
+        (SOURCE_A, "已删除"),
+        (SOURCE_B, "未选"),
+    ]
+    assert listed["report_is_valid"] is True
+    assert executed["execution"]["results"] == [
+        {"path": SOURCE_A, "outcome": "已删除"},
+        {"path": SOURCE_B, "outcome": "未选"},
+    ]
+
+    # One `undo` restores everything, the re-pointed link included.
+    from test_operation_isolation_serve import mcp
+
+    mcp(server, "undo", {"commit": head_commit(server)})
+    assert content_of(server, [SOURCE_A, SOURCE_B, LINKER]) == before
+
+
+def test_an_execution_re_points_inbound_links_at_the_absorbing_mature_note(
+    start_serve, fake_model
+):
+    """A note linking to the deleted fragment ends up linking to the mature note that absorbed it,
+    so the vault keeps no dangling link - the spec's "指向被删笔记的链接改指向吸收它的成熟笔记"."""
+    fake_model.script = [reply("整理好了。\n\n" + report_block(DELETE_REPORT))]
+    server = start_deleting(start_serve, fake_model)
+    assert "[[笔记/甲]]" in (server.vault / LINKER).read_text(encoding="utf-8")
+
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        wait_plugin_job(http, accepted["id"])
+        execute(http, accepted["id"], [SOURCE_A])
+
+    linking = (server.vault / LINKER).read_text(encoding="utf-8")
+    assert "[[笔记/甲]]" not in linking
+    assert MATURE.removesuffix(".md") in linking
+    # The same commit carries the rewrite, so one undo restores the original link (proved above).
+    assert SOURCE_A not in linking
+
+
+def test_a_second_execution_deletes_nothing_and_answers_the_recorded_outcomes(
+    start_serve, fake_model
+):
+    """重复点执行不会再次删除: the second click is a read. The first one is a fact on disk; the
+    second makes no commit and reports the same outcomes."""
+    fake_model.script = [reply("整理好了。\n\n" + report_block(DELETE_REPORT))]
+    server = start_deleting(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        wait_plugin_job(http, accepted["id"])
+        first = execute(http, accepted["id"], [SOURCE_A])
+        after_first = len(commits(server))
+        second = execute(http, accepted["id"], [SOURCE_B])
+
+    assert first["executed"] is True
+    # The second click asked for the *other* note; it is refused into a no-op by the record, not run.
+    assert second["executed"] is False
+    assert len(commits(server)) == after_first  # no new snapshot
+    assert second["execution"]["results"] == first["execution"]["results"]
+    assert not (server.vault / SOURCE_A).exists()
+    assert (server.vault / SOURCE_B).is_file()  # the second request's tick did not delete it
+
+
+def test_an_invalid_report_keeps_the_job_succeeded_and_offers_no_suggestion(
+    start_serve, fake_model
+):
+    """A report that cannot be parsed is not a failed job, and never a guessed deletion list: the
+    structured result stays empty, so the page can only show the raw answer and the sentence."""
+    fake_model.script = [reply("整理好了，但忘了附报告。")]
+    server = start_deleting(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        record = wait_plugin_job(http, accepted["id"])
+        # The route refuses to execute against an unusable report, with the spec's own sentence.
+        refusal = http.post(
+            "/v1/plugins/gardener/delete",
+            json={"job": accepted["id"], "selected": [SOURCE_A]},
+        )
+        base = http.get(f"/v1/jobs/{accepted['id']}").json()
+
+    assert record["status"] == "succeeded"
+    assert record["report"] is None and record["report_is_valid"] is False
+    assert record["execution"] is None
+    assert base["result"] is None
+    assert refusal.status_code == 400
+    assert refusal.json()["error"] == "报告格式无效，删除建议不可执行"
+    assert (server.vault / SOURCE_A).is_file()
+
+
+def test_suggestions_the_vault_refuses_are_dropped_at_parse_time(start_serve, fake_model):
+    """Three refusals, one answer: a suggestion naming a missing note, a note under the readonly
+    prefix, or an AI-excluded note never reaches the page - silently, because there is nothing for
+    the user to resolve. The suggestions the vault does allow survive untouched."""
+    report = {
+        "created": [{"path": MATURE, "sources": [SOURCE_A, SOURCE_B]}],
+        "modified": [],
+        "deletions": [
+            {"path": SOURCE_A, "absorbed_by": MATURE, "reason": "已被吸收"},
+            {"path": "笔记/根本不存在.md", "absorbed_by": MATURE, "reason": "不存在"},
+            {"path": READONLY_NOTE, "absorbed_by": MATURE, "reason": "只读目录"},
+            {"path": EXCLUDED_NOTE, "absorbed_by": MATURE, "reason": "ai_exclude 目录"},
+            {"path": EXCLUDED_FLAG_NOTE, "absorbed_by": MATURE, "reason": "ark_ai: false"},
+        ],
+    }
+    fake_model.script = [reply("整理好了。\n\n" + report_block(report))]
+    server = start_deleting(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        record = wait_plugin_job(http, accepted["id"])
+        # Forcing one of the dropped paths is refused too: the page is not the only guard.
+        forced = http.post(
+            "/v1/plugins/gardener/delete", json={"job": accepted["id"], "selected": [READONLY_NOTE]}
+        )
+
+    assert [row["path"] for row in record["report"]["deletions"]] == [SOURCE_A]
+    assert record["report_is_valid"] is True
+    assert forced.status_code == 400
+    # The report's other arrays are untouched: the run still says what it wrote.
+    assert record["report"]["created"] == [{"path": MATURE, "sources": [SOURCE_A, SOURCE_B]}]
+    # And the unfiltered text is only ever the model's own answer, never a place a reader trusts.
+    assert READONLY_NOTE in record["result_text"]
+
+
+def test_the_deletion_commit_is_one_undo_away_and_appears_in_the_history_page(
+    start_serve, fake_model
+):
+    """删除快照的提交信息能在历史页看到: the history page lists the plugin operation that carried
+    the deletion, attributed to `plugin:gardener`, and one `undo` restores every deleted byte."""
+    fake_model.script = [reply("整理好了。\n\n" + report_block(DELETE_REPORT))]
+    server = start_deleting(start_serve, fake_model)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, entry="paths", paths=[SOURCE_A, SOURCE_B])
+        wait_plugin_job(http, accepted["id"])
+        before_undo = content_of(server, [SOURCE_A, SOURCE_B, LINKER])
+        snapshot = head_commit(server)  # the整理 run's own commit, before any deletion
+        execute(http, accepted["id"], [SOURCE_A, SOURCE_B])
+        deletion_commit = head_commit(server)
+        listed = history_rows(server)
+
+    assert not (server.vault / SOURCE_A).exists()
+    assert not (server.vault / SOURCE_B).exists()
+
+    # The page lists it: the newest row is the deletion snapshot, attributed to the plugin, and
+    # the commit it names is the one HEAD now is.
+    assert listed[0].startswith(deletion_commit[:8]), listed[:3]
+    assert "ark(plugin:gardener)" in listed[0], listed[0]
+    assert "delete" in commit_message(server, deletion_commit)
+
+    # One `undo` of that one commit puts the notes and the re-pointed link back.
+    from test_operation_isolation_serve import mcp
+
+    mcp(server, "undo", {"commit": deletion_commit})
+    assert content_of(server, [SOURCE_A, SOURCE_B, LINKER]) == before_undo
+    assert snapshot != deletion_commit  # the整理 run's snapshot is separate, still in history
+

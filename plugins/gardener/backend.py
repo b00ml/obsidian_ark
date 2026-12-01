@@ -31,6 +31,9 @@ import re
 
 import yaml
 
+from ark_core import notes
+from ark_core.config import ExcludeDirs
+
 #: The one setting the ticket pins: where new mature notes go (the spec's `整理/` default).
 #: Declared as `folder` because a setting key must match `[A-Za-z][A-Za-z0-9_-]*`.
 DEFAULT_FOLDER = "整理/"
@@ -60,6 +63,23 @@ REPORT_KEYS = ("created", "modified", "deletions")
 NOTE_REF_KEYS = ("path", "sources")
 DELETION_KEYS = ("path", "absorbed_by", "reason")
 
+#: Where one 执行删除's outcome is recorded, plugin-relative under this plugin's data directory:
+#: `deletions/<job id>.md`. A Markdown note rather than a hidden blob, because plugin data is
+#: plain Markdown in the vault (`docs/plugins.md`) - greppable, attributed and undoable, and the
+#: only durable store a plugin can write, since `ctx.jobs` is a read client plus submit/rerun and
+#: never lets a plugin rewrite a job record.
+EXECUTIONS = "deletions"
+
+#: The exact sentence the spec pins for a report that could not be parsed. The workbench shows it
+#: verbatim and offers no checkbox at all; the delete route refuses with the same text.
+INVALID_REPORT = "报告格式无效，删除建议不可执行"
+
+#: The two per-suggestion outcomes the report page shows after an execution. Fixed text, not an
+#: enum with variants: the page renders these strings and nothing else, so the store and the view
+#: cannot drift into "已删除？"/"skipped".
+DELETED = "已删除"
+KEPT = "未选"
+
 
 def _folder_value(raw):
     """The configured folder as a directory prefix: trimmed, and with exactly one trailing `/`.
@@ -80,6 +100,11 @@ async def _frontmatter(ctx):
         text = await ctx.vault.read(SETTINGS_NOTE)
     except ValueError:
         return {}
+    return _note_frontmatter(text)
+
+
+def _note_frontmatter(text):
+    """The frontmatter mapping of one note's text, or `{}` when it has none or it is not a mapping."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return {}
@@ -263,7 +288,13 @@ def _note_refs(value, what):
 
 
 def _deletions(value):
-    """`[{path, absorbed_by, reason}]`; the shape only - ticket 05 owns what may be deleted."""
+    """`[{path, absorbed_by, reason, outcome}]` - the shape, with `outcome` empty until executed.
+
+    Shape only: *which* suggestion may be deleted is decided against the vault afterwards
+    (`deletable_paths`), because that needs reads. Keeping the two apart is what makes "the
+    report was well formed" and "this note may be deleted" two different answers - the page shows
+    a report it could parse, and a checkbox only for a note the vault agreed to lose.
+    """
     if not isinstance(value, list):
         raise ValueError("报告 deletions 必须是数组")
     rows = []
@@ -274,6 +305,7 @@ def _deletions(value):
             "path": _text(item["path"], "删除建议的 path"),
             "absorbed_by": _text(item["absorbed_by"], "删除建议的 absorbed_by"),
             "reason": _text(item["reason"], "删除建议的 reason"),
+            "outcome": None,
         })
     return rows
 
@@ -305,17 +337,120 @@ def parse_report(text):
         return None
 
 
-def job_view(record):
-    """One job as the workbench reads it: the record's facts plus the report it produced.
+async def _may_delete(ctx, path):
+    """Whether the vault would let this suggestion happen - the spec's three refusals, quietly.
+
+    Reuses Core's own rules instead of restating them: `ExcludeDirs` is the normalisation
+    `resolve_for_write` compares read-only prefixes with, `ctx.ai_exclude` is the index's own
+    exclusion list, and `notes.is_ai_excluded` is the `ark_ai: false` reading. `read` answers both
+    "does this note exist" and "what does its frontmatter say" in one call, and it is the one Core
+    read that opens a note by path - which is exactly the question here, not a discovery.
+    """
+    if not isinstance(path, str) or not path.endswith(".md"):
+        return False
+    # `[core] readonly` is stored verbatim (`raw/`), `ai_exclude` already normalised (`raw`), and
+    # `ExcludeDirs.matches` compares stripped prefixes - so the readonly list is stripped here.
+    if ExcludeDirs(tuple(entry.strip().strip("/\\") for entry in ctx.readonly)).matches(path):
+        return False  # under a `[core] readonly` prefix: never a deletion candidate
+    if ctx.ai_exclude.matches(path):
+        return False  # an `[core] ai_exclude` prefix: the AI never saw it, so it cannot have judged it
+    try:
+        text = await ctx.call_tool("read", {"path": path})
+    except ValueError:
+        return False  # missing, or not a readable note: there is nothing to delete, so no suggestion
+    return not notes.is_ai_excluded(notes.parse(text)[0])
+
+
+async def filter_report(ctx, report):
+    """`report` with every undeletable suggestion silently dropped; None stays None.
+
+    Silent on purpose, as the spec words it: a suggestion the vault refuses is not an error the
+    user must resolve, it is a row that must never appear. Keeping the report otherwise intact is
+    what lets the page still show what the run created and modified.
+    """
+    if report is None:
+        return None
+    kept = [row for row in report["deletions"] if await _may_delete(ctx, row["path"])]
+    return {**report, "deletions": kept}
+
+
+def _now(ctx):
+    """The host clock, as the execution record's timestamp."""
+    return ctx.clock().isoformat(timespec="seconds")
+
+
+def _execution_path(job_id):
+    return f"{EXECUTIONS}/{job_id}.md"
+
+
+def _execution_note(job_id, executed_at, results, summary):
+    """The durable record of one 执行删除, as a Markdown note in this plugin's data directory."""
+    props = yaml.safe_dump(
+        {"job": job_id, "executed_at": executed_at, "results": results},
+        sort_keys=False, allow_unicode=True,
+    )
+    return f"---\n{props}---\n\n{summary}\n"
+
+
+async def execution_of(ctx, job_id):
+    """One job's recorded 执行删除, or None when it has never been executed.
+
+    This is the idempotency seam, and it is a note rather than a record field because `ctx.jobs`
+    is a read client plus submit/rerun: a plugin cannot rewrite a job record, and re-submitting
+    would spend a model call to remember something the plugin already knows.
+    """
+    try:
+        text = await ctx.vault.read(_execution_path(job_id))
+    except ValueError:
+        return None
+    props = _note_frontmatter(text)
+    results = props.get("results")
+    if not isinstance(results, list):
+        return None
+    rows = []
+    for item in results:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            return None
+        outcome = item.get("outcome")
+        rows.append({"path": item["path"], "outcome": outcome if outcome in (DELETED, KEPT) else KEPT})
+    return {
+        "executed_at": props.get("executed_at") if isinstance(props.get("executed_at"), str) else None,
+        "results": rows,
+        "summary": text.split("---", 2)[-1].strip(),
+    }
+
+
+def _with_outcomes(report, execution):
+    """`report` with each suggestion carrying the outcome the execution recorded for it."""
+    outcomes = {row["path"]: row["outcome"] for row in execution["results"]}
+    return {
+        **report,
+        "deletions": [
+            {**row, "outcome": outcomes.get(row["path"], KEPT)} for row in report["deletions"]
+        ],
+    }
+
+
+async def job_view(ctx, record):
+    """One job as the workbench reads it: the record's facts, its report, and any execution.
 
     The report is taken from `result` when the finish callback has already filled it, and parsed
     from `result_text` when it has not. Both paths run the same pure function on the same text, so
     the answer cannot depend on which of the two writes a poll happened to land between - the
     engine writes the terminal record *before* the callback runs, and a page that raced that
     window would otherwise show "报告格式无效" for a perfectly good report.
+
+    `result` is already filtered (the callback dropped the suggestions the vault refuses); the
+    parse fallback filters the same way here, so the window shows fewer rows rather than more -
+    and never a row the vault would refuse to delete.
     """
     stored = record.get("result")
-    report = stored if isinstance(stored, dict) else parse_report(record.get("result_text"))
+    report = stored if isinstance(stored, dict) else await filter_report(
+        ctx, parse_report(record.get("result_text"))
+    )
+    execution = await execution_of(ctx, str(record.get("id")))
+    if report is not None and execution is not None:
+        report = _with_outcomes(report, execution)
     kind_input = record.get("input") if isinstance(record.get("input"), dict) else {}
     sources = kind_input.get("sources")
     return {
@@ -330,6 +465,7 @@ def job_view(record):
         "source_count": len(sources) if isinstance(sources, list) else 0,
         "report": report,
         "report_is_valid": report is not None,
+        "execution": execution,
         "result_text": record.get("result_text") or "",
         "error": record.get("error"),
         "commit": record.get("commit"),
@@ -340,8 +476,77 @@ def job_view(record):
     }
 
 
+async def execute_delete(ctx, job_id, selected):
+    """Delete the ticked suggestions of one job, as one snapshot, and record what happened.
+
+    Four properties, each of which is the ticket's wording:
+
+    - **Only ticks delete.** `selected` names what the user checked; a suggestion whose path is
+      absent from it is recorded as `未选` and never reaches the tool.
+    - **One call, one snapshot.** Every deletion and every re-pointed inbound link goes through a
+      single `delete` call, so `undo` (one `git revert`) restores all of it. The `replacement` for
+      each path is its own `absorbed_by`, which is how a deleted note's inbound links land on the
+      mature note that absorbed it instead of dangling.
+    - **A second click deletes nothing.** The execution is recorded before the answer returns, and
+      a job that already has a record is answered from it - so the second click is a read.
+    - **Only suggestions the report actually holds, and the vault still allows.** The selection is
+      intersected with the stored report, so a request naming an arbitrary path cannot turn this
+      route into an unrestricted delete - and `report_is_valid` is required, because an unusable
+      report means there is nothing to tick (the refusal says the spec's sentence).
+    """
+    record = ctx.jobs.get(job_id)
+    if record.get("status") != "succeeded":
+        raise ValueError(f"作业 {job_id} 还没有成功结束，没有可执行的删除建议")
+    stored = record.get("result")
+    if not isinstance(stored, dict):
+        raise ValueError(INVALID_REPORT)
+    report = stored
+    previous = await execution_of(ctx, job_id)
+    if previous is not None:
+        return {"job": job_id, "executed": False, "execution": previous,
+                "report": _with_outcomes(report, previous)}
+
+    suggestions = {row["path"]: row for row in report.get("deletions") or []}
+    if not isinstance(selected, list):
+        raise ValueError("selected 必须是删除建议路径的数组")
+    ticked, seen = [], set()
+    for item in selected:
+        path = _text(item, "删除建议路径")
+        if path in seen:
+            continue
+        seen.add(path)
+        if path not in suggestions:
+            raise ValueError(f"{path} 不是这个作业的删除建议，不能执行")
+        ticked.append(path)
+
+    executed_at = _now(ctx)
+    results = [{"path": path, "outcome": DELETED} for path in ticked]
+    results += [
+        {"path": path, "outcome": KEPT} for path in suggestions if path not in seen
+    ]
+    if ticked:
+        # One call: the tool commits the deletions and the link rewrites together, so one `undo`
+        # puts every note and every re-pointed link back. `absorbed_by` is the suggestion's own
+        # mature note, so a link to a deleted fragment keeps working by pointing at what absorbed it.
+        summary = await ctx.call_tool("delete", {"paths": [
+            {"path": path, "replacement": suggestions[path]["absorbed_by"]} for path in ticked
+        ]})
+    else:
+        summary = "没有勾选任何删除建议，未执行删除"
+    note = _execution_note(job_id, executed_at, results, summary)
+    await ctx.vault.write(_execution_path(job_id), note, mode="overwrite")
+    execution = await execution_of(ctx, job_id)
+    return {
+        "job": job_id,
+        "executed": bool(ticked),
+        "commit": (ctx.jobs.get(job_id) or {}).get("commit"),
+        "execution": execution,
+        "report": _with_outcomes(report, execution),
+    }
+
+
 def setup(ctx):
-    """Register the setting, the two job routes, and the finish callback's report parse."""
+    """Register the setting, the job routes, the finish callback's report parse, and 执行删除."""
 
     ctx.settings({
         "folder": {
@@ -351,9 +556,23 @@ def setup(ctx):
         },
     })
 
-    def on_finish(record):
-        """Fill the record's structured `result` from the Skill's report fence, or leave it null."""
-        return parse_report(record.get("result_text"))
+    async def on_finish(record):
+        """Fill the record's structured `result` from the Skill's report fence, or leave it null.
+
+        Filtering happens here, at the one moment the report becomes durable, so the stored
+        `result` is already the list the page may show a checkbox for - a suggestion pointing at a
+        missing, read-only or AI-excluded note never reaches a reader, whatever route it takes.
+
+        The filter reads notes, and a Core read needs an operation to belong to (`ctx.call_tool`
+        refuses a bare call). `ctx.startup` is exactly that: one plugin operation around a
+        read-only callback, which commits nothing because it writes nothing.
+        """
+        report = parse_report(record.get("result_text"))
+        if report is None:
+            return None
+        return await ctx.startup(
+            lambda: filter_report(ctx, report), summary="gardener 删除建议校验"
+        )
 
     # The *durable* registration, not a submit-time argument: a submit-time callback lives only
     # in the process that submitted the job, so an `interrupted` run (the service restarted
@@ -409,7 +628,7 @@ def setup(ctx):
         """This plugin's jobs, newest first, each rendered with its report and the folder it used."""
         return {
             "folder": await folder_setting(ctx),
-            "jobs": [job_view(record) for record in ctx.jobs.list()],
+            "jobs": [await job_view(ctx, record) for record in ctx.jobs.list()],
         }
 
     ctx.http("/jobs", list_jobs)
@@ -419,7 +638,7 @@ def setup(ctx):
         job_id = request.query_params.get("id")
         if not isinstance(job_id, str) or not job_id.strip():
             raise ValueError("需要一个作业 id")
-        return {"job": job_view(ctx.jobs.get(job_id.strip()))}
+        return {"job": await job_view(ctx, ctx.jobs.get(job_id.strip()))}
 
     ctx.http("/job", one_job)
 
@@ -433,3 +652,20 @@ def setup(ctx):
         return {"notes": [{"path": row["path"], "title": row["title"]} for row in rows]}
 
     ctx.http("/notes", list_notes)
+
+    # ------------------------------------------------- ticket 05: 删除建议与勾选执行
+    # Appended at the end of `setup` on purpose: tickets 06 and 07 extend this same file, and one
+    # contiguous registration hunk at the tail is the cheapest thing to merge.
+    async def execute(request):
+        """`POST /delete {job, selected: [path, ...]}`: delete the ticked suggestions, once.
+
+        A body rather than a query parameter even though the job id alone would fit one: the
+        selection is a list, and a URL that carries it would be a URL whose length depends on how
+        many notes the model suggested. The route matches literally, so the id travels in the body.
+        """
+        data = await json_object(request)
+        job_id = _text(data.get("job"), "作业 id")
+        return await execute_delete(ctx, job_id, data.get("selected"))
+
+    ctx.http("/delete", execute, method="POST")
+
