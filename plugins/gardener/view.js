@@ -11,8 +11,9 @@
 //
 // DESIGN.md §4 note: Obsidian's `button:not(.clickable-icon)` rule outranks a bare class,
 // so every rule that declares height/padding/background/border/color on a button is written
-// as `button.ark-gardener-…`. The layout measures that are literal px are the documented
-// exemption (grid tracks, textarea height floors, tag input width) and are commented.
+// as `button.ark-gardener-…`. The literal px here are layout measures only (the 1px hairline
+// borders, the input's 160px floor, the 200px source-list cap, the 640px/240px container-query
+// breakpoints, the 2px focus ring and stack gap), never a colour, size or radius.
 
 const VIEW_CSS = `
 .ark-gardener-view{display:flex;flex-direction:column;gap:var(--ark-space-3);color:var(--ark-text);font-size:var(--ark-text-base)}
@@ -39,7 +40,7 @@ button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,
 .ark-gardener-field{display:flex;flex-direction:column;gap:var(--ark-space-1)}
 .ark-gardener-row{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
 .ark-gardener-label{color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
-/* layout exemption: the source list is a bounded scroll box, so it needs a real height */
+/* layout exemption: a text field needs a floor wide enough to read a vault path in */
 .ark-gardener-input{flex:1;min-width:160px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
 .ark-gardener-input:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 22%,transparent)}
 .ark-gardener-input::placeholder{color:var(--ark-text-faint)}
