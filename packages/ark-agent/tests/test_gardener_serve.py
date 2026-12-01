@@ -1046,20 +1046,22 @@ HIDDEN_ONLY_CLUSTERS = [
 PLAN_VISIBLE = {SOURCE_A, SOURCE_B, PLAN_LOOSE, TARGET, "note.md"}
 
 
-def start_planner(start_serve, fake_model, *, daily: int = 1000000):
+def start_planner(start_serve, fake_model, *, daily: int = 1000000, files=None):
     """The plan tests' vault: the ticket-04 files plus the module's own, `ai_exclude` configured.
 
     `[core] ai_exclude = ["私人"]` is added to the shared toml, and `tool_disclosure_threshold`
     stays pinned high for the *metadata-only* assertion: below the threshold every group would be
     mounted anyway, but a hidden Core group would make "no body-reading tool was offered" true for
-    a progressive-disclosure reason instead of the job's own `exclude_tools` filter.
+    a progressive-disclosure reason instead of the job's own tool filter.
 
     The key is prepended, not given its own `[core]` header: `start_serve` already emits
     `[core]` with the listen address, and TOML refuses a second declaration of the same table.
+
+    `files` replaces the vault's notes outright, for the scenarios whose *titles* are the input.
     """
     toml = 'ai_exclude = ["私人"]\n' + gardener_toml(fake_model.api_base, daily=daily)
     return start_serve(
-        toml=toml, env=ENV, files=PLAN_VAULT_FILES, seed_commit=True
+        toml=toml, env=ENV, files=PLAN_VAULT_FILES if files is None else files, seed_commit=True
     )
 
 
@@ -1120,18 +1122,20 @@ def test_a_topic_plan_answers_with_exactly_one_cluster(start_serve, fake_model):
 def test_a_vault_plan_is_offered_metadata_tools_and_nothing_else(start_serve, fake_model):
     """The spec's hard rule, proved on the wire twice over.
 
-    (1) The tool table: a vault plan is offered exactly Core's two metadata tools plus the agent's
-    own three meta tools. It is *not* offered `read`, `search`, `recall`, `links`, `history`, any
-    write, or any memory/checkpoint tool - that is the job's `exclude_tools`, applied where the
-    schemas are assembled.
+    (1) The tool table: a vault plan is offered exactly Core's two metadata tools plus `ark_plan`.
+    It is *not* offered `read`, `search`, `recall`, `links`, `history`, any write, any
+    memory/checkpoint tool, this process's annotation pair, or either mount tool - that is the
+    job's `allow_tools`, applied where the schemas are assembled.
 
     (2) The calls: the fake model is scripted to make a metadata call and then answer, and the
     transcript of its *second* request shows exactly one tool call, to `outline`. A body-reading
     call would appear there as a `read`/`search` call, so the assertion is about what the model
     did, not about what it was told.
 
-    The offered-set assertion is also the drift pin: a Core tool added later joins this set and
-    fails here rather than silently entering a plan's tool table.
+    The offered-set assertion is also the drift pin, but note *how* it now pins: the plan names a
+    three-name allow-list, so the set cannot grow at all - a Core tool added later cannot join this
+    table, which is the structural half of what `test_a_note_title_carrying_a_disclosure_keyword_
+    does_not_widen_a_plan` proves against a live pre-mount signal.
     """
     fake_model.script = [
         tool_call("mcp__ark-core__outline", "o1", path=PLAN_NOTES),
@@ -1151,7 +1155,7 @@ def test_a_vault_plan_is_offered_metadata_tools_and_nothing_else(start_serve, fa
     metadata = {f"mcp__ark-core__{name}" for name in ("query_notes", "outline")}
     # `ark_plan` is the working-checklist tool: it touches no vault data, so it stays. The two
     # *mount* tools do not: `ark_enable_toolset` / `ark_load_skill` could each widen this table to
-    # a group the denylist never named (see `test_a_plan_cannot_mount_a_group_it_was_denied`).
+    # a group the allow-list never named (see `test_a_plan_cannot_mount_a_group_it_was_not_allowed`).
     meta_tools = {"ark_plan"}
     assert first == metadata | meta_tools, sorted(first)
     assert not [name for name in first if "gardener" in name.casefold()]
@@ -1174,18 +1178,18 @@ def test_a_vault_plan_is_offered_metadata_tools_and_nothing_else(start_serve, fa
     assert record["commit"] is None
 
 
-def test_a_plan_cannot_mount_a_group_it_was_denied(start_serve, fake_model):
-    """The denylist names tools; a *group* is the unit progressive disclosure mounts.
+def test_a_plan_cannot_mount_a_group_it_was_not_allowed(start_serve, fake_model):
+    """A *group* is the unit progressive disclosure mounts, so an allow-list has to beat mounting.
 
-    So excluding `read` by name is not enough on its own: `ark_enable_toolset` (and a Skill's
-    `ark_toolsets`) mount a whole group, and a group is free to hold a tool the list never heard
-    of. The regression this pins was live: a plan that asked for `annotations` got
-    `ark_annotations_list` on its next step, and that tool quotes a note's text back as 原文 -
-    a body read that never passed through `read`.
+    `ark_enable_toolset` (and a Skill's `ark_toolsets`) mount a whole group, and a group is free to
+    hold a tool the submitter never heard of. The regression this pins was live: a plan that asked
+    for `annotations` got `ark_annotations_list` on its next step, and that tool quotes a note's
+    text back as 原文 - a body read that never passed through `read`.
 
-    Two halves, because the fix has two: the two mount tools are excluded from the table, and
-    `Agent._withheld` refuses any group whose every tool the policy refuses. Asserting both means
-    the guarantee survives a future Core tool that this file's list does not name.
+    Two halves, because the fix has two: the mount tools are not on the allow-list, so they are
+    absent from the table; and `Agent._withheld` refuses any group whose every tool the policy
+    refuses, so the call - made anyway, by name - mounts nothing. Asserting both means the
+    guarantee survives a future Core tool that this file's list does not name.
     """
     fake_model.script = [
         tool_call("ark_enable_toolset", "e1", groups=["annotations"]),
@@ -1210,6 +1214,64 @@ def test_a_plan_cannot_mount_a_group_it_was_denied(start_serve, fake_model):
     receipts = [text for text in tool_messages(fake_model.requests[-1]) if "不可用" in text]
     assert receipts, "the refused mount left no explanation for the model"
     assert record["clusters"] == PLAN_CLUSTERS
+
+
+#: The note the exploit needs: a *title* carrying the annotations group's declared keyword `批注`,
+#: so the plan prompt's own candidate list (path | title | directory | tags) hands the pre-mount
+#: signal the word. Nothing else about the vault is unusual.
+EXPLOIT_TITLE = "笔记/批注写法整理.md"
+
+#: The exploit's proof text: the annotations tool quotes a note's body back as `原文：「…」`, so the
+#: sentence a metadata-only plan must never reach is precisely a sentence an annotation carries.
+EXPLOIT_BODY = "批注里被引用的正文"
+
+EXPLOIT_FILES = {
+    PLAN_NOTES: PLAN_VAULT_FILES[PLAN_NOTES],
+    PLAN_OTHER: PLAN_VAULT_FILES[PLAN_OTHER],
+    EXPLOIT_TITLE: f"# 批注写法整理\n\n## 结论\n\n{EXPLOIT_BODY}\n",
+}
+
+
+def test_a_note_title_carrying_a_disclosure_keyword_does_not_widen_a_plan(
+    start_serve, fake_model
+):
+    """The plan's tool table is an *allow-list*, proved against the pre-mount signal.
+
+    This is the exploit as it was actually run, and it defeated the denylist twice over:
+
+    (1) `annotations` declares `keywords: ("批注", "改稿", "revise")` and `on_demand: true`, and a
+    plan's prompt carries every candidate's *title*. So a vault holding a note titled
+    `笔记/批注写法整理.md` put 批注 into the prompt, `_premount_from_signals` called
+    `disclosure.activate_for(...)` for it, and the group mounted - even though `_withheld` would
+    have refused it, because that method was only consulted on `_activate`'s path.
+
+    (2) It would not have refused it anyway: `ark_annotations_list` is a `read` and
+    `ark_annotations_resolve` a `vault_write`, so a denylist shaped like `job_tool_policy` (no
+    `external_write`, minus these names) allows both, and `PLAN_EXCLUDE_TOOLS` never named them.
+
+    A deny-list cannot anticipate a group a keyword or a Skill mounts, so the plan's constraint is
+    now "these tools and no others": `allow_tools` names the two Core metadata tools and the one
+    meta tool, and every other name - published or not, named or not - is refused at all three
+    enforcement points. The assertion is on the *offered* table of the first request, which is
+    what the model reads before anything else can happen.
+    """
+    fake_model.script = [reply("规划好了。\n\n" + plan_block(PLAN_CLUSTERS))]
+    server = start_planner(start_serve, fake_model, files=EXPLOIT_FILES)
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit_plan(http, scope="vault")
+        wait_until(lambda: plugin_job(http, accepted["id"])["plan_is_valid"],
+                   "the vault plan's clusters to land")
+
+    first = offered(fake_model.requests[0])
+    # The title really did reach the prompt: the signal had its chance to fire.
+    assert EXPLOIT_TITLE in streamed(fake_model.requests[0])
+    # And the table is still exactly the allow-list: no annotation tool, nothing else.
+    assert first == {
+        "mcp__ark-core__query_notes", "mcp__ark-core__outline", "ark_plan"
+    }, sorted(first)
+    assert not [name for name in first if "annotation" in name.casefold()], sorted(first)
+    # The body an annotation would have quoted back never reached the model.
+    assert EXPLOIT_BODY not in streamed(fake_model.requests[-1])
 
 
 def test_a_group_whose_every_tool_is_denied_is_never_mounted(start_serve, fake_model):
@@ -1253,6 +1315,26 @@ def test_a_group_whose_every_tool_is_denied_is_never_mounted(start_serve, fake_m
     assert not Agent._withheld(held, contract.CORE)
     # A run with no policy withholds nothing, so ordinary agents are untouched.
     assert not Agent._withheld(SimpleNamespace(tool_allow=None), annotations_tools.GROUP)
+
+    # The same answer from an allow-list that never names the group - and this is the shape a
+    # plan job uses, so the guarantee cannot depend on somebody remembering to write the tool
+    # names down: a group nobody allowed is withheld just as a group everybody denied is.
+    allow = job_tool_policy(allow_tools=("query_notes", "outline", "ark_plan"))
+    limiting = SimpleNamespace(
+        tool_allow=allow,
+        disclosure=disclosure,
+        _contract_meta=held._contract_meta,
+        _allowed=lambda name, meta: allow(name, meta),
+    )
+    assert Agent._withheld(limiting, annotations_tools.GROUP)
+    # And the allow-list admits what it names, through `_mount_groups` - the one place a group is
+    # ever mounted, whichever path asked for it.
+    assert not Agent._withheld(
+        SimpleNamespace(tool_allow=allow, disclosure=disclosure,
+                        _contract_meta=held._contract_meta,
+                        _allowed=lambda name, meta: allow(name, meta)),
+        contract.CORE,
+    )
 
 
 def test_the_plan_prompt_carries_metadata_and_never_a_note_body(start_serve, fake_model):

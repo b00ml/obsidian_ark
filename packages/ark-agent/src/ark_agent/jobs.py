@@ -110,6 +110,10 @@ FIELDS = (
     #: record alone: without this, a rerun would run the same input with a *wider* tool table,
     #: and the gardener's `delete` exclusion would quietly vanish on the second run.
     "exclude_tools",
+    #: The submitter's tool allow-list, or null. The same durable reason as `exclude_tools`, and
+    #: then one more: a plan's metadata-only guarantee is this list, so a rerun that lost it would
+    #: be a second, unattended run of the same job with every body-reading tool attached.
+    "allow_tools",
     "status",
     "created_at",
     "started_at",
@@ -185,6 +189,10 @@ def read_record(vault: Path, job_id: str) -> dict | None:
     # records it reads, and writing `null` back would both misstate the record and fail the
     # `list[str]` contract field on the next `/v1/jobs`.
     data.setdefault("exclude_tools", [])
+    # `allow_tools` is null for an ordinary job by design, so only a *missing* key needs a
+    # default - and its default is null too: a record from before this field existed ran with no
+    # allow-list, and pretending it had one would be a lie about what that run was offered.
+    data.setdefault("allow_tools", None)
     return data
 
 
@@ -201,21 +209,45 @@ def read_records(vault: Path) -> list[dict]:
     )
 
 
-def job_tool_policy(exclude_tools: tuple[str, ...] = ()) -> Callable[[str, dict | None], bool]:
-    """What a job's model may be offered and run: no `external_write` tool, minus the exclusions.
+def job_tool_policy(
+    exclude_tools: tuple[str, ...] = (), allow_tools: tuple[str, ...] | None = None
+) -> Callable[[str, dict | None], bool]:
+    """What a job's model may be offered and run: no `external_write` tool, narrowed by the submitter.
 
     `side_effect_of` is the one classification the whole agent uses, so a tool an external
     `mcp.json` server published (never trusted, therefore `external_write`) and a plugin's
     declared `external_write` tool both fall out by the same rule - no list of names here.
 
-    An exclusion may be written either the way the model calls the tool
-    (`mcp__ark-core__delete`) or by its bare name (`delete`). The bare form is what a plugin
-    writes, and it must work without the plugin knowing the host's prefix.
+    A name may be written either the way the model calls the tool (`mcp__ark-core__delete`) or by
+    its bare name (`delete`). The bare form is what a plugin writes, and it must work without the
+    plugin knowing the host's prefix.
+
+    Two shapes of narrowing, and the difference is not stylistic:
+
+    - `exclude_tools` is a **deny-list**: everything published is offered except these names. It
+      cannot anticipate a tool nobody listed, and it is the wrong shape for "this run may not
+      touch note bodies" - a group that a *keyword* or a Skill mounts mounts as a unit, and the
+      deny-list never named its members (`annotations` was the live case: `批注` in a plan
+      prompt's note title mounted it, and its `list` tool quotes note text back as 原文).
+    - `allow_tools` is an **allow-list**: nothing is offered but these names. A tool added to Core
+      later, a group a Skill declares, a keyword that fires - none of them can widen it, because
+      the predicate is asked about the name that arrived, not about a list of names to subtract.
+      It can only ever *narrow*: the `external_write` rule above still applies unconditionally, so
+      naming one in `allow_tools` grants nothing.
+
+    Both may be given; the result is their intersection (and `None` for `allow_tools` means "no
+    allow-list", not "allow nothing" - an empty tuple is the one that allows nothing).
     """
     excluded = tuple(str(name) for name in exclude_tools)
+    allowed = None if allow_tools is None else tuple(str(name) for name in allow_tools)
+
+    def named(tool_name: str, names: tuple[str, ...]) -> bool:
+        return tool_name in names or tool_name.rsplit("__", 1)[-1] in names
 
     def allow(tool_name: str, contract_meta: dict | None) -> bool:
-        if tool_name in excluded or tool_name.rsplit("__", 1)[-1] in excluded:
+        if named(tool_name, excluded):
+            return False
+        if allowed is not None and not named(tool_name, allowed):
             return False
         return side_effect_of(tool_name, contract_meta) != contract.EXTERNAL_WRITE
 
@@ -279,6 +311,8 @@ class _Job:
     prompt: str
     summary: str
     exclude_tools: tuple[str, ...]
+    #: The submitter's allow-list, or None for "every published tool the policy permits".
+    allow_tools: tuple[str, ...] | None
     on_finish: Callable[[dict], Any] | None
 
 
@@ -336,13 +370,15 @@ class JobEngine:
         input: Any,
         *,
         exclude_tools: tuple[str, ...] = (),
+        allow_tools: tuple[str, ...] | None = None,
         on_finish: Callable[[dict], Any] | None = None,
     ) -> str:
         """Queue one job and return its id immediately; a worker picks it up in submit order.
 
         `input` is stored verbatim on the record and its `prompt` is the instruction the job's
-        model reads. `exclude_tools` and `on_finish` are the submitter's own knobs: the first
-        narrows the job's tool table, the second is told how the job ended.
+        model reads. `exclude_tools` / `allow_tools` and `on_finish` are the submitter's own knobs:
+        the first two narrow the job's tool table (a deny-list and an allow-list respectively, see
+        `job_tool_policy`), the third is told how the job ended.
 
         `submit` never starts the run itself. A job that began inside this call would be in
         the request's context (and the request's operation), and the cap would be whatever the
@@ -357,6 +393,7 @@ class JobEngine:
         if on_finish is not None and not callable(on_finish):
             raise ValueError("on_finish must be callable")
         excluded = tuple(str(name) for name in exclude_tools)
+        allowed = None if allow_tools is None else tuple(str(name) for name in allow_tools)
         job_id = str(uuid.uuid4())
         record = {
             "id": job_id,
@@ -364,6 +401,10 @@ class JobEngine:
             "kind": what,
             "input": input,
             "exclude_tools": list(excluded),
+            # `None` (the ordinary job: every published tool minus the exclusions) has to survive
+            # the round trip through the record, because `rerun` rebuilds the job from it alone.
+            # JSON has null; the contract field is `list[str] | None` for exactly that reason.
+            "allow_tools": None if allowed is None else list(allowed),
             "status": QUEUED,
             "created_at": _now(),
             "started_at": None,
@@ -383,6 +424,7 @@ class JobEngine:
             prompt=prompt,
             summary=_summary_of(prompt),
             exclude_tools=excluded,
+            allow_tools=allowed,
             on_finish=on_finish,
         )
         self._ensure_workers()
@@ -510,10 +552,16 @@ class JobEngine:
                 str(record.get("plugin") or ""),
                 str(record.get("kind") or ""),
                 record.get("input"),
-                # The original run's own exclusions, carried over verbatim: a rerun repeats the
+                # The original run's own narrowing, carried over verbatim: a rerun repeats the
                 # same job, so it must offer the same tools - otherwise the gardener's excluded
-                # `delete` would reappear on the retry, unattended.
+                # `delete` would reappear on the retry, unattended, and a plan's allow-list would
+                # widen back to everything published.
                 exclude_tools=tuple(str(name) for name in (record.get("exclude_tools") or ())),
+                allow_tools=(
+                    None
+                    if record.get("allow_tools") is None
+                    else tuple(str(name) for name in record["allow_tools"])
+                ),
             )
         if status == SUCCEEDED:
             raise ValueError(
@@ -597,7 +645,7 @@ class JobEngine:
             run_log=self.run_log,
             external_mcp=self.external_mcp,
             core_server=self.core_server,
-            tool_allow=job_tool_policy(job.exclude_tools),
+            tool_allow=job_tool_policy(job.exclude_tools, job.allow_tools),
         )
         text: list[str] = []
         events = agent.run_turn(
@@ -732,11 +780,23 @@ class JobClient:
         input: Any,
         *,
         exclude_tools: tuple[str, ...] = (),
+        allow_tools: tuple[str, ...] | None = None,
         on_finish: Callable[[dict], Any] | None = None,
     ) -> str:
-        """Queue one job for this plugin and return its id; returns before the run starts."""
+        """Queue one job for this plugin and return its id; returns before the run starts.
+
+        `allow_tools` is the one to reach for when the guarantee is "only these tools, ever":
+        `exclude_tools` subtracts names it knows, while an allow-list is what makes a group a
+        keyword or a Skill mounts unable to widen the run. Either may be given; a job with
+        neither is an ordinary job.
+        """
         return self._engine.submit(
-            self._plugin, kind, input, exclude_tools=exclude_tools, on_finish=on_finish
+            self._plugin,
+            kind,
+            input,
+            exclude_tools=exclude_tools,
+            allow_tools=allow_tools,
+            on_finish=on_finish,
         )
 
     def on_finish(self, callback: Callable[[dict], Any]) -> None:

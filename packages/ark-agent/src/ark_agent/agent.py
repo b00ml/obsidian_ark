@@ -483,16 +483,20 @@ class Agent:
         """Whether this run's policy withholds *every* tool of `group`, so mounting it offers nothing.
 
         A group is the unit progressive disclosure mounts, and the unit `tool_allow` cannot see: a
-        job's denylist names tools, so a run that withheld `read` by name still has a `core` group
+        job's deny-list names tools, so a run that withheld `read` by name still has a `core` group
         that "mounts" - the schemas are filtered out one by one at the tool table's exit, which
         already works. What does *not* work by name alone is the reverse move: `ark_enable_toolset`
-        or a Skill's `ark_toolsets` declaring a group the run never listed, whose tools the denylist
+        or a Skill's `ark_toolsets` declaring a group the run never listed, whose tools the deny-list
         therefore never named (`annotations` is the live case - it quotes note text back as 原文).
         Mounting it would put a withheld-capable tool in front of the model, so a group whose tools
         are all refused is not activated at all and reads as unknown to the caller.
 
         `core` is never treated this way: it is always mounted, and its withheld members are
         already dropped one by one by `_filtered_by_policy`.
+
+        This is asked from exactly one place - `_mount_groups`, which *every* activation path
+        calls - so a new activation path cannot forget it. It used to be consulted only on
+        `_activate`'s route, which let `_premount_from_signals` walk past it.
         """
         if self.tool_allow is None or group == contract.CORE:
             return False
@@ -501,15 +505,29 @@ class Agent:
             self._allowed(ref.name, self._contract_meta(ref.name)) for ref in tools
         )
 
+    def _mount_groups(self, groups: list[str]) -> tuple[list[str], list[str]]:
+        """The one place a group is ever mounted: policy-filtered, then activated.
+
+        Every activation path goes through here - a slash Skill, `ark_load_skill`,
+        `ark_enable_toolset`, the pre-mount signals, and the replay of what an earlier turn
+        requested - because the filter is only as good as its least careful caller. When
+        `_withheld` was consulted on `_activate` alone, `_premount_from_signals` called
+        `disclosure.activate_for` / `disclosure.activate` directly and a group no policy named
+        (the annotations pair, mounted by the keyword 批注 in a note's title) reached the model.
+        """
+        mounted = [group for group in groups if not self._withheld(group)]
+        activated, unknown = self.disclosure.activate(mounted)
+        return activated, unknown
+
     def _activate(self, groups: list[str]) -> tuple[list[str], list[str]]:
         """Mount `groups` for this session and remember the request, so a later turn mounts them too.
 
         The request is recorded even when the group is not published (yet): a slash Skill is mounted
         before the tools are listed, and its declared groups can only be resolved afterwards.
         """
-        mounted = [group for group in groups if not self._withheld(group)]
-        self.requested_groups += [group for group in mounted if group not in self.requested_groups]
-        activated, unknown = self.disclosure.activate(mounted)
+        activated, unknown = self._mount_groups(groups)
+        requested = [group for group in groups if not self._withheld(group)]
+        self.requested_groups += [group for group in requested if group not in self.requested_groups]
         self._refresh_tool_groups()
         return activated, unknown
 
@@ -1619,7 +1637,9 @@ class Agent:
                     external=True,
                 )
             )
-        self.disclosure.activate(self.requested_groups)
+        # Through the choke point, not `disclosure.activate`: a session that asked for a group
+        # before the policy could see it must not get it back on the rebuild.
+        self._mount_groups(self.requested_groups)
 
     def _premount_from_signals(self, state: TurnState) -> None:
         """Mount the groups this turn's own message or workbench focus points at.
@@ -1641,13 +1661,18 @@ class Agent:
         for this turn only — the focus itself is burn-after-read (`TurnState.workbench`), and a
         session that once revised a note must not keep paying for that toolset on every ordinary
         turn afterwards.
+
+        Both go through `_mount_groups`, i.e. through `_withheld`: a signal is derived from *text*,
+        and in a job that text includes note titles. That is how a plan prompt carrying
+        `笔记/批注写法整理.md` once mounted the annotations group - a body-reading tool and a vault
+        write, in a run whose policy allowed neither by name.
         """
-        message_groups = self.disclosure.activate_for(self._current_user)
+        message_groups = self._mount_groups(self.disclosure.groups_for(self._current_user))[0]
         # The workbench focus is burn-after-read, and so is the group it mounts: deliberately *not*
         # added to `requested_groups`, which outlives the turn. A session that revised a note once
         # must not keep paying for that toolset on every ordinary turn afterwards; the next revise
         # turn re-mounts it from the same two signals.
-        self.disclosure.activate(pending_groups_of(state.workbench))
+        self._mount_groups(pending_groups_of(state.workbench))
         self.requested_groups = list(dict.fromkeys([*self.requested_groups, *message_groups]))
         self._refresh_tool_groups()
 

@@ -312,6 +312,22 @@ class ToolDisclosure:
         nothing, and the model can still ask for a group itself. What the signals *are* comes from
         the registry's declaration, never from a table kept here: a group that declared nothing gets
         the URL signal only if its own tools take a URL.
+
+        Kept as a convenience over `groups_for` + `activate` for the callers that only ever want
+        both. The agent deliberately spells the two apart, so a pre-mount can pass the same
+        withheld-group check every other activation passes.
+        """
+        activated, _ = self.activate(self.groups_for(text))
+        return activated
+
+    def groups_for(self, text: str) -> list[str]:
+        """The groups `text`'s signals point at, with nothing mounted yet.
+
+        Split out from `activate_for` for one reason: mounting a group is the step that has to be
+        filtered by a run's tool policy, and a signal is the one path that can name a group no
+        caller ever asked for (a note's *title* is prompt text). Returning the candidates lets the
+        caller route them through the same check `ark_enable_toolset` and a Skill's declared groups
+        go through, instead of reaching `activate` around it.
         """
         if not text:
             return []
@@ -326,8 +342,7 @@ class ToolDisclosure:
                 continue
             if any(pattern.search(text) for pattern in _compiled(declared.get("patterns") or ())):
                 found.append(group)
-        activated, _ = self.activate(sorted(dict.fromkeys(found)))
-        return activated
+        return sorted(dict.fromkeys(found))
 
     # --- the one line per hidden group -------------------------------------------------------
     def summary_rows(self) -> list[dict[str, Any]]:

@@ -27,12 +27,14 @@ shape, and `deletions` is where it will land.
 
 Ticket 06 adds the other job kind, `plan`, and one more thing worth naming:
 
-- **A `plan` job cannot read a note body, and that is enforced by the tool table.** Planning needs
-  titles, directories, tags and heading outlines; it does not need text. `ctx.jobs.submit` takes a
-  denylist (`exclude_tools`), so the gardener writes out every note-body-reading tool it knows and
-  the engine removes those schemas before the model is offered anything. A model that asks for one
-  anyway is refused - see the `PLAN_EXCLUDE_TOOLS` comment for what that list is, what it is not,
-  and why the test that pins the plan tool table is the real guard against a new Core tool.
+- **A `plan` job cannot read a note body, and that is enforced by an allow-list.** Planning needs
+  titles, directories, tags and heading outlines; it does not need text. `ctx.jobs.submit` takes an
+  allow-list (`allow_tools`), so the model is offered those three tools and nothing else, and a call
+  to any other name is refused. An allow-list rather than a denylist because a deny-list cannot
+  anticipate a *group* that a keyword or a Skill mounts: a note titled `笔记/批注写法整理.md` once
+  put 批注 in a plan prompt and mounted the annotations pair, whose `list` quotes note text back as
+  原文 and whose `resolve` is a vault write. See the `PLAN_ALLOW_TOOLS` comment for what the list is
+  and why the tests that pin the plan tool table are the real guard against a new Core tool.
 - **`plan` returns clusters through its own fence, and the finish callback filters them.** The
   Skill pins a `gardener-plan` block holding `{clusters: [{name, description, notes}]}`; the
   callback parses it *and* drops any candidate the AI may not see, because the index already hides
@@ -88,42 +90,39 @@ MAX_CLUSTERS = 12
 #: can still call `query_notes` itself to look at a directory the list did not reach.
 MAX_PLAN_CANDIDATES = 300
 
-#: What a `plan` job may be offered, and what it must not - a denylist because that is the shape
-#: `ctx.jobs.submit` takes. The filter is the job's **tool table**, never a sentence in a prompt:
-#: the engine removes these schemas before the model is offered anything, and a call by name is
-#: refused at dispatch (`Agent._refused_message`). Bare names, which the engine matches against the
-#: published `mcp__ark-core__<name>` too.
+#: What a `plan` job may be offered and what it must not - an **allow-list**, because "只读元数据"
+#: is a statement about what the run *can* reach, and a deny-list cannot make it.
 #:
-#: The list is "everything Core publishes today, except `query_notes` and `outline`". Those two are
-#: the precise reading of 只读元数据 this plugin needs: `query_notes` answers the index's own row
+#: The filter is the job's **tool table**, never a sentence in a prompt: the engine removes every
+#: other schema before the model is offered anything, and a call by name is refused at dispatch
+#: (`Agent._refused_message`). Bare names, which the engine matches against the published
+#: `mcp__ark-core__<name>` too.
+#:
+#: Why an allow-list rather than the deny-list this file used to carry: the two Core tools below are
+#: the precise reading of 只读元数据 this plugin needs. `query_notes` answers the index's own row
 #: (path, title, folder, tags, degrees - no text), and `outline` answers the headings and the hash
-#: (it opens the file, but the *answer* is the shape, which is the spec's 标题大纲). `read` is the
-#: boundary: it returns the body, so a plan that could call it is not a metadata-only plan.
-#: `search` and `recall` are excluded for that same reason even though their interface is a query -
-#: their rows carry a snippet of the body. `links` and `history` are excluded because the spec's
-#: metadata list (标题/目录/标签/大纲) does not include link structure or commit history.
+#: (it opens the file, but the *answer* is the shape, which is the spec's 标题大纲). `ark_plan` is
+#: the working-checklist tool and touches no vault data. Everything else - `read`/`search`/`recall`
+#: (body text or a snippet of it), every write, every memory/checkpoint tool, and the two *mount*
+#: tools (`ark_enable_toolset` / `ark_load_skill`) - is simply not on the list.
 #:
-#: The last two are not vault tools but *mount* tools, and they matter because a denylist removes
-#: tool schemas while a group is the unit progressive disclosure mounts: `ark_enable_toolset` and
-#: `ark_load_skill` can widen a run's table to a group whose tools this list never named
-#: (`annotations` is the live case - its `list` quotes a note's text back as 原文). Excluding them
-#: is belt-and-braces: `Agent._withheld` refuses to mount a group whose every tool the policy
-#: refuses, so even a name this list does not know cannot be reached.
+#: A deny-list turned out to be the wrong shape, and the failure was live: `annotations` declares
+#: `keywords: ("批注", "改稿", "revise")` and `on_demand: true`, and a plan's prompt carries the
+#: *title* of every candidate note. A vault holding `笔记/批注写法整理.md` therefore put 批注 in
+#: the prompt, the pre-mount signal mounted the group, and its `list` tool - which quotes note text
+#: back as 原文 - was offered, plus `resolve`, a vault write. Neither was ever named by the list,
+#: and neither is `external_write`, so `job_tool_policy` allowed them by default. An allow-list
+#: cannot have that hole: a new Core tool, a new group, or a keyword that fires cannot widen a table
+#: that only admits these three names.
 #:
-#: The pin against drift is `test_a_vault_plan_is_offered_metadata_tools_and_nothing_else`: it
-#: asserts the *offered set* is exactly those two Core tools plus the agent's own meta tools, so a
-#: Core tool added later fails that test instead of silently joining a plan's tool table.
-PLAN_EXCLUDE_TOOLS = (
-    # body reads
-    "read", "search", "recall",
-    # every write, so a plan cannot leave a trace: notes, properties, layout, deletion, undo,
-    # the memory store, and the thread checkpoints (which write notes of their own)
-    "write", "patch", "set_props", "move", "delete", "undo",
-    "remember", "confirm", "edit", "forget", "checkpoint",
-    # reads of structures the plan does not need
-    "links", "history", "resume", "threads", "search_memory",
-    # the two tools that could widen this run's tool table past the names above
-    "ark_enable_toolset", "ark_load_skill",
+#: The pin against drift is `test_a_vault_plan_is_offered_metadata_tools_and_nothing_else` plus
+#: `test_a_note_title_carrying_a_disclosure_keyword_does_not_widen_a_plan`: both assert the
+#: *offered set* is exactly these tools, so a Core tool added later fails a test instead of silently
+#: joining a plan's tool table.
+PLAN_ALLOW_TOOLS = (
+    "query_notes",  # the index row: path, title, folder, tags - no text
+    "outline",      # the heading list and content hash - the answer is the shape
+    "ark_plan",     # this turn's own working checklist: no vault data at all
 )
 
 #: Hard ceiling on one resolution, matching `query_notes`'s own `MAX_LIMIT`: a bulk job larger
@@ -562,7 +561,7 @@ def build_plan_prompt(*, scope, text, candidates):
     *metadata the plugin already read*, not a hint about what to fetch: pass the rows the index
     answered, so the model plans over titles, directories and tags instead of spending its steps
     re-reading the vault. `outline` is offered for the one thing the row does not carry (a note's
-    headings), and nothing that answers with body text is offered at all - `PLAN_EXCLUDE_TOOLS`
+    headings), and nothing that answers with body text is offered at all - `PLAN_ALLOW_TOOLS`
     is what removes those schemas, and the Skill says so once for the model's benefit.
     """
     lines = [f"/{PLAN_SKILL} 只读元数据，规划出可以各自整理成一篇成熟笔记的主题簇。", ""]
@@ -1172,10 +1171,10 @@ async def setup(ctx):
         job_id = ctx.jobs.submit(
             PLAN,
             payload,
-            # The metadata-only guarantee. Not a prompt instruction: the engine removes these
-            # schemas from the model's tool table before the first call, and refuses a call to
-            # one by name. See `PLAN_EXCLUDE_TOOLS`.
-            exclude_tools=PLAN_EXCLUDE_TOOLS,
+            # The metadata-only guarantee. Not a prompt instruction: the engine removes every
+            # schema not on this list from the model's tool table before the first call, and
+            # refuses a call to one by name. See `PLAN_ALLOW_TOOLS` for why it is an allow-list.
+            allow_tools=PLAN_ALLOW_TOOLS,
         )
         return {"id": job_id, "scope": scope, "text": text,
                 "candidate_count": len(candidates)}

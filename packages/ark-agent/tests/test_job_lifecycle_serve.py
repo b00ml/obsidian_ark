@@ -49,7 +49,11 @@ def setup(ctx):
     async def submit(request):
         data = await request.json()
         job_id = ctx.jobs.submit(data["kind"], data["input"],
-                                 exclude_tools=tuple(data.get("exclude_tools") or ()))
+                                 exclude_tools=tuple(data.get("exclude_tools") or ()),
+                                 allow_tools=(
+                                     None if data.get("allow_tools") is None
+                                     else tuple(data["allow_tools"])
+                                 ))
         return {"id": job_id}
 
     ctx.http("/submit", submit, method="POST")
@@ -404,6 +408,40 @@ def test_a_rerun_keeps_the_tool_exclusions_of_the_run_it_repeats(
         names = {tool["function"]["name"] for tool in request.get("tools") or []}
         assert "mcp__ark-core__delete" not in names, names
         assert "mcp__ark-core__write" in names  # the rest of the table is unchanged
+
+
+def test_a_rerun_keeps_the_allow_list_of_the_run_it_repeats(
+    start_serve, fake_model, plugin_dirs, tmp_path
+):
+    """The allow-list half of the same rule, and the one a plan job depends on.
+
+    A plan's metadata-only guarantee *is* its allow-list (`PLAN_ALLOW_TOOLS`), so a rerun that
+    rebuilt the job from `input` alone would be a second unattended run of the same job with every
+    published tool attached - a strictly larger surface than the run it repeats, which is the one
+    thing a rerun must never be. The record carries `allow_tools` for exactly this, and null is
+    preserved as null so an ordinary job stays ordinary.
+    """
+    fake_model.script = [{"status": 503}, {"content": "重跑成功"}]
+    server = start(start_serve, fake_model)
+    limited = ["probe", "query_notes", "outline"]
+    with httpx.Client(base_url=server.base, headers=server.headers, timeout=90) as http:
+        accepted = submit(http, prompt="只允许三个工具", allow_tools=limited)
+        wait_status(http, accepted["id"], "failed")
+        rerun = http.post(f"/v1/plugins/lifecycle/jobs/{accepted['id']}/rerun")
+        assert rerun.status_code == 200, rerun.text
+        wait_status(http, rerun.json()["id"], "succeeded")
+        original = job(http, accepted["id"])
+        repeated = job(http, rerun.json()["id"])
+
+    assert original["allow_tools"] == repeated["allow_tools"] == limited
+    for request in fake_model.requests:
+        names = {tool["function"]["name"] for tool in request.get("tools") or []}
+        # Everything outside the list is gone, on both runs - including Core tools nobody
+        # excluded by name, which is what makes it an allow-list rather than a deny-list.
+        assert names <= {"ark_plan", "mcp__ark-core__probe", "mcp__ark-core__query_notes",
+                         "mcp__ark-core__outline"}, names
+        assert "mcp__ark-core__read" not in names
+        assert "mcp__ark-core__write" not in names
 
 
 # -------------------------------------------------------------------------------- budget

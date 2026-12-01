@@ -21,12 +21,15 @@ from test_confirmation import ENV, tool_calls
 from test_operation_isolation_serve import mcp
 
 #: Every field a job record carries - exactly these, no extras (ticket 02's checklist line 11).
+#: `allow_tools` is ticket 06's: the plan job's "only these tools, ever" constraint has to survive
+#: a rerun, and `rerun` rebuilds the job from the record alone.
 RECORD_FIELDS = {
     "id",
     "plugin",
     "kind",
     "input",
     "exclude_tools",
+    "allow_tools",
     "status",
     "created_at",
     "started_at",
@@ -265,6 +268,10 @@ def test_the_record_lives_under_ark_jobs_and_carries_exactly_the_agreed_fields(
     assert on_disk["plugin"] == "runner"
     assert on_disk["kind"] == "synthesize"
     assert on_disk["input"] == {"prompt": "整理这些来源"}
+    assert on_disk["exclude_tools"] == []
+    # null, not []: this job set no allow-list, and "no allow-list" is a different fact from
+    # "a list that allows nothing".
+    assert on_disk["allow_tools"] is None
     assert on_disk["status"] == "succeeded"
     assert on_disk["result"] is None  # the structured slot: filled by the finish callback only
     assert on_disk["session_id"].startswith("job-")

@@ -83,7 +83,7 @@ parent: null
 - 页面入口：启用后在 Obsidian 工作台出现「知识园丁」页（`plugin:gardener/workbench`）。表单提供三种材料入口——目录、标签、手动多选笔记——加一个可选的「并入已有笔记」目标，一个「开始整理」按钮；再加一个「主题 / 任务 / 问题」输入框与一个「全库规划」按钮，两者都提交 `plan` 作业。作业列表（排队中 / 运行中 / 已完成 / 失败 / 已中断）与选中作业的报告在下方，规划作业的簇列表在「主题规划」区：每簇显示名称、一句话说明与可勾选的候选笔记（可取消、可补路径），带「确认」（提交一个 `synthesize`）与「丢弃」；确认或丢弃后该簇从列表消失，所以确认多簇即多次确认、多个作业。点报告里的笔记路径或来源路径用 `ctx.openNote` 在 Obsidian 中打开。页面只在还有排队中 / 运行中的作业时轮询，视图卸载即停。报告合格时，删除建议区每条显示来源路径、吸收它的成熟笔记、理由和一个勾选框，底部是「执行删除」（未勾选时禁用）；执行后每条的勾选框换成结果（`已删除` / `未选`），执行按钮不再出现——已决定的建议是事实，不再是一次选择，所以重复点执行无从发生。报告不合格时该区**根本不渲染**：显示模型原文与「报告格式无效，删除建议不可执行」，没有任何勾选框——无效分支构造自己的子树并直接返回，不与合格分支共用能发出勾选框的渲染路径，这条安全属性因此是结构性的、不是巧合。`plan` 不合格时同理：显示原文与「规划格式无效，没有可确认的主题簇」，**没有任何确认按钮或勾选框**。
 - 设置项：`folder`（字符串，默认 `整理/`），即新建成熟笔记写入的文件夹。保存写进本插件数据目录的 `settings.md` frontmatter，可手改、可撤销；读取时统一规整为「去空白 + 恰好一个结尾 `/`」，所以写 `整理` 与 `整理/` 是同一个文件夹。改值后**新提交的作业**的指令与写入目标都用新值——文件夹在提交时快照进作业 `input`，已开始的作业不会被改到。
 - 作业种类：`synthesize`（把一批来源整理成成熟笔记）与 `plan`（只读元数据，规划主题簇）。`plan` 的输入是范围 `{scope: "vault"}` 或 `{scope: "topic", text: "..."}`：全库规划给出若干簇，主题入口给出**一个**簇，两者复用同一份确认界面。`ctx.jobs` 按提交方定义的 `kind` 原样接受，不需要宿主改动。
-- 规划（`plan`）：作业只读元数据——标题、目录、标签与标题大纲。工具表由 `ctx.jobs.submit(..., exclude_tools=...)` 收窄到 Core 的 `query_notes` 与 `outline` 两个工具（加 Agent 自己的三个本地工具），`read`、`search`、`recall` 以及全部写工具都不在模型能看到或能调用的集合里；过滤发生在宿主构建工具表的地方，不靠提示词。候选笔记在提交时由 `query_notes` 一次读出并快照进作业 `input.candidates`（上限 300 篇），提示词只携带这些行（路径、标题、目录、标签），不含任何正文。
+- 规划（`plan`）：作业只读元数据——标题、目录、标签与标题大纲。工具表由 `ctx.jobs.submit(..., allow_tools=...)` **限定为** Core 的 `query_notes` 与 `outline` 两个工具，加 Agent 自己的本地工具 `ark_plan`；其余一切（`read`、`search`、`recall`、全部写工具、两个挂载工具 `ark_enable_toolset` / `ark_load_skill`、批注组）都不在模型能看到或能调用的集合里。这里是 **allowlist 而不是排除法**：排除法只能减掉它知道的名字，而工具组是挂载的单位——批注组声明了 `keywords: ("批注", "改稿", "revise")`，规划提示词又逐篇带着候选笔记的**标题**，所以一篇名为 `笔记/批注写法整理.md` 的笔记曾让 `ark_annotations_list`（把笔记正文以 `原文：「…」` 引回）与 `ark_annotations_resolve`（一次 vault 写入）出现在规划作业的工具表里；两者都不是 `external_write`，排除法从未点名它们。allowlist 没有这个洞：新工具、新组、命中的关键词都不能把三个名字的表撑大。过滤发生在宿主构建工具表的地方，不靠提示词。候选笔记在提交时由 `query_notes` 一次读出并快照进作业 `input.candidates`（上限 300 篇），提示词只携带这些行（路径、标题、目录、标签），不含任何正文。
 - 规划结果约定：最终回答末尾附一个 ``` ```gardener-plan ``` 围栏代码块，内容是 `{"clusters": [{"name", "description", "notes"}]}`。顶层恰好一个键 `clusters`，其值是非空数组；每簇恰好三个字段——`name`（能自己说清内容的短标题）、`description`（一句话说明这一簇在讲什么）、`notes`（候选笔记路径的非空数组，只能来自作业指令给出的候选清单）。宿主只解析**最后一个**这样的代码块；缺失、JSON 坏、键或字段不对、或过滤后一簇不剩，都算不合格：作业仍记 `succeeded`，记录的 `result` 保持 `null`，页面显示模型原文并注明「规划格式无效，没有可确认的主题簇」，**不出现任何确认按钮或勾选框**。全库规划最多 12 簇；主题入口只保留第一簇（`plan` 的一种，产出一个簇）。
 - 规划过滤：解析时再过滤一次——每个候选路径必须落在作业提交时快照的可见笔记集合里，`[core] ai_exclude` 前缀下的笔记与 frontmatter `ark_ai: false` 的笔记不会出现在任何候选清单或主题簇里；一簇里被过滤空的簇整簇丢弃。
 - 确认与提交：`POST /v1/plugins/gardener/confirm`，body 为 `{"cluster": "<簇名>", "text"?: "<原主题文本>", "paths": ["<笔记路径>", ...]}`。`paths` 是用户在簇内勾选、增补、取消之后的最终清单（必须非空；路径不在库内或被 AI 排除时 400 且不落作业记录），每个路径经 `outline` 取内容哈希后写进新作业的 `input.sources`；提示词在 `/gardener` 行之后带上簇名与原主题，其余规则与整理相同。**每个确认的簇各自提交一个 `synthesize` 作业**（各自的操作、快照与报告），确认多个簇就是多个独立作业。
@@ -143,16 +143,18 @@ patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：�
 
 ```python
 job_id = ctx.jobs.submit(kind, input, exclude_tools=("delete",), on_finish=callback)
+job_id = ctx.jobs.submit(kind, input, allow_tools=("query_notes", "outline", "ark_plan"))
 record = ctx.jobs.get(job_id)   # 另一个插件的作业 id 抛 ValueError("unknown job: <id>")
 mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 ```
 
-- `submit(kind, input, *, exclude_tools=(), on_finish=None)` → 作业 id（`str`）。`kind` 是非空字符串，由插件自己定义语义（园丁用 `plan` / `synthesize`）；`input` 是任意可 JSON 序列化的对象，原样存进作业记录，其中 `input.prompt` 必填且非空——它就是作业内模型读到的指令。提交方名字由宿主打上，插件不传也传不了。作业在提交后立即以 `queued` 持久化，`submit` 在任何模型调用发生之前返回。
+- `submit(kind, input, *, exclude_tools=(), allow_tools=None, on_finish=None)` → 作业 id（`str`）。`kind` 是非空字符串，由插件自己定义语义（园丁用 `plan` / `synthesize`）；`input` 是任意可 JSON 序列化的对象，原样存进作业记录，其中 `input.prompt` 必填且非空——它就是作业内模型读到的指令。提交方名字由宿主打上，插件不传也传不了。作业在提交后立即以 `queued` 持久化，`submit` 在任何模型调用发生之前返回。
 - `get(job_id)` → 作业记录（`dict`）。不存在的 id 或**另一个插件**的 id 一律抛 `ValueError("unknown job: <id>")`：插件只能看到自己的作业，报"不存在"而不报"无权限"，不泄露 id 是否存在。
 - `list()` → 本插件作业记录的列表，最新在前。
-- `rerun(job_id)` → 新作业 id（`str`）。只接受 `failed` 或 `interrupted` 的作业：以**相同 `input`** 和**相同 `exclude_tools`** 提交一个新作业（新 id、新会话、新操作作用域），原作业记录一个字节都不改。`succeeded` 的作业没有可重跑的（它的写入已经是一个提交好的快照），`queued` / `running` 的还是别人正在跑的——三种情况都抛 `ValueError` 并说明原因。
+- `rerun(job_id)` → 新作业 id（`str`）。只接受 `failed` 或 `interrupted` 的作业：以**相同 `input`**、**相同 `exclude_tools`** 与**相同 `allow_tools`** 提交一个新作业（新 id、新会话、新操作作用域），原作业记录一个字节都不改。`succeeded` 的作业没有可重跑的（它的写入已经是一个提交好的快照），`queued` / `running` 的还是别人正在跑的——三种情况都抛 `ValueError` 并说明原因。
 - `on_finish(callback)` → `None`。注册本插件的**持久**结束回调（覆盖上一次注册），每个终态作业调用**恰好一次**。在 `setup` 里注册，或用 `await ctx.startup(...)`：回调本身过不了进程边界，所以重启后靠重新注册 + 宿主重放此前欠下的投递来兑现——`interrupted` 作业的回调就是这样在**下一个进程**里被调用一次。回调用 JobRecord 覆盖掉的注册是无法恢复的，因此注册要放在每次启动都会执行的位置。
-- `exclude_tools`：本次作业额外排除的工具名。写模型看到的全名（`mcp__ark-core__delete`）或裸名（`delete`）都可以，裸名对任何前缀生效。
+- `exclude_tools`（**denylist**）：本次作业额外排除的工具名。写模型看到的全名（`mcp__ark-core__delete`）或裸名（`delete`）都可以，裸名对任何前缀生效。
+- `allow_tools`（**allowlist**）：本次作业**只**允许这些工具名，其余一律不出现、也不能调用（裸名/全名规则同上）。`None`（默认）表示不设 allowlist，**空元组表示一个都不允许**。两者的区别不是风格：排除法只能减掉它知道的名字，而一个*工具组*是渐进披露挂载的单位——关键词或 Skill 可以挂上一个 denylist 从未点名的组，组里的工具就绕过了排除。要保证"这次运行只能碰这些工具"，用 allowlist：新加的 Core 工具、Skill 声明的组、命中的关键词都无法把它撑大。它只会**收窄**：`external_write` 规则无条件先行，把某个外部写工具写进 `allow_tools` 也不会放行。两个同时给时取交集。
 - 提交时的 `on_finish`：本次作业专属的回调，收到终态的作业记录（`dict`）。回调返回 JSON 对象时，它被写进记录的 `result` 结构化槽；回调抛异常只记日志，不把已完成的作业改成失败。**它只活在本进程里**，所以跨重启的可靠性来自 `ctx.jobs.on_finish`；两者都注册时，提交时的那个优先。
 
 **并发与排队**：同一时刻最多 2 个作业 `running`（常量 `MAX_RUNNING`，ADR 0007），其余保持 `queued`，按提交顺序取空位——提交顺序由宿主的 FIFO 队列保证，不是事件循环的调度顺序。
@@ -161,7 +163,7 @@ mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 
 **预算用尽**：每日预算已用完时作业以 `failed` 结束，`error` 以"预算用尽"开头并附上追踪器自己的计量（如 `Daily token limit reached (500/4000)`）。这个措辞只属于作业记录，前台对话的 `ark.error` 文案保持不变。
 
-**工具面**：作业的工具表里没有任何 `external_write` 工具（不会出现无人值守又无人确认的外部写），也一定没有 `exclude_tools` 里的工具。过滤发生在宿主构建工具表的地方，不靠提示词约束：模型拿到的 `tools` 数组里就没有这些 schema，即使模型凭名字发起调用也会被拒绝、不会执行。工具分类沿用 `ark_core.contract` 的 `read` / `vault_write` / `external_write`，外部 `mcp.json` 服务自报的元数据一律视为 `external_write`。
+**工具面**：作业的工具表里没有任何 `external_write` 工具（不会出现无人值守又无人确认的外部写），也一定没有 `exclude_tools` 里的工具；给了 `allow_tools` 时，表里**只有**它点名的工具。过滤发生在宿主构建工具表的地方，不靠提示词约束：模型拿到的 `tools` 数组里就没有这些 schema，即使模型凭名字发起调用也会被拒绝、不会执行。同一个过滤也管组挂载：一个组里每个工具都被拒绝时，该组不会被挂载（「已激活工具组」会把它当成不存在的组），所以 Skill 声明的组、关键词预挂载、`ark_enable_toolset` 都撑不大一张 allowlist。工具分类沿用 `ark_core.contract` 的 `read` / `vault_write` / `external_write`，外部 `mcp.json` 服务自报的元数据一律视为 `external_write`。
 
 **运行参数**：单个作业最多 60 步（前台默认 20 步）；档位默认 `deep`，未配置 `[model] deep` 时按现有回退规则用对话模型；用量计入现有的每日预算 `[budget.agent] daily_tokens`，作业的会话用量记在 `job-<id>` 这个独立预算域里，不占前台会话的额度。
 
@@ -176,6 +178,7 @@ mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
 | `kind` | 作业种类，提交方定义 |
 | `input` | 提交时的输入对象，原样 |
 | `exclude_tools` | 提交时排除的工具名，原样保存（重跑据此还原同一份工具表） |
+| `allow_tools` | 提交时的 allowlist，`null` 表示没设（与空数组「一个都不允许」不同）；重跑据此还原同一份工具表 |
 | `status` | `queued` → `running` → `succeeded` \| `failed` \| `interrupted` |
 | `created_at` | 提交时刻 |
 | `started_at` | 开始运行的时刻，未开始为 `null` |
