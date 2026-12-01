@@ -445,6 +445,33 @@ describe('the gardener workbench view', () => {
     })).toEqual({ spacingViolations: [], offGrid: [] });
   });
 
+  it('does not claim the job vanished when the notice arrives before the list has loaded', async () => {
+    // On the mount path `revealTarget` is consumed before `void load()` resolves, so `jobs` is []
+    // at that moment. Painting the report then wrote "这个作业已不在列表里。" for one frame - the
+    // opposite of the notice's promise - and if that load fails the false sentence stays for good.
+    const h = harness(served(library));
+    await h.views.refresh();
+    const view = h.views.views[0]!;
+    view.reveal?.({ job: 'job-reported' });   // revealed while unmounted, as the shell may do
+    const container = dom.window.document.createElement('div');
+    dom.window.document.body.append(container);
+    disposeMount = view.mount(container) || null;
+
+    // Read the pane synchronously, before the mount's load can paint: this is the frame in question.
+    const immediately = container.querySelector('.ark-gardener-report')!.textContent;
+
+    await vi.waitFor(() => expect(jobRows(container).length).toBe(5));
+    await vi.waitFor(() =>
+      expect(container.querySelector('.ark-gardener-report')!.textContent).toContain('整理/甲乙两篇的实证结论.md'));
+
+    expect(saveResult('gardener-view-reveal-before-load', {
+      // Nothing was asserted about a job the view had not fetched yet.
+      wrongSentenceOnFirstFrame: (immediately ?? '').includes('这个作业已不在列表里'),
+      // ...and once the list lands, the notice's promise is honoured.
+      reportAfterLoad: container.querySelector('.ark-gardener-report')!.textContent!.includes('整理/甲乙两篇的实证结论.md'),
+    })).toEqual({ wrongSentenceOnFirstFrame: false, reportAfterLoad: true });
+  });
+
   it('submits a folder job and renders the running row with its status', async () => {
     const posted: Array<{ url: string; body: unknown }> = [];
     const h = harness(async (url, init) => {

@@ -1026,14 +1026,21 @@ export function setup(ctx) {
       function revealJob(jobId) {
         revealTarget = null;
         picked = jobId;
+        // Paint only once the list actually holds this job. On the mount path `revealTarget` is
+        // consumed *before* `void load()` resolves, so `jobs` is still [] here: painting then would
+        // write "这个作业已不在列表里。" - the opposite of what the notice just promised - and a load
+        // that subsequently fails would leave that sentence standing for good. The load that
+        // follows paints the panes, so there is nothing to do in that case.
+        const job = jobs.find(item => item.id === jobId);
         renderJobs();
-        renderReport();
-        renderPlan();
+        if (job) {
+          renderReport();
+          renderPlan();
+        }
         // The report region is below the job list on a narrow panel; bring the region that
         // actually belongs to this job into view, so the notice's promise ("open the page at that
         // report") holds without scrolling. A plan's answer is in the plan section, not the
         // report pane - which only says where to look.
-        const job = jobs.find(item => item.id === jobId);
         const target = job && job.kind === 'plan' ? planSection : reportSection;
         target.scrollIntoView?.({ block: 'nearest' });
       }
