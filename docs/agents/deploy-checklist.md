@@ -44,6 +44,8 @@ python scripts/deploy_local.py --vault <vault路径> --restart
 
 - **真实 vault 是数据目录，不是代码仓库**：部署与验收会碰到 `<vault>` 里的文件，而那里常有用户未提交的笔记编辑，**没有任何备份**。清理只删自己明确创建的路径；`git checkout -- .`、`reset --hard`、`git clean` 一律不用。真实案例（2026-11-26）：一次 `git checkout -- .` 丢了三篇笔记的未提交修改，无法恢复——`git status` 里明明列着它们，是命令的通配把用户的改动一起带走的。
 
+- **不要从临时 git worktree 触发 `--restart`**：常驻 `ark serve` 会锁住该 worktree 的 `.venv`（Windows `.pyd` 文件），导致后续 `git worktree remove` 失败。`deploy_local.py` 现已默认拒绝从 linked worktree 执行 `--restart`（除非显式传 `--allow-worktree`）。
+- **尊重用户在 Obsidian 面板启停服务的习惯**：仅改前端（`ark-obsidian` / 插件 `view.js`）时**不要加 `--restart`**，直接部署 dist 并重载插件即可；确有后端改动需要重启时，先告知用户或由用户在面板重启，避免静默抢占进程。
 - **Obsidian 面板的"接管"**：面板里点启动时，若已有健康实例在跑，走的是 adopt 分支——**不会替换进程**，旧代码继续执行。部署后端改动后务必用进程列表/日志确认旧进程真的没了、新进程真的起来了。
 - **Windows venv 进程镜像**：`.venv/Scripts/pythonw.exe` 可能是 uv venv 的转发器；进程列表里显示的命令路径不一定是实际 Python 镜像。判断服务归属时检查真实镜像路径和进程树，不要只凭命令行路径；结束监听进程时用 `taskkill /PID <pid> /T /F`，一并停止其子进程。
 - **仅替换 dist 不算部署后端**：前端 dist 与后端代码是两条独立的部署路径，混着会得到"前端新、后端旧"的静默错配（真实案例：tags 不显示）。

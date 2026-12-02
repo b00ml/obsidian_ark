@@ -357,6 +357,15 @@ def restart_serve(vault: Path, repo_root: Path) -> int:
     return 0
 
 
+def is_linked_worktree(repo_root: Path) -> bool:
+    """Linked git worktrees have a `.git` file pointing back to the main repo, not a `.git/` dir.
+
+    Starting a long-lived `ark serve` from a linked worktree binds the live vault to that
+    worktree's `.venv`, locking `.pyd` files on Windows so `git worktree remove` fails later.
+    """
+    return (repo_root / ".git").is_file()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="deploy_local.py",
@@ -365,11 +374,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vault", required=True, help="目标 vault 根目录（含 .obsidian/ 与 ark.toml）")
     parser.add_argument("--restart", action="store_true", help="重启该 vault 的 ark serve 并校验启动行哈希与本仓库 HEAD 一致")
     parser.add_argument("--skip-build", action="store_true", help="跳过 npm run build，直接使用已有 dist 产物")
+    parser.add_argument(
+        "--allow-worktree",
+        action="store_true",
+        help="允许从临时 git worktree 触发 --restart（默认拒绝，防止常驻服务锁死 worktree 的 .venv）",
+    )
     args = parser.parse_args(argv)
 
     repo_root = find_repo_root(Path(__file__).resolve())
     if repo_root is None:
         out("错误：无法从脚本位置向上定位仓库根（未找到 pyproject.toml）。")
+        return EXIT_USAGE
+    if args.restart and is_linked_worktree(repo_root) and not args.allow_worktree:
+        out(f"错误：当前位于临时 git worktree（{repo_root}），默认拒绝 --restart。")
+        out("常驻 ark serve 会锁住该 worktree 的 .venv，导致后续清理失败；请切回主仓库部署，或显式加 --allow-worktree。")
         return EXIT_USAGE
     vault = Path(args.vault).expanduser().resolve()
     if not vault.is_dir():

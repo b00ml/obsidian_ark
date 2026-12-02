@@ -20,7 +20,7 @@
 
 ### Windows 文本编辑
 
-改任何含中文的源文件用 `edit`/`write` 工具；`PowerShell Set-Content` 会写 UTF-8 BOM 并可能毁掉中文（踩过两次，都是恢复重做）。控制台打印的中文乱码**不等于文件损坏**——用 `read` 工具或显式 UTF-8 解码确认后再判断。
+读写任何文本或源码文件一律使用 `read` / `edit` / `write` 工具（UTF-8 无 BOM）；shell 仅用于 git / pytest / npm 等命令执行。控制台打印的中文乱码**不等于文件损坏**——用 `read` 工具或显式 UTF-8 解码确认后再判断。
 
 ### Evals
 
