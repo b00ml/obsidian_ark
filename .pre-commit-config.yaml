@@ -42,7 +42,7 @@ repos:
         entry: python scripts/check_button_cascade.py
         language: system
         pass_filenames: false
-        files: ^(packages/ark-(obsidian|ui)/.*)\.(ts|tsx|css)$
+        files: ^(packages/ark-(obsidian|ui)/.*\.(ts|tsx|css)|plugins/.*/view\.js)$
       # The eval gate needs a real model; without one it prints SKIP and passes, so this never
       # blocks a push from a machine without a key. Run it by hand with --strict to be sure.
       - id: eval-gate

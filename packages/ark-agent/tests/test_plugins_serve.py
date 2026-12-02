@@ -234,3 +234,20 @@ def test_user_plugin_discovery_failure_rollback_and_cli(start_serve, tmp_path, m
         "rollback_tool_error": True, "healthy_answer": "healthy", "base_note_readable": True,
         "cli": {"trust_notice": True, "disabled": True, "duplicate_name": True},
     }
+
+
+def test_plugin_assets_disable_http_caching(start_serve):
+    """Plugin frontend assets carry `Cache-Control: no-store` on both response branches.
+
+    Obsidian's embedded Chromium otherwise heuristically caches `/v1/plugins/<name>/assets/view.js`
+    across plugin reloads and executes stale code. `tasks` serves through `Response` (with its
+    Unicode preamble) while `gardener` serves through `FileResponse`, so both branches are pinned.
+    """
+    server = start_serve(toml='\n[plugins]\nenabled = ["tasks", "gardener"]\n')
+    with httpx.Client(base_url=server.base, headers=server.headers) as http:
+        for name in ("tasks", "gardener"):
+            response = http.get(f"/v1/plugins/{name}/assets/view.js")
+            assert response.status_code == 200
+            assert response.headers.get("cache-control") == "no-store", (
+                f"{name} asset missed Cache-Control: no-store ({response.headers.get('cache-control')!r})"
+            )
