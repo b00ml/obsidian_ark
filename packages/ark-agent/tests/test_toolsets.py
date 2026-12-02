@@ -434,3 +434,63 @@ def test_a_shared_skills_declared_groups_use_the_compatible_string_form():
             assert published_shape.fullmatch(group) or group in private_groups, (
                 f"{skill} declares {group!r}, which is not a group name shape"
             )
+
+
+def test_agent_routes_all_group_activation_and_tool_execution_through_choke_points():
+    """Structural guardrail: group mounting and tool execution cannot silently bypass `tool_allow`.
+
+    Spec 4 hit the same failure class twice: `_parallel_batch` dispatched reads directly to
+    `_execute_tool`, bypassing `_run_one`'s `_allowed`, and `_premount_from_signals` called
+    `disclosure.activate_for` directly, bypassing `_withheld`. Pinning the allowed call sites by
+    AST keeps both choke points mechanical rather than relying on memory during code review.
+    """
+    import ast
+    import inspect
+
+    from ark_agent import agent as agent_mod
+
+    tree = ast.parse(inspect.getsource(agent_mod))
+    agent_cls = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Agent"
+    )
+    activate_callers: set[str] = set()
+    execute_callers: set[str] = set()
+    timed_callers: set[str] = set()
+    for method in agent_cls.body:
+        if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(method):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            attr = node.func.attr
+            value = node.func.value
+            if (
+                attr in ("activate", "activate_for")
+                and isinstance(value, ast.Attribute)
+                and value.attr == "disclosure"
+                and isinstance(value.value, ast.Name)
+                and value.value.id == "self"
+            ):
+                activate_callers.add(method.name)
+            if (
+                attr == "_execute_tool"
+                and isinstance(value, ast.Name)
+                and value.id == "self"
+            ):
+                execute_callers.add(method.name)
+            if (
+                attr == "_timed_tool"
+                and isinstance(value, ast.Name)
+                and value.id == "self"
+            ):
+                timed_callers.add(method.name)
+
+    assert activate_callers == {"_mount_groups"}, (
+        f"direct disclosure.activate* calls outside _mount_groups bypass _withheld: {sorted(activate_callers)}"
+    )
+    assert execute_callers == {"_run_one", "_timed_tool"}, (
+        f"direct _execute_tool calls outside gated dispatchers bypass tool_allow: {sorted(execute_callers)}"
+    )
+    assert timed_callers == {"_run_parallel"}, (
+        f"direct _timed_tool calls outside _run_parallel bypass _parallel_batch gating: {sorted(timed_callers)}"
+    )

@@ -76,6 +76,32 @@ parent: null
 - MCP 工具：`collect_submit` 与 `collect_status` 是 Collect 的共享提交/查询入口，外部宿主与自带 agent 共用同一条目、来源身份、去重和处理管线；不另建宿主专属采集路径。
 - Obsidian 采集视图按已验收原型排成三区：顶部是提交流（「粘贴链接」大输入框 + 强调色「开始采集」按钮，标题可选输入收为行内小输入，标题旁一个「笔记模板」下拉（issue 09：选项来自 `GET /templates`，默认选中「简要摘要」，模板列表读取失败时保留下拉只有默认项并在问题行提示一次；提交时所选模板名随 POST 的 `template` 键发送，模板不是筛选维度，侧栏与卡片不因此增加复杂度）；链接必填，网页文章与 B 站视频链接都可提交——B 站建议用 bilibili.com 直链并带 `?p=` 指定分 P，短链上的 `?p=` 不生效；Enter 提交，提交期间按钮显示「采集中…」）；主体是侧栏 + 中央列表 + 右侧详情的三栏工作区（容器查询按视图面板的实际宽度断点，Obsidian 面板窄于窗口时同样生效）。侧栏自上而下四组：「采集」视图组——全部条目（即全部 `active`）/ 待处理 / 处理中 / 成功 / 失败 / 已归档 / 已丢弃，一次选择 = lifecycle+status 组合视图（中间四项 = active+对应状态；已归档/已丢弃 = 对应 lifecycle 全状态），每项带按当前条目算出的计数与选中高亮；「分类」组 + 「管理」入口——所有分类（不过滤，值为空串）与各分类（令牌色圆点 + active 条目计数），名为 `all` 的分类是其中一个具体选项，与「所有分类」空态不同；「常用标签」chips——按全部条目的使用频次聚合（前 9 个），可多选、全部命中才算匹配、大小写不敏感；「来源」chips——B 站 / 网页，点选切换、再点还原。中央列表区：视图名大标题 + 「N 条」可见计数 + 副标题；工具行只剩搜索（标题、链接、来源、分类名与标签都可搜）、排序下拉与「列表/卡片」分段切换（`aria-pressed` 标注激活态，卡片模式为默认，两种渲染读同一筛选、排序与选中状态，切换不改任何筛选值，选中高亮类名 `.ark-collect-card-selected` 两模式一致）；其下的状态 tabs 是全部 / 待处理 / 处理中 / 成功 / 失败——与侧栏状态视图互为镜像（任一侧操作，两侧高亮同步），并在当前 lifecycle 内细分状态（已归档/已丢弃视图内同样可用）；窄容器（面板宽 ≤900px）时侧栏整体隐藏，视图切换由 tabs 承接（已归档/已丢弃两项此时并入 tab 行）。页面挂载期间用一个 20 秒定时器观察带任务号的 `pending` 和 `processing` 条目。对 `pending` 条目只读查询转写状态；任务结束或状态端点返回 `job: null` 时刷新列表。对 `processing` 条目直接刷新列表。`running` 显示「转写中」，`done` 显示「正在生成摘要」；列表与筛选按服务端的实际条目状态更新。前端不自动发重试请求；视图卸载停止轮询，不影响服务端处理。列表行按原型排布：来源徽标（哔哩/WEB）+ 标题 + 「host · 采集时间」meta 行 + 分类 chip + 标签 chips + 状态（彩色圆点 + 文案）+ 行尾操作；卡片模式为自动换列的卡片网格（头部来源徽标 + 标题 + 时间，正文摘要/等待/失败原因，底部分类/标签 chips 与状态点，操作按钮右下）。失败与等待的 `active` 条目在行、卡片与详情都带「重试」，已归档/已丢弃条目不带（后端拒绝其重试，恢复是明确的回程）；行与卡片都可 Tab 到达并以 Enter/Space 选择，行内按钮点击不改变选中；`active` 行/卡片附「归档」，已归档/已丢弃附「恢复」。详情面板按原型分区：头部（来源 · 采集时间，右侧操作位——归档/丢弃或恢复、失败与等待条目的「重试」、窄布局的「关闭详情」）→ 来源行 → 大标题 → 原文链接 → 状态 meta（状态 · 来源，非 active 带生命周期徽标）→ 摘要笔记区（成功条目的一句话摘要 + 「打开笔记」（`ctx.openNote(note_path)`，笔记缺失时如实说明）+ 笔记路径小字；失败条目改为着色失败盒显示具体原因，无摘要、无笔记按钮；`pending` 条目着色等待盒显示服务给出的等待信息，同样无摘要、无笔记按钮；转写等待条目的等待盒由轮询结果驱动——`running` 显示「转写中：<stage>」（fraction 非 null 时附百分比，如「转写中：下载音频 42%」），`done` 显示「转写已完成，等待服务生成摘要」，`failed` 显示「转写失败：<failure>，可重试」，`lost` 显示「转写任务已丢失（服务重启过），点「重试」重新开始」，首次轮询响应前显示服务原等待文案；手动「重试」始终保留（见「重试」），盒内文案引导）→ 「整理」区：分类下拉（「未分类」为空态值）与标签编辑（既有标签逐个带移除按钮，「添加标签」输入 + 添加按钮，Enter 等价）——每次编辑只发送被改的键（`{id, action: "set_meta", category|tags}`），分类与标签保存失败时下拉/标签回弹为服务存量值并在问题行显示「分类保存失败/标签保存失败：<原因>」，不先展示虚假的已保存状态。分类管理是侧栏「分类」组标题旁「管理」展开的内嵌面板（无浮层）：逐项「改名」（行内编辑，预填原名，Enter 或「保存」提交）与「删除」，底部输入加「新建分类」；改名成功后当前分类筛选跟随新名、条目引用由服务端同步改写；删除成功后其下条目变为未分类，指向被删分类的筛选回到「所有分类」，提示写明「已删除分类「<名>」，其下条目已变为未分类」。归档/丢弃/恢复失败时保留原状态并在问题行显示「归档失败/丢弃失败/恢复失败：<原因>」。窄容器（面板宽 ≤640px）时列表与详情收为单列：详情变为可关闭的详情层——用户点按或键盘选择条目时打开，焦点移入详情区（`tabindex="-1"`，Tab 首个控件是「关闭详情」），「关闭详情」按钮或 Escape 关闭后焦点回到原选中条目所在行并滚回视野；程序性选中（初始加载、重复提交定位、筛选回退）不打开层，层开着时可见集清空则随选中一起关闭；详情层是视图内普通文档流区域（不用 `position:fixed`，不挂 body）；列表行在窄宽度按原型移动端形态重排（meta 分组换行，不散排）。重复提交显示「已存在相同来源的采集条目，已定位到原记录（<状态>）」，命中已归档/已丢弃条目时自动切换到对应视图并选中（提示含「已切换到<视图>」「未恢复」），不自动恢复（清除遮挡筛选时分类与标签筛选一并清除）；提交失败保留输入并显示服务返回的原因；读取失败给出可读原因（分类定义读取失败单独提示、不阻塞条目展示）——已有条目时保留已显示的条目，首次读取未成功时列表区以明确的错误态替换加载占位（不把错误渲染成空库），空列表有明确空态（各视图的空态文案区分「库里没有条目」「该视图没有条目」「该状态视图没有条目」与「无匹配」，空库文案写明网页文章与 B 站视频链接都可开始）；空态不渲染可见盒（关闭的管理面板与空问题容器都不占位）。
 
+## gardener 插件
+
+知识园丁把一批指定的碎片笔记整理成成熟笔记，并把整理报告交回页面。它没有模型可见的专用工具，也不写自己的数据目录：一次整理就是一个后台异步作业（见下节），写入由作业内的模型经 Core 的 `write` / `patch` 完成，整次整理合为一个可撤销快照。
+
+- 页面入口：启用后在 Obsidian 工作台出现「知识园丁」页（`plugin:gardener/workbench`）。表单提供三种材料入口——目录、标签、手动多选笔记——加一个可选的「并入已有笔记」目标，一个「开始整理」按钮；再加一个「主题 / 任务 / 问题」输入框与一个「全库规划」按钮，两者都提交 `plan` 作业。作业列表（排队中 / 运行中 / 已完成 / 失败 / 已中断）与选中作业的报告在下方，规划作业的簇列表在「主题规划」区：每簇显示名称、一句话说明与可勾选的候选笔记（可取消、可补路径），带「确认」（提交一个 `synthesize`）与「丢弃」；确认或丢弃后该簇从列表消失，所以确认多簇即多次确认、多个作业。点报告里的笔记路径或来源路径用 `ctx.openNote` 在 Obsidian 中打开。页面只在还有排队中 / 运行中的作业时轮询，视图卸载即停。报告合格时，删除建议区每条显示来源路径、吸收它的成熟笔记、理由和一个勾选框，底部是「执行删除」（未勾选时禁用）；执行后每条的勾选框换成结果（`已删除` / `未选`），执行按钮不再出现——已决定的建议是事实，不再是一次选择，所以重复点执行无从发生。报告不合格时该区**根本不渲染**：显示模型原文与「报告格式无效，删除建议不可执行」，没有任何勾选框——无效分支构造自己的子树并直接返回，不与合格分支共用能发出勾选框的渲染路径，这条安全属性因此是结构性的、不是巧合。`plan` 不合格时同理：显示原文与「规划格式无效，没有可确认的主题簇」，**没有任何确认按钮或勾选框**。
+- 设置项：`folder`（字符串，默认 `整理/`），即新建成熟笔记写入的文件夹。保存写进本插件数据目录的 `settings.md` frontmatter，可手改、可撤销；读取时统一规整为「去空白 + 恰好一个结尾 `/`」，所以写 `整理` 与 `整理/` 是同一个文件夹。改值后**新提交的作业**的指令与写入目标都用新值——文件夹在提交时快照进作业 `input`，已开始的作业不会被改到。
+- 作业种类：`synthesize`（把一批来源整理成成熟笔记）与 `plan`（只读元数据，规划主题簇）。`synthesize` 的输入是 `{prompt, entry, folder, material, target, sources}`——`sources` 是 `[{path, content_hash}]` 的提交时快照，`folder` 与 `target` 也一起快照，所以改设置或改目标笔记都不会反过来改到已经排队的作业；`entry`（`folder`/`tag`/`paths`）与 `material` 只用来说明这次材料是从哪个入口来的。`plan` 的输入是 `{prompt, scope, text, candidates}`：`scope` 为 `vault` 时 `text` 为 `null`，`candidates` 是提交时 `query_notes` 读到的可见笔记路径快照（上限 300 篇），解析时按它再过滤一次。`ctx.jobs` 按提交方定义的 `kind` 原样接受，不需要宿主改动。
+- 作业状态：记录只有 `queued` / `running` / `succeeded` / `failed` / `interrupted` 五个状态，前两个非终态、后三个终态；同时最多 2 个 `running`，其余按提交顺序排队。页面按这几个状态显示，只有 `failed` / `interrupted` 可重跑；`succeeded` 的作业即使报告不合格也不可重跑（它已经写过了，重跑会写第二遍），要再整理就提交新作业。
+- 规划（`plan`）：作业只读元数据——标题、目录、标签与标题大纲。工具表由 `ctx.jobs.submit(..., allow_tools=...)` **限定为** Core 的 `query_notes` 与 `outline` 两个工具，加 Agent 自己的本地工具 `ark_plan`；其余一切（`read`、`search`、`recall`、全部写工具、两个挂载工具 `ark_enable_toolset` / `ark_load_skill`、批注组）都不在模型能看到或能调用的集合里。这里是 **allowlist 而不是排除法**：排除法只能减掉它知道的名字，而工具组是挂载的单位——批注组声明了 `keywords: ("批注", "改稿", "revise")`，规划提示词又逐篇带着候选笔记的**标题**，所以一篇名为 `笔记/批注写法整理.md` 的笔记曾让 `ark_annotations_list`（把笔记正文以 `原文：「…」` 引回）与 `ark_annotations_resolve`（一次 vault 写入）出现在规划作业的工具表里；两者都不是 `external_write`，排除法从未点名它们。allowlist 没有这个洞：新工具、新组、命中的关键词都不能把三个名字的表撑大。过滤发生在宿主构建工具表的地方，不靠提示词。候选笔记在提交时由 `query_notes` 一次读出并快照进作业 `input.candidates`（上限 300 篇），提示词只携带这些行（路径、标题、目录、标签），不含任何正文。
+- 规划结果约定：最终回答末尾附一个 ``` ```gardener-plan ``` 围栏代码块，内容是 `{"clusters": [{"name", "description", "notes"}]}`。顶层恰好一个键 `clusters`，其值是非空数组；每簇恰好三个字段——`name`（能自己说清内容的短标题）、`description`（一句话说明这一簇在讲什么）、`notes`（候选笔记路径的非空数组，只能来自作业指令给出的候选清单）。宿主只解析**最后一个**这样的代码块；缺失、JSON 坏、键或字段不对、或过滤后一簇不剩，都算不合格：作业仍记 `succeeded`，记录的 `result` 保持 `null`，页面显示模型原文并注明「规划格式无效，没有可确认的主题簇」，**不出现任何确认按钮或勾选框**。全库规划最多 12 簇；主题入口只保留第一簇（`plan` 的一种，产出一个簇）。
+- 规划过滤：解析时再过滤一次——每个候选路径必须落在作业提交时快照的可见笔记集合里，`[core] ai_exclude` 前缀下的笔记与 frontmatter `ark_ai: false` 的笔记不会出现在任何候选清单或主题簇里；一簇里被过滤空的簇整簇丢弃。
+- 确认与提交：`POST /v1/plugins/gardener/confirm`，body 为 `{"cluster": "<簇名>", "text"?: "<原主题文本>", "paths": ["<笔记路径>", ...]}`。`paths` 是用户在簇内勾选、增补、取消之后的最终清单（必须非空；路径不在库内或被 AI 排除时 400 且不落作业记录），每个路径经 `outline` 取内容哈希后写进新作业的 `input.sources`；提示词在 `/gardener` 行之后带上簇名与原主题，其余规则与整理相同。**每个确认的簇各自提交一个 `synthesize` 作业**（各自的操作、快照与报告），确认多个簇就是多个独立作业。
+- 流程与写法由 `skills/gardener/SKILL.md` 规定，作业启动时经提示词首行的 `/gardener` 强制装载（服务端在第一次模型调用前把正文放进系统区，不依赖模型主动 `ark_load_skill`）。Skill 的硬性要求：成熟笔记不设固定模板，形式由材料决定；每篇末尾逐条列出来源清单；关键结论标注 `[[笔记名#小标题]]`（来源没有小标题时写 `[[笔记名]]`）；问题型任务建议「实证结论 / 多源矛盾 / 资料空白」三段；新建写进设置的文件夹；并入已有笔记用 `patch` 并带 `expected_hash`（内容哈希）；**不改动来源笔记**；删除建议只针对已被某篇成熟笔记完整吸收、没有独有信息的来源，每条写明吸收它的成熟笔记与理由，不按主观「价值低」建议删除。
+- 报告格式约定：最终回答末尾附一个 ``` ```gardener-report ``` 围栏代码块，内容是 JSON `{"created": [...], "modified": [...], "deletions": [...]}`。`created` / `modified` 每项是 `{"path", "sources"}`（`path` 为 vault 相对路径，`sources` 为该篇用的来源路径数组）；`deletions` 每项是 `{"path", "absorbed_by", "reason"}`。三个键都必须在、值都是数组，其余键一律不合格。宿主只解析**最后一个**这样的代码块；缺失、JSON 坏、缺数组或数组里元素字段不对，都算不合格：作业仍记 `succeeded`，记录的 `result` 保持 `null`，页面显示模型的原文并注明「报告格式无效，删除建议不可执行」，不出现任何删除选项——宿主不凭正文猜报告。
+- 报告校验丢弃不可删的建议（issue 05）：解析合格后逐条核对每个删除建议，指向**不存在**的笔记、`[core] readonly` 前缀下（默认 `raw/`）的笔记、或**被 AI 排除**的笔记（`[core] ai_exclude` 前缀，或 frontmatter `ark_ai: false`）一律**静默丢弃**，其余建议原样保留、`created` / `modified` 不受影响。校验在结束回调里做（写入记录的 `result` 之前），`report` 为已过滤结果，所以页面看到的每条建议都是库当时允许删的；读取路径若退化为从 `result_text` 现算，也走同一个过滤函数。
+- 执行删除（issue 05）：`POST /v1/plugins/gardener/delete`，body 为 `{"job": "<作业 id>", "selected": ["笔记/甲.md", ...]}`——作业 id 走 body 而不是 query，因为所选路径是列表、长度取决于模型建议了几条。服务端要求作业已 `succeeded` 且 `result` 非空（否则 400 且错误文本恰为「报告格式无效，删除建议不可执行」），把 `selected` 与记录里的建议求交（不属于该作业建议的路径 400 拒绝，这条路由不是无限制删除），然后经 `ctx.call_tool("delete", {"paths": [{"path", "replacement": absorbed_by}, ...]})` **一次调用**执行：整次删除与全部入链改写合为一个快照，指向被删来源的链接改指向该条建议的 `absorbed_by`，一次 `undo` 全部还原，提交信息在历史页可见。未勾选的建议记 `未选`、不传给工具。
+- 执行结果与幂等（issue 05）：一次执行的逐条结果（`已删除` / `未选`）持久记在插件数据目录的 `deletions/<作业 id>.md`（frontmatter 的 `results` 列表 + 正文里工具自己的摘要），因为 `ctx.jobs` 只是读客户端 + 提交/重跑，插件不能改写作业记录。作业视图的 `execution` 字段就是它（`null` 表示还没执行过），`report.deletions[*].outcome` 在同一次执行后带上相同结论。**重复点执行不会再次删除**：已有执行记录时该路由只回答问题、不再调 `delete`，返回 `executed: false` 与同一份结果。
+- 作业过滤：提交时经 `ctx.jobs.submit("synthesize", input, exclude_tools=("delete",))` 排除 `delete`，并且作业本身不挂载任何 `external_write` 工具。因此作业内的模型**永远拿不到** `delete`，即使它凭名字发起调用也会被拒绝、不执行；删除只在「用户勾选后」路径里、经 `ctx.call_tool("delete", …)` 由插件执行。
+- 结束回调：报告解析用 `ctx.jobs.on_finish(...)` 的**持久**注册，不是提交时的 `on_finish` 参数。提交时的回调只活在提交它的那个进程里，服务重启把作业变成 `interrupted` 时它就没了；持久注册在每次启动时重新登记，宿主会补投上一个进程欠下的终态作业（ADR 0007），所以被重启打断的那次整理，报告照样会在下次启动时解析进记录的 `result`。
+- 来源只读：所有来源笔记在整理后字节不变。Skill 明令禁止改动来源，宿主侧也没有为它们提供任何写路径；测试逐字节比对整理前后的文件。
+- 插件 HTTP（`GET/POST`，沿用既有 Bearer 与 Host/Origin 校验）：`POST /v1/plugins/gardener/jobs` 提交一次整理，body 为 `{"entry": "folder"|"tag"|"paths", "folder"?, "tag"?, "paths"?, "target"?}`——`entry` 决定用哪个字段，缺来源、路径不存在、目标笔记不存在、标签/目录查不到任何笔记都是 400 `{"error": ...}` 且**不落作业记录**（空材料不该先花掉一次模型调用）。成功返回 `{"id", "entry", "folder", "source_count", "sources", "target"}`。`POST /v1/plugins/gardener/plan` 提交一次规划，body 为 `{"scope": "vault"}` 或 `{"scope": "topic", "text": "<主题 / 任务 / 问题>"}`（`scope` 缺省即 `vault`），返回 `{"id", "scope", "text", "candidate_count"}`；`scope` 不合法、主题为空白、库里没有任何可见笔记都是 400 且不落作业记录。`POST /v1/plugins/gardener/confirm` 把一个簇变成一个整理作业（见上）。`GET /v1/plugins/gardener/jobs` 列出本插件的作业（最新在前）与当前 `folder`；`GET /v1/plugins/gardener/job?id=<作业 id>` 单条（走 query 参数，因为插件路由按字面量路径匹配）。每条作业含 `id`、`kind`、`status`、`entry`、`folder`、`material`、`target`、`sources`、`source_count`、`report`、`report_is_valid`、`execution`、`result_text`、`error`、`commit`、`usage`、三个时间戳；`plan` 作业另有 `scope`、`text`、`clusters`、`plan_is_valid`、`candidate_count`、`cluster_count`，且 `report` 恒为 null、`execution` 恒为 null。`report` / `clusters` 在回调已写入时取 `result`，否则由 `result_text` 现算（同一个纯函数，所以轮询落在哪一刻都不会把一份好报告读成「格式无效」），两条路径都经过「丢弃不可删建议」的过滤；`execution` 是已记录的执行结果（`null` 表示还没执行过）。`POST /v1/plugins/gardener/delete` 执行勾选的删除建议（见上）。`GET /v1/plugins/gardener/notes` 列出库内笔记 `{path, title}` 供手动多选——只读、走索引，被 AI 排除的笔记天然不出现。所有路由返回 vault 相对路径，前端不反拼数据目录前缀。
+- 依赖：需要聊天模型与 `[budget.agent]` 预算；作业默认用 `deep` 档，未配置时按既有回退规则用对话模型。
+- 通知：作业进入 `succeeded` / `failed` / `interrupted` 时经 `ctx.notify` 投递到 Obsidian，记录恰好是 `{id, body, path}` 三个字段。`id` 是 `<作业 id>:<终态>`——每个终态的通知身份唯一，所以「同一作业同一终态只弹一次」由通道自身的 pending/confirmed 状态保证，插件不再维护第二份去重。`body` 说明是哪次整理（材料入口）与结果如何；失败与中断的正文带上记录里的 `error` 原文，所以预算用尽读作「预算用尽」。`path` 是 `ark://plugin/gardener/workbench?job=<作业 id>`：通知的位置若只是笔记路径，接收端只能用 `workspace.openLinkText` 打开**笔记**，打不开插件页面，所以这个 scheme 是接收端合同的一部分（见下条）。投递轮由 `* * * * *` 的定时任务驱动（`catch_up=True`），不是挂在插件 HTTP 请求上：作业在提交它的那个请求结束很久之后才完成，人可能根本不在页面旁，而 Obsidian 壳每 15 秒轮询一次通道；停机窗口由 `catch_up` 合并成一次补投，重启变 `interrupted` 的作业就是这样被报出来的。**先**在 `setup` 里跑一次投递轮，顺带注册接收协议 `GET/POST /v1/plugins/gardener/notifications`。
+- 通知的位置路由（shell 合同）：`ark://plugin/<插件名>/<视图 id>?<key>=<value>` 表示「打开这个插件视图并定位到 `key`」。Obsidian 壳在 `notifications.ts` 的 `viewTargetOf` 里解析这个 scheme，`PluginViews` 把它交给 `ArkMainView.revealPluginView`：先 `switchTab` 到该视图（挂载即开始取数），再调视图可选的 `reveal(payload)`。园丁视图据此选中 `job` 指的那条作业并渲染它的报告。`notificationElement` 的第三个参数 `openView` 是**可选**的，两参调用保持既有行为（仍走 `openNote`），所以 tasks 的提醒不受影响。插件已停用或视图 id 不在当前目录里时，壳弹出提示而不是静默失败；视图没有 `reveal` 则照常打开该页面、落在它的默认状态（没有可定位的东西不是错误）。
+- 作业列表：每一行显示状态（含 `failed` / `interrupted`）、材料入口与创建时间、**该作业的模型用量**（`usage` 的 `输入 入 / 输出 出`，两者都为零时不显示）；失败与中断的行另显示失败原因原文。`interrupted` / `failed` 的行有「重跑」按钮：`POST /v1/plugins/gardener/jobs/<作业 id>/rerun` 返回 `{"id"}`，页面重新读取列表并选中新作业。三种拒绝都是 400 `{"error"}`，页面翻译成中文提示：`unknown job`（找不到这个作业）、`already succeeded`（已经成功，没有可重跑的）、`still running`（还没结束）。
+
 ## 插件设置
 
 插件在代码中声明设置项（类型限 string/number/boolean，含默认值与说明），宿主自动提供 `GET/PUT /v1/plugins/<name>/settings`；Obsidian 设置页按声明生成输入块。保存写入本插件数据目录的 `settings.md` frontmatter，可手改、可撤销；笔记缺失或类型不符时读取默认值。程序不改写 `ark.toml`。tasks 首版未声明任何设置项。
@@ -104,11 +130,78 @@ patterns = ["\\bDIG-\\d{4}\\b"]            # 可选，正则字符串列表：�
 - `ctx.schedule(id, expression, callback, timezone="UTC", catch_up=False)`：注册定时任务（`expression` 是 croniter 的 cron 表达式）；`catch_up=True` 时停机窗口在启动后合并补跑一次，进度存于 Git 忽略的 `.ark/schedules/<插件>.json`，每次成功运行后持久化，不产生笔记或 Git 快照；旧版 `scheduler.md` 只在首次迁移时读取且不再更新；优雅退出不收束有过失败运行的注册（失败窗口的游标不动），丢失的窗口在重启后合并补跑一次（幂等）。
 - `await ctx.startup(callback, summary=...)`：供异步 `setup` 在注册调度任务前执行启动写入，回调在一个 `plugin:<name>` 操作内运行；`summary` 用于快照说明，无写入不提交。
 - `ctx.context(content)`：发布 `context.md` 供 `resume` 注入常驻层剩余预算；内容未变不写入。
-- `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。
+- `ctx.notify(current)`：运行一次投递轮，把回调当前断言的记录合并进 `notifications.md`（pending/confirmed）；首次调用自动注册 GET/POST 接收协议。记录恰好是 `id`、`body`、`path` 三个字段，`path` 可以是笔记的 vault 相对路径或 `null`，也可以是 `ark://plugin/<插件名>/<视图 id>?<key>=<value>`——后者让 Obsidian 壳打开该插件页面并定位到 `key`（见「gardener 插件」一节的通知路由）。
 - `ctx.settings({...})`：声明设置项并获得 settings 路由。
 - `ctx.llm.complete(system, prompt)`：一次预算内的非流式模型补全（共享对话模型配置与 `[budget.agent]`）。返回文本已经统一 think 净化：推理模型输出里的 `<think>` 思考块不会出现在插件拿到的结果里。
+- `ctx.jobs`：提交与查询后台异步作业（ADR 0007），见下节。
 - `ctx.clock()`：宿主当前时刻（调度与到期判定统一取它）。
+
+前端视图（`view.js`）不能 import 任何东西：它按原样以 Blob URL 加载，样式靠自己注入 `<style>`。所有 `--ark-*` 设计 token（`--ark-space-*`、`--ark-text-*`、`--ark-radius*`、`--ark-motion`）由 Obsidian 壳的 `styles.css` 在页面根上定义，插件视图只负责消费——不要在视图里写死色值、字号或间距，也不要指望没有壳的时候它们还在（`packages/ark-ui/src/tokens.css` 只定义颜色）。
 
 每次注册返回清理函数，加载失败与退出时按反序撤回。Vault 内容通过 Core MCP 读写；宿主只有一个实例，服务于 HTTP 与 Agent。
 
-前端是独立 ES module，导出 `setup(ctx)`。`ctx.registerView({id,label,icon,mount})` 返回撤回函数，`mount(container)` 可返回视图清理函数；`ctx.request(path)` 访问自己的已鉴权接口，`ctx.openNote(path)` 打开笔记。后端与前端加载失败均撤回该次注册。插件清单、接口与声明资产使用同一 Bearer、Host/Origin 校验，不公开后端源码。
+## 后台异步作业（`ctx.jobs`）
+
+一次作业是一次脱离前台连接的 Agent 运行：提交立刻返回作业 id，随后由宿主持有的后台 worker 在服务进程内驱动现有扁平回环跑完（同时最多 2 个，其余排队）。它有**自己的** Agent 与**自己的**会话，不复用前台对话，也不受"面板关掉/请求断开"影响——前台对话那一轮仍然断开即收尾，作业不受此限。作业引擎在宿主 `ark-agent` 里，是通用能力；知识园丁只是它的一个使用者。
+
+```python
+job_id = ctx.jobs.submit(kind, input, exclude_tools=("delete",), on_finish=callback)
+job_id = ctx.jobs.submit(kind, input, allow_tools=("query_notes", "outline", "ark_plan"))
+record = ctx.jobs.get(job_id)   # 另一个插件的作业 id 抛 ValueError("unknown job: <id>")
+mine = ctx.jobs.list()          # 只含本插件提交的作业，最新在前
+```
+
+- `submit(kind, input, *, exclude_tools=(), allow_tools=None, on_finish=None)` → 作业 id（`str`）。`kind` 是非空字符串，由插件自己定义语义（园丁用 `plan` / `synthesize`）；`input` 是任意可 JSON 序列化的对象，原样存进作业记录，其中 `input.prompt` 必填且非空——它就是作业内模型读到的指令。提交方名字由宿主打上，插件不传也传不了。作业在提交后立即以 `queued` 持久化，`submit` 在任何模型调用发生之前返回。
+- `get(job_id)` → 作业记录（`dict`）。不存在的 id 或**另一个插件**的 id 一律抛 `ValueError("unknown job: <id>")`：插件只能看到自己的作业，报"不存在"而不报"无权限"，不泄露 id 是否存在。
+- `list()` → 本插件作业记录的列表，最新在前。
+- `rerun(job_id)` → 新作业 id（`str`）。只接受 `failed` 或 `interrupted` 的作业：以**相同 `input`**、**相同 `exclude_tools`** 与**相同 `allow_tools`** 提交一个新作业（新 id、新会话、新操作作用域），原作业记录一个字节都不改。`succeeded` 的作业没有可重跑的（它的写入已经是一个提交好的快照），`queued` / `running` 的还是别人正在跑的——三种情况都抛 `ValueError` 并说明原因。
+- `on_finish(callback)` → `None`。注册本插件的**持久**结束回调（覆盖上一次注册），每个终态作业调用**恰好一次**。在 `setup` 里注册，或用 `await ctx.startup(...)`：回调本身过不了进程边界，所以重启后靠重新注册 + 宿主重放此前欠下的投递来兑现——`interrupted` 作业的回调就是这样在**下一个进程**里被调用一次。回调用 JobRecord 覆盖掉的注册是无法恢复的，因此注册要放在每次启动都会执行的位置。
+- `exclude_tools`（**denylist**）：本次作业额外排除的工具名。写模型看到的全名（`mcp__ark-core__delete`）或裸名（`delete`）都可以，裸名对任何前缀生效。
+- `allow_tools`（**allowlist**）：本次作业**只**允许这些工具名，其余一律不出现、也不能调用（裸名/全名规则同上）。`None`（默认）表示不设 allowlist，**空元组表示一个都不允许**。两者的区别不是风格：排除法只能减掉它知道的名字，而一个*工具组*是渐进披露挂载的单位——关键词或 Skill 可以挂上一个 denylist 从未点名的组，组里的工具就绕过了排除。要保证"这次运行只能碰这些工具"，用 allowlist：新加的 Core 工具、Skill 声明的组、命中的关键词都无法把它撑大。它只会**收窄**：`external_write` 规则无条件先行，把某个外部写工具写进 `allow_tools` 也不会放行。两个同时给时取交集。
+- 提交时的 `on_finish`：本次作业专属的回调，收到终态的作业记录（`dict`）。回调返回 JSON 对象时，它被写进记录的 `result` 结构化槽；回调抛异常只记日志，不把已完成的作业改成失败。**它只活在本进程里**，所以跨重启的可靠性来自 `ctx.jobs.on_finish`；两者都注册时，提交时的那个优先。
+
+**并发与排队**：同一时刻最多 2 个作业 `running`（常量 `MAX_RUNNING`，ADR 0007），其余保持 `queued`，按提交顺序取空位——提交顺序由宿主的 FIFO 队列保证，不是事件循环的调度顺序。
+
+**重启**：服务启动时，之前遗留的 `queued` / `running` 记录一律改为 `interrupted`（终态，`error` 写明"服务重启，作业被中断"）。这些作业已写入的内容由 Core 的既有恢复规则（`recover_incomplete_operations`）收束成一个 `Incomplete turn from last session` 快照，恢复在标记之前执行，所以记录说"被中断"时工作区已经是干净的，不会留下未提交改动。
+
+**预算用尽**：每日预算已用完时作业以 `failed` 结束，`error` 以"预算用尽"开头并附上追踪器自己的计量（如 `Daily token limit reached (500/4000)`）。这个措辞只属于作业记录，前台对话的 `ark.error` 文案保持不变。
+
+**工具面**：作业的工具表里没有任何 `external_write` 工具（不会出现无人值守又无人确认的外部写），也一定没有 `exclude_tools` 里的工具；给了 `allow_tools` 时，表里**只有**它点名的工具。过滤发生在宿主构建工具表的地方，不靠提示词约束：模型拿到的 `tools` 数组里就没有这些 schema，即使模型凭名字发起调用也会被拒绝、不会执行。同一个过滤也管组挂载：一个组里每个工具都被拒绝时，该组不会被挂载（「已激活工具组」会把它当成不存在的组），所以 Skill 声明的组、关键词预挂载、`ark_enable_toolset` 都撑不大一张 allowlist。工具分类沿用 `ark_core.contract` 的 `read` / `vault_write` / `external_write`，外部 `mcp.json` 服务自报的元数据一律视为 `external_write`。
+
+**运行参数**：单个作业最多 60 步（前台默认 20 步）；档位默认 `deep`，未配置 `[model] deep` 时按现有回退规则用对话模型；用量计入现有的每日预算 `[budget.agent] daily_tokens`，作业的会话用量记在 `job-<id>` 这个独立预算域里，不占前台会话的额度。
+
+**写入**：整个作业在一个操作作用域内运行，可以新建和修改库内笔记；一次作业的全部写入合为**一个**可撤销快照，Git 提交来源是 `ark(plugin:<插件名>)`，一次 `undo` 全部还原。作业中途崩溃或被取消时，已写入的内容仍会被收束成快照（可撤销，不回滚）。
+
+**作业记录**：存于知识库的 `.ark/jobs/<id>.json`，原子替换写入；`.ark/` 不进 Git、不进库内容，`search` / `query_notes` 也检索不到它。字段恰好这些：
+
+| 字段 | 含义 |
+| --- | --- |
+| `id` | 作业 id |
+| `plugin` | 提交它的插件 |
+| `kind` | 作业种类，提交方定义 |
+| `input` | 提交时的输入对象，原样 |
+| `exclude_tools` | 提交时排除的工具名，原样保存（重跑据此还原同一份工具表） |
+| `allow_tools` | 提交时的 allowlist，`null` 表示没设（与空数组「一个都不允许」不同）；重跑据此还原同一份工具表 |
+| `status` | `queued` → `running` → `succeeded` \| `failed` \| `interrupted` |
+| `created_at` | 提交时刻 |
+| `started_at` | 开始运行的时刻，未开始为 `null` |
+| `ended_at` | 结束的时刻，未结束为 `null` |
+| `result_text` | 模型最后的回答正文 |
+| `result` | 结构化结果槽，默认 `null`，由结束回调回写 |
+| `error` | 失败原因，成功为 `null` |
+| `commit` | 本次作业写入合成的那一个 Git 快照，无写入为 `null` |
+| `usage` | 本次作业的模型用量 `{"input": n, "output": n}` |
+| `session_id` | 作业自己的会话 id（`job-<id>`） |
+
+状态只按 `queued → running → succeeded | failed | interrupted` 前进，终态（后三者）不再变化。记录是只读事实：HTTP 侧只有 `GET /v1/jobs`（列出）与 `GET /v1/jobs/<id>`（单条），沿用与插件接口相同的 Bearer 与 Host/Origin 校验；提交与重跑是插件的动作，不注册到外部 `/mcp`，也不新增任何模型可见工具。
+
+**重跑的 HTTP 入口**：重跑是插件自己的状态变更动作，所以它挂在插件路径下（ADR 0007 让 `/v1/jobs` 保持只读）：
+
+```
+POST /v1/plugins/<插件名>/jobs/<作业 id>/rerun   →  200 {"id": "<新作业 id>"}
+                                                 →  400 {"error": "<拒绝原因>"}
+```
+
+这是宿主统一提供的路由（不是 `ctx.http`——插件路由是字面量路径，带不了 `<id>`），鉴权与其它插件接口相同；`<插件名>` 必须是已启用的插件，且作业必须属于它：别人的 id 报 `unknown job: <id>`，`succeeded` 与未结束的作业各自说明原因。返回的是新作业 id，原记录不变。
+
+前端是独立 ES module，导出 `setup(ctx)`。`ctx.registerView({id,label,icon,mount,reveal?})` 返回撤回函数，`mount(container)` 可返回视图清理函数；可选的 `reveal(target)` 由壳在切到本视图后调用（`target` 是 `ark://plugin/...` 位置里的查询参数对象），用来定位到通知指的东西，没有可定位的东西就不实现它。`ctx.request(path)` 访问自己的已鉴权接口，`ctx.openNote(path)` 打开笔记。后端与前端加载失败均撤回该次注册。插件清单、接口与声明资产使用同一 Bearer、Host/Origin 校验，不公开后端源码。

@@ -1,0 +1,9 @@
+name = "gardener"
+version = "0.1.0"
+requires_ark = "0.1"
+backend = "backend.py:setup"
+frontend = "view.js"
+
+[disclosure]
+capability = "把零散笔记整理成成熟笔记并出具整理报告"
+keywords = ["整理", "园丁", "成熟笔记", "合并笔记"]

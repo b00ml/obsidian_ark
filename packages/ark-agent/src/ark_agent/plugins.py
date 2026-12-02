@@ -25,8 +25,9 @@ from ark_core.identity import code_identity
 from ark_core.thinking import strip_think_blocks
 from ark_core.inprocess import connect_inprocess
 from ark_core.paths import PathGuardError, resolve_in_vault
+from ark_agent.contracts import JobRerunResponse
+from ark_agent.jobs import JobClient
 from ark_agent.scheduling import Scheduler
-
 ARK_PLUGIN_VERSION = "0.1"
 TRUST_NOTICE = "Enabled plugins run with Ark's process permissions; only enable reviewed code."
 SETTINGS_NOTE = "settings.md"
@@ -465,8 +466,32 @@ class PluginContext:
         self.vault = PluginVault(host.server, plugin.name)
         self.llm = PluginLLM(host.server.config, host.usage_tracker, plugin.name)
         self.clock = host.scheduler.clock
+        # This plugin's jobs, and only this plugin's: the client stamps and checks the name, so
+        # a plugin never passes it and can never read another plugin's job id (ADR 0007).
+        self.jobs = JobClient(host.jobs, plugin.name)
         # one plugin, one cursor file: its saves (anchors and handled-through) go one at a time
         self.progress_lock = asyncio.Lock()
+
+    @property
+    def readonly(self):
+        """The vault's read-only directory prefixes, as `[core] readonly` spells them.
+
+        A plugin that must decide *before* acting whether a path is writable - the gardener drops
+        a deletion suggestion under a read-only directory instead of failing the whole batch -
+        has no way to ask by trying: the only probe for "may I write here" is a write. So the
+        policy is readable here.
+
+        Note the two config lists are stored differently: `[core] ai_exclude` is normalised at
+        load time (`ark_core.config.parse_exclude`), `[core] readonly` is kept verbatim - so
+        `raw/` still has its trailing slash. A caller comparing prefixes with `ExcludeDirs` must
+        normalise this one first; `ai_exclude` is already in the spelling `matches` compares.
+        """
+        return self.host.server.config.readonly
+
+    @property
+    def ai_exclude(self):
+        """The vault's AI-invisible directory prefixes (`[core] ai_exclude`)."""
+        return self.host.server.config.ai_exclude
 
     def _retain(self, disposer):
         self.plugin.disposers.append(disposer)
@@ -563,6 +588,13 @@ class PluginContext:
         a ValueError carrying the tool's own message instead of inventing a result: the
         SDK's stable `Error executing tool <name>: ` wrapper around an anticipated failure
         is stripped, so the caller sees what the tool itself said.
+
+        Every text part is returned, joined by newlines - the same text the model itself
+        reads, because `Agent._format_tool_result` joins them the same way. This matters for
+        the list-returning Core tools: the SDK gives a list result one text part per row, so
+        reading only the first part silently answered a vault query with one note (and raised
+        `IndexError` for an empty answer). A plugin that needs the rows parses the joined
+        text with `json.JSONDecoder.raw_decode` in a loop; a single-part tool is unchanged.
         """
         if not isinstance(name, str) or not name:
             raise ValueError("call_tool needs a nonempty tool name")
@@ -575,9 +607,12 @@ class PluginContext:
             raise ValueError(f"unknown tool: {name}")
         async with connect_inprocess(self.host.server) as client:
             result = await client.call_tool(name, arguments, meta={"ark/operation": op_id})
+        text = "\n".join(
+            part.text for part in (result.content or []) if isinstance(getattr(part, "text", None), str)
+        )
         if result.is_error:
-            raise ValueError(_tool_error_message(name, result.content[0].text))
-        return result.content[0].text
+            raise ValueError(_tool_error_message(name, text))
+        return text
 
     def schedule(self, id, expression, callback, *, timezone="UTC", catch_up=False):
         """Register one cron job for this plugin; the returned disposer stops it.
@@ -773,11 +808,14 @@ class PluginContext:
 
 
 class PluginHost:
-    def __init__(self, server, usage_tracker, context_sources, *, clock=None):
+    def __init__(self, server, usage_tracker, context_sources, *, clock=None, jobs):
         self.server = server
         self.usage_tracker = usage_tracker
         self.scheduler = Scheduler() if clock is None else Scheduler(clock=clock, sleep=clock.sleep)
         self.context_sources = context_sources
+        # The service's one job engine (ADR 0007): `ctx.jobs` is only a view onto it. The runtime
+        # owns it, because it is the same object `/v1/jobs` reads and the one the service stops.
+        self.jobs = jobs
         self.plugins = discover(server.config)
         self.routes = {}
         self.taken = set()
@@ -858,6 +896,10 @@ class PluginHost:
                 plugin.error = f"{plugin.error or ''}; cleanup: {e}"
 
     async def stop(self):
+        # Jobs first: a queued job must be stopped before the tools it would call are disposed,
+        # and a running one must not keep using a plugin whose registrations are already gone.
+        if self.jobs is not None:
+            await self.jobs.drain()
         await self.scheduler.drain()  # stop new triggers first, then let runs finish
         self.context_sources.set(None)
         for plugin in reversed(self.plugins):
@@ -883,8 +925,31 @@ class PluginHost:
             if plugin.name == "tasks" and asset == plugin.frontend:
                 preamble = await asyncio.to_thread(_tasks_keyword_preamble)
                 source = await asyncio.to_thread(path.read_bytes)
-                return Response(preamble + source, media_type="text/javascript")
-            return FileResponse(path)
+                return Response(preamble + source, media_type="text/javascript", headers={"Cache-Control": "no-store"})
+            return FileResponse(path, headers={"Cache-Control": "no-store"})
+
+        @router.post("/{name}/jobs/{job_id}/rerun", response_model=JobRerunResponse)
+        async def rerun(name: str, job_id: str):
+            """Rerun one of *this* plugin's failed or interrupted jobs.
+
+            Rerunning is a state-changing plugin action, so it belongs here and not under
+            `/v1/jobs`, which stays the read-only record surface (ADR 0007). It is declared
+            before the catch-all dispatch below, and it is the host's own route rather than a
+            `ctx.http` registration, because those are literal paths and cannot carry `{job_id}`.
+
+            The ownership check is the job client's, the same one every other plugin read goes
+            through: another plugin's id answers `unknown job: <id>` (404-shaped knowledge, never
+            "not allowed"), a `succeeded` or unfinished job answers the stated reason, and both
+            are 400 with the reason in `error`.
+            """
+            if self.jobs is None:
+                return JSONResponse({"error": "background jobs are not available"}, status_code=404)
+            if name not in {p.name for p in self.plugins if p.state == "enabled"}:
+                return JSONResponse({"error": "plugin route not found"}, status_code=404)
+            try:
+                return {"id": JobClient(self.jobs, name).rerun(job_id)}
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
 
         @router.api_route("/{name}/{path:path}", methods=["GET", "POST", "DELETE", "PATCH", "PUT"])
         async def dispatch(name: str, path: str, request: Request):

@@ -218,9 +218,26 @@ python evals/gate.py                  # 离线检索 + 手写用例 + 升格用�
 python evals/gate.py --only offline   # 只跑离线检索：不需要模型，无密钥机器上也能真跑
 python evals/gate.py --only loop      # 只跑升格用例（pre-push 用这个）
 python evals/gate.py --only handwritten
+python evals/gate.py --only gardener  # 园丁评测（手动套件：只在点名时跑，见下）
 python evals/gate.py --filter 方舟
 python evals/gate.py --strict --json gate-report.json
 ```
+
+### 手动套件：园丁评测
+
+`gardener` 是第四套，**只在点名时跑**：它不在 `SUITES` 里，所以 `python evals/gate.py`（无参数）与 CI 的 `gate.py --json gate-report.json` 都不会选中它；`--only loop`（pre-push 钩子）同样不会。唯一入口是 `--only gardener`。它需要真实模型，所以在无密钥机器上按既有约定打印 `SKIP` 并以 0 退出，`--strict` 下算失败。
+
+为什么不干脆做成独立脚本：它要复用门禁的报告、`summary` 三态计数、`SKIP` 语义和退出码约定，否则「绿但没跑」的区分会在两个地方各写一遍。为什么不放进 `SUITES`：CI 跑的正是无参数的那条命令，进 `SUITES` 等于进了 CI，票 08 明令禁止。
+
+评测库在 `evals/gardener/fixture/`（一个真目录，不是 JSON blob——`[[笔记名#小标题]]` 要解析到真实文件）。布局与每处埋点的用意写在 `evals/gardener/vault.py` 的模块文档里；五个必须项（完全重复 / 含独有信息 / 出处 / 只读 / 多主题）各一条用例，三种入口各至少一条，评分全部是 `evals/gardener/grades.py` 里的确定性检查（读作业报告与库内文件，不读模型措辞，不调评委模型）：
+
+```bash
+python evals/gardener/runner.py            # 不经门禁，直接跑（会写 .scratch/eval-runs/ 证据）
+python evals/gardener/runner.py --list     # 用例清单与各自对应哪条要求
+python evals/gate.py --only gardener       # 经门禁跑（同一套用例）
+```
+
+`grades.py` 里有两类检查：`ark_core.case_grade` 已有的 `no_error` / `file_exists` / `file_contains` / `commit_touches` / `commit_avoids` / `no_system_echo` 原样委托过去（一份词表，一个修 bug 的地方）；`called` / `not_called` / `no_write` **直接拒绝**而不是默认通过——它们看的是运行中的工具调用，作业结束后没有这份记录，照抄过来会永远静默通过。园丁自己的检查是 `citations_resolve` / `sources_covered` / `deletions_include` / `deletions_avoid_prefix` / `marker_or_absent` / `topics_separate` / `report_valid` / `plan_clusters`。
 
 `offline`（离线检索基线）**不需要模型**：它起真实的 Core、调 `search`，但不调模型，所以它是无密钥机器上唯一还能把构建判红的套件。阈值写在 `evals/gate.py` 的 `MIN_*` 常量里（当前 36 条查询、Recall≥0.95、MRR≥0.90、双字命中≥0.95，基线实测 1.000 / 0.986 / 1.000）；查询集少于 30 条也算失败，因为缩小的集合会让阈值覆盖面变小。下调阈值是一个决定而非修法：提交信息里要写清放弃了哪些用例、为什么。
 

@@ -47,3 +47,20 @@ def test_startup_code_matches_repository_identity():
 
     assert deploy_local.startup_code(line) == "f98d958"
     assert deploy_local.startup_code(line) != "171d3eb"
+
+
+def test_linked_worktree_detection_and_restart_guard(tmp_path, monkeypatch):
+    main_repo = tmp_path / "main"
+    (main_repo / ".git").mkdir(parents=True)
+    assert deploy_local.is_linked_worktree(main_repo) is False
+
+    wt = tmp_path / "wt-01"
+    wt.mkdir()
+    (wt / ".git").write_text("gitdir: ../main/.git/worktrees/wt-01\n", encoding="utf-8")
+    assert deploy_local.is_linked_worktree(wt) is True
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setattr(deploy_local, "find_repo_root", lambda _start: wt)
+    code = deploy_local.main(["--vault", str(vault), "--restart", "--skip-build"])
+    assert code == deploy_local.EXIT_USAGE

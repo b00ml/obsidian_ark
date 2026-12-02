@@ -667,6 +667,63 @@ class TurnFeedbackListResponse(BaseModel):
     data: list[TurnFeedbackResponse]
 
 
+class JobRecord(BaseModel):
+    """One background job, as `.ark/jobs/<id>.json` records it (ADR 0007).
+
+    Exactly the sixteen fields the record carries, and no others: this model is the record's
+    wire shape, so a field added to the engine without a matching field here (or the reverse)
+    is a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`
+    is `queued` / `running` / `succeeded` / `failed` / `interrupted` - the last one meaning the
+    process running it died, so the run is gone but its input can be submitted again. `commit`
+    is the single snapshot the whole run's writes landed as; `result` is the submitter's own
+    structured slot, null until a finish callback fills it; `exclude_tools` and `allow_tools`
+    are what the submitter narrowed the job's tool table with - a deny-list and an allow-list
+    respectively - kept on the record because `rerun` rebuilds the job from here and a retry
+    must offer exactly the tools the original did. `allow_tools` is null for an ordinary job,
+    which is not the same as an empty list: null means "no allow-list", `[]` means "nothing".
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    plugin: str
+    kind: str
+    input: Any = None
+    exclude_tools: list[str] = Field(default_factory=list)
+    allow_tools: list[str] | None = None
+    status: str
+    created_at: str = ""
+    started_at: str | None = None
+    ended_at: str | None = None
+    result_text: str = ""
+    result: Any | None = None
+    error: str | None = None
+    commit: str | None = None
+    usage: dict[str, int] = Field(default_factory=dict)
+    session_id: str = ""
+
+
+class JobListResponse(BaseModel):
+    """GET /v1/jobs: every job in this vault, newest first - read straight from disk."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    data: list[JobRecord]
+
+
+class JobRerunResponse(BaseModel):
+    """`POST /v1/plugins/<name>/jobs/<id>/rerun`: the id of the new job.
+
+    A rerun is a new run - a new id, the same `input`, the original record unchanged - so this
+    answers with the one thing the caller needs and nothing it could misread as an in-place
+    state change.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+
+
 # ---------------------------------------------------------------------- ark.* SSE event payloads
 
 

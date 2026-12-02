@@ -30,7 +30,7 @@ SESSION_DIR = "sessions"
 
 #: The argument keys a `target` may come from, in the order the tools declare them.
 TARGET_KEYS = (
-    "path", "file", "note", "src", "dst", "from", "to", "thread",
+    "path", "paths", "file", "note", "src", "dst", "from", "to", "thread",
     "name", "query", "url", "bvid", "id", "title", "skill",
 )
 TARGET_CHARS = 60
@@ -72,14 +72,22 @@ def tool_target(arguments: dict) -> str | None:
     """The one short identifier this call aimed at, or None when it named nothing targetable.
 
     The first declared identifier key that carries a string wins, so a tool's own primary
-    argument (usually `path`) is what the session record keeps. Only arguments are read:
-    a result body can never reach this field.
+    argument (usually `path`) is what the session record keeps. A batch tool such as `delete`
+    names its targets in a list of `{"path": ...}` items instead: those paths are joined, so the
+    session note still says what the call was aimed at. Only arguments are read: a result body
+    can never reach this field.
     """
     if not isinstance(arguments, dict):
         return None
     for key, value in arguments.items():
-        if key in TARGET_KEYS and isinstance(value, str) and value.strip():
+        if key not in TARGET_KEYS:
+            continue
+        if isinstance(value, str) and value.strip():
             return _clip(value.strip(), TARGET_CHARS)
+        if isinstance(value, (list, tuple)):
+            paths = [item.get("path") for item in value if isinstance(item, dict) and isinstance(item.get("path"), str)]
+            if paths:
+                return _clip(", ".join(path.strip() for path in paths if path.strip()), TARGET_CHARS)
     return None
 
 

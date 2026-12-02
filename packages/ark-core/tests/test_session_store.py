@@ -154,6 +154,31 @@ def test_tool_target_keeps_the_primary_path_and_truncates_it() -> None:
     assert session_store.tool_target({"path": long}) == "很" * (session_store.TARGET_CHARS - 1) + "…"
 
 
+def test_tool_target_joins_a_batch_of_paths_into_one_target() -> None:
+    """A batch tool (`delete`) names its targets in a list; the note still says what it aimed at."""
+    batch = {"paths": [{"path": "笔记/A.md"}, {"path": "笔记/B.md", "replacement": "笔记/成熟.md"}]}
+
+    assert session_store.tool_target(batch) == "笔记/A.md, 笔记/B.md"
+    assert session_store.tool_target({"paths": [{"path": "笔记/A.md"}]}) == "笔记/A.md"
+    assert session_store.tool_target({"paths": []}) is None
+    assert session_store.tool_target({"paths": [{"replacement": "笔记/成熟.md"}]}) is None
+
+
+def test_the_delete_verb_renders_the_call_as_delete_plus_its_paths() -> None:
+    turn = {
+        "user": "删掉这两篇",
+        "assistant": "已删除。",
+        "tools": [{"tool": "mcp__ark-core__delete", "ok": True, "target": "笔记/A.md, 笔记/B.md"}],
+        "commit": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+    }
+
+    note = session_store.turn_note(turn)
+
+    assert note is not None
+    assert "删除 笔记/A.md, 笔记/B.md" in note
+    assert "快照 1a2b3c4" in note
+
+
 def test_a_turn_with_successful_tools_or_a_commit_gets_an_operation_note() -> None:
     turn = {
         "user": "帮我改",

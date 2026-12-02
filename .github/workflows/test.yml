@@ -34,6 +34,8 @@ jobs:
       # Runs on the Linux/macOS runners where the locale is already UTF-8, so it proves the tree
       # is clean rather than reproducing the failure - that part is the test in packages/ark-core.
       - run: uv run --frozen python scripts/check_subprocess_encoding.py
+      - run: uv run --frozen python scripts/check_button_cascade.py
+      - run: uv run --frozen python scripts/check_preact_isolation.py
 
   evals:
     # The eval gate drives a real model through evals/run.py and the promoted cases, so it needs a

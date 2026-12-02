@@ -56,6 +56,7 @@ def test_core_tools_separate_reading_from_writing_the_vault(ark_server):
         "patch",
         "set_props",
         "move",
+        "delete",
         "undo",
         "remember",
         "confirm",

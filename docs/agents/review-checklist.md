@@ -39,3 +39,9 @@ jsdom/Node 与真实 Chromium 的行为差距，测试全绿也可能真机炸�
 
 - **契约门禁（前后端单源 Schema）**：diff 里任何 `/v1/*` 请求/响应形状或 `ark.*` SSE 事件的字段、必填集、枚举值改动（包括只改一个字段名），必须同步重导出并提交 `packages/ark-agent/contract.schema.json`（`python -m uv run --all-packages --group dev python -m ark_agent.contract_snapshot`），并让前端 SSE 联合类型/解析器/归约器同步。核对方法：改完后跑 `pytest packages/ark-agent/tests/test_contract.py -q` 与 `npm test`（ark-obsidian）——两者都必须绿；任何一侧红都说明快照或前端类型漂移，按硬违规处理，不许靠改测试断言来"修绿"。
 - **真实浏览器视觉验收（jsdom 盲区补口）**：凡涉及 `ark-ui` 原语、`ark-obsidian` 样式或主题 token 的视觉/布局改动，jsdom 测试全绿**不算**视觉验收。核对方法：`cd packages/ark-ui && npm run harness`，在真实 Chromium 打开 `harness/static/index.html`（离线），逐项核对 `DESIGN.md`：4px 栅格对齐、无盒套盒嵌套边框、无文字异常换行/截断/重叠、`scrollWidth` 无越出容器的水平溢出、焦点环可见、次要操作 hover/focus-within 显隐——浅/深色、4 种主题预设（host/neutral/paper/contrast）、强调色开/关、宽 900px 与窄 320px 各过一遍。截图入档，缺陷修完重拍。
+
+## Spec 4 新增审查要点（2026-12-02 起）
+
+- **策略过滤必须追到全部入口与重试路径**：审查任何工具/权限收窄（`tool_allow` / `exclude_tools` / `readonly` / `ai_exclude`）时，核对三条路：① 提供面（schema 列表）；② 全部派发路径（含并发读 batch、resume、rerun 是否继承策略）；③ 跨信号自动挂载路径（关键词预挂、Skill 声明、重启恢复）。Spec 4 期间同类旁路出现过三次，现已由 `test_toolsets.py` 的 AST 守卫锁住 `Agent` 单一 choke point。
+- **定时轮询视图的未提交状态归属**：带 `setInterval` 轮询的插件视图（如 4s / 20s 刷新），凡用户未提交的交互状态（勾选框、草稿输入）必须存在 mount 闭包而非 DOM 局部变量，并有一条「操作 → 触发一次轮询重绘 → 状态仍在」的回归测试。
+- **异步断言防冷启动竞态与静态文案误命中**：前端异步断言不得在 `container.textContent` 顶层用 `includes` 匹配可能出现在静态提示里的词，应收敛到只有异步分支才写入的容器选择器；后端进程/模型测试必须 `wait_until` 业务产物（文件/记录字段），而非等待晚写的内存计数器。

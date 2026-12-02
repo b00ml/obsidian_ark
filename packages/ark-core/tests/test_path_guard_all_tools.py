@@ -9,7 +9,9 @@ import subprocess
 
 from test_path_guard_hidden import HIDDEN_READS, HIDDEN_WRITES
 
-PATH_PARAMS = {"path", "src", "dst"}
+PATH_PARAMS = {"path", "src", "dst", "paths"}
+#: Path parameters that take a list of `{"path": ...}` items rather than one bare path string.
+ITEM_LIST_PARAMS = {"paths"}
 NO_PATH_PARAMS = {
     "undo",
     "resume",
@@ -28,6 +30,11 @@ NO_PATH_PARAMS = {
 VALID_NOTE = {"src": "收件箱.md", "dst": "新位置.md"}
 
 
+def _value(name: str, path: str) -> object:
+    """The argument shape a path parameter takes: a bare path, or one batch item holding it."""
+    return [{"path": path}] if name in ITEM_LIST_PARAMS else path
+
+
 def _fill(schema: dict, hidden_param: str, hidden: str) -> dict:
     """Arguments for one call: the hidden path in one parameter, harmless values elsewhere."""
     args = {}
@@ -35,8 +42,8 @@ def _fill(schema: dict, hidden_param: str, hidden: str) -> dict:
         kind = schema["properties"][name].get("type")
         args[name] = {"string": "x", "object": {}, "array": [], "integer": 1, "boolean": False}.get(kind, "x")
     for name in PATH_PARAMS & schema["properties"].keys():
-        args[name] = VALID_NOTE.get(name, "收件箱.md")
-    args[hidden_param] = hidden
+        args[name] = _value(name, VALID_NOTE.get(name, "收件箱.md"))
+    args[hidden_param] = _value(hidden_param, hidden)
     return args
 
 

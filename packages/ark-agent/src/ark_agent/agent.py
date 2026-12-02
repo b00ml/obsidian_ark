@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import litellm
 from mcp.server.mcpserver.exceptions import ToolError
@@ -323,6 +323,7 @@ class Agent:
         run_log: RunLog | None = None,
         external_mcp: ExternalMCPManager | None = None,
         trace_mode: str | None = None,
+        tool_allow: Callable[[str, dict | None], bool] | None = None,
         *,
         core_server: ArkServer,
     ):
@@ -333,6 +334,14 @@ class Agent:
         self.trace_mode = trace_mode or getattr(config, "trace_mode", "summary")
         self.session_id = session_id
         self.vault = vault
+        # What this run may be offered, decided per tool name with the trusted `_meta` when the
+        # schema list is built (`_format_tools_for_litellm`) and again when a call is dispatched.
+        # `None` is the ordinary agent: every published tool, exactly as before. A background job
+        # passes `jobs.job_tool_policy`, so an unattended run is never handed an `external_write`
+        # tool - the check that would otherwise pause for a confirmation nobody can answer - and
+        # never sees a tool its submitter excluded. Deliberately a policy over the tool's own
+        # declaration, not a prompt instruction and not a list of names in this module.
+        self.tool_allow = tool_allow
         # An explicit argument wins; otherwise `[agent] max_steps`, then the module default. The
         # ceiling is a calibrated parameter, not a constant buried in the loop.
         self.max_steps = int(
@@ -385,6 +394,10 @@ class Agent:
         # The turn this session is currently running or has paused for confirmation, if any. A
         # steer is queued on it while it lives; `_close` clears the reference when it ends.
         self.active_state: TurnState | None = None
+        # The last turn that reached `_close`, kept so its settled totals stay readable after the
+        # turn is over (`Agent.totals`). Deliberately not `active_state`: that one is cleared on
+        # close, and a job finishing at that moment still needs the numbers.
+        self._settled_state: TurnState | None = None
 
         # The system area, assembled from named sections so a part can be replaced, not appended.
         self.system = SystemPrompt()
@@ -470,14 +483,55 @@ class Agent:
         name, body = found
         self._mount_skill(name, body)
 
+    def _withheld(self, group: str) -> bool:
+        """Whether this run's policy withholds *every* tool of `group`, so mounting it offers nothing.
+
+        A group is the unit progressive disclosure mounts, and the unit `tool_allow` cannot see: a
+        job's deny-list names tools, so a run that withheld `read` by name still has a `core` group
+        that "mounts" - the schemas are filtered out one by one at the tool table's exit, which
+        already works. What does *not* work by name alone is the reverse move: `ark_enable_toolset`
+        or a Skill's `ark_toolsets` declaring a group the run never listed, whose tools the deny-list
+        therefore never named (`annotations` is the live case - it quotes note text back as 原文).
+        Mounting it would put a withheld-capable tool in front of the model, so a group whose tools
+        are all refused is not activated at all and reads as unknown to the caller.
+
+        `core` is never treated this way: it is always mounted, and its withheld members are
+        already dropped one by one by `_filtered_by_policy`.
+
+        This is asked from exactly one place - `_mount_groups`, which *every* activation path
+        calls - so a new activation path cannot forget it. It used to be consulted only on
+        `_activate`'s route, which let `_premount_from_signals` walk past it.
+        """
+        if self.tool_allow is None or group == contract.CORE:
+            return False
+        tools = self.disclosure.tools_in(group)
+        return bool(tools) and not any(
+            self._allowed(ref.name, self._contract_meta(ref.name)) for ref in tools
+        )
+
+    def _mount_groups(self, groups: list[str]) -> tuple[list[str], list[str]]:
+        """The one place a group is ever mounted: policy-filtered, then activated.
+
+        Every activation path goes through here - a slash Skill, `ark_load_skill`,
+        `ark_enable_toolset`, the pre-mount signals, and the replay of what an earlier turn
+        requested - because the filter is only as good as its least careful caller. When
+        `_withheld` was consulted on `_activate` alone, `_premount_from_signals` called
+        `disclosure.activate_for` / `disclosure.activate` directly and a group no policy named
+        (the annotations pair, mounted by the keyword 批注 in a note's title) reached the model.
+        """
+        mounted = [group for group in groups if not self._withheld(group)]
+        activated, unknown = self.disclosure.activate(mounted)
+        return activated, unknown
+
     def _activate(self, groups: list[str]) -> tuple[list[str], list[str]]:
         """Mount `groups` for this session and remember the request, so a later turn mounts them too.
 
         The request is recorded even when the group is not published (yet): a slash Skill is mounted
         before the tools are listed, and its declared groups can only be resolved afterwards.
         """
-        self.requested_groups += [group for group in groups if group not in self.requested_groups]
-        activated, unknown = self.disclosure.activate(groups)
+        activated, unknown = self._mount_groups(groups)
+        requested = [group for group in groups if not self._withheld(group)]
+        self.requested_groups += [group for group in requested if group not in self.requested_groups]
         self._refresh_tool_groups()
         return activated, unknown
 
@@ -912,8 +966,37 @@ class Agent:
             "extract_result": receipt["extraction"],
         }
 
+    @property
+    def totals(self) -> dict:
+        """The last finished turn's totals: `{input, output, error}`, however that turn ended.
+
+        The authoritative spend of one turn lives on its `TurnState`, and `_close` settles it on
+        every way out - answered, failed, out of steps, budget refused, server error, dropped
+        stream. The `ark.snapshot` event is *not* that record: `_drive` emits its final snapshot
+        only `if not state.paused and state.commit`, and the budget-refused and server-error
+        branches of `_run_steps` return without one, so a consumer that read usage from snapshots
+        alone saw zeros for exactly the runs that failed.
+
+        This is a read of that one counter, never a second one, so nothing can drift: a background
+        job (`ark_agent.jobs._drive`) falls back to it when the turn produced no snapshot, and the
+        numbers it records are the numbers the run actually accrued.
+        """
+        state = self._settled_state
+        if state is None:
+            return {"input": 0, "output": 0, "error": None}
+        return {
+            "input": int(state.totals.get("input") or 0),
+            "output": int(state.totals.get("output") or 0),
+            "error": state.totals.get("error"),
+        }
+
     async def run_turn(
-        self, messages: list[dict], turn_id: str | None = None, tier: str = "auto", workbench: dict | None = None
+        self,
+        messages: list[dict],
+        turn_id: str | None = None,
+        tier: str = "auto",
+        workbench: dict | None = None,
+        op_id: str | None = None,
     ) -> AsyncIterator[dict]:
         """Execute one agent turn, recording it in the run log. The stream ends early at ark.pending_action.
 
@@ -924,6 +1007,10 @@ class Agent:
         `workbench` is the request's optional workbench focus. It is sanitized to plain text
         fields and kept on this turn's state only — never on the session's message history —
         so switching notes between turns cannot leave the old page behind.
+
+        `op_id` is the operation the turn's writes commit as. It is normally generated here,
+        one per turn; a background job passes its own, because the job's whole run - not one
+        turn of it - is the snapshot the user undoes as one thing (`ark_agent.jobs`).
 
         `tier` picks the model for every model call of this turn (`ark_agent.routing`): `auto`
         and `chat` are the conversation model with nothing in front of them, `fast` / `deep`
@@ -954,7 +1041,7 @@ class Agent:
         summary = (last_user.strip().split("\n")[0][:72]) or "agent turn"
         state = TurnState(
             turn_id=turn_id,
-            op_id=str(uuid.uuid4()),
+            op_id=op_id or str(uuid.uuid4()),
             summary=summary,
             # Built from the session's own history, not from the request: a hydrated
             # session (restart, idle timeout) has turns the client never sent again.
@@ -1066,6 +1153,10 @@ class Agent:
         self.system.clear("working_plan")
         if self.active_state is state:
             self.active_state = None
+        # The settled totals outlive the turn: `ark.snapshot` is not emitted on every ending
+        # (a budget refusal or a server error returns before it), so a consumer that needs the
+        # run's real spend reads it here rather than inferring it from the events it saw.
+        self._settled_state = state
         commit = None
         try:
             result = history.finish_operation(self.vault, state.op_id, state.summary)
@@ -1578,7 +1669,9 @@ class Agent:
                     external=True,
                 )
             )
-        self.disclosure.activate(self.requested_groups)
+        # Through the choke point, not `disclosure.activate`: a session that asked for a group
+        # before the policy could see it must not get it back on the rebuild.
+        self._mount_groups(self.requested_groups)
 
     def _premount_from_signals(self, state: TurnState) -> None:
         """Mount the groups this turn's own message or workbench focus points at.
@@ -1600,13 +1693,18 @@ class Agent:
         for this turn only — the focus itself is burn-after-read (`TurnState.workbench`), and a
         session that once revised a note must not keep paying for that toolset on every ordinary
         turn afterwards.
+
+        Both go through `_mount_groups`, i.e. through `_withheld`: a signal is derived from *text*,
+        and in a job that text includes note titles. That is how a plan prompt carrying
+        `笔记/批注写法整理.md` once mounted the annotations group - a body-reading tool and a vault
+        write, in a run whose policy allowed neither by name.
         """
-        message_groups = self.disclosure.activate_for(self._current_user)
+        message_groups = self._mount_groups(self.disclosure.groups_for(self._current_user))[0]
         # The workbench focus is burn-after-read, and so is the group it mounts: deliberately *not*
         # added to `requested_groups`, which outlives the turn. A session that revised a note once
         # must not keep paying for that toolset on every ordinary turn afterwards; the next revise
         # turn re-mounts it from the same two signals.
-        self.disclosure.activate(pending_groups_of(state.workbench))
+        self._mount_groups(pending_groups_of(state.workbench))
         self.requested_groups = list(dict.fromkeys([*self.requested_groups, *message_groups]))
         self._refresh_tool_groups()
 
@@ -1667,6 +1765,11 @@ class Agent:
         registry did not declare `read`, or one of this process's own meta tools keeps every call
         in it strictly ordered. A resumed call (`state.decided`) is serial for the same reason:
         the user's decision is about that one call, and the write it approves must land first.
+
+        A call this run's `tool_allow` refuses also makes the batch serial, so the refusal happens
+        where every other refusal happens (`_run_one`) instead of the batch dispatching it: this
+        path calls `_execute_tool` directly and would otherwise run a withheld tool the model was
+        never offered.
         """
         if state.decided is not None or len(state.queue) < 2:
             return None
@@ -1674,6 +1777,8 @@ class Agent:
         for tool_call in state.queue:
             tool_name = tool_call["function"]["name"]
             if not self.disclosure.available(tool_name):
+                return None
+            if not self._allowed(tool_name, state.contracts.get(tool_name)):
                 return None
             if tool_name in LOCAL_TOOLS:  # a Skill load, a group activation or a plan update answers *this* step
                 return None
@@ -1754,6 +1859,11 @@ class Agent:
 
             if not self.disclosure.available(tool_name):
                 refused = ToolOutcome(self.disclosure.missing_message(tool_name), FAILED)
+            elif not self._allowed(tool_name, state.contracts.get(tool_name)):
+                # The run's policy refused this tool's schema, so a call to it is not a call the
+                # model was invited to make: answer with a plain "not available in this run"
+                # rather than running something the tool table never offered.
+                refused = ToolOutcome(self._refused_message(tool_name), FAILED)
             elif needs_confirmation(
                 tool_name, list(self.config.auto_approve), state.contracts.get(tool_name)
             ):
@@ -1992,6 +2102,16 @@ class Agent:
             return ToolOutcome(f"Error: {str(e)}", FAILED)
 
 
+    def _allowed(self, tool_name: str, contract_meta: dict | None) -> bool:
+        """Whether this run may be offered, and may call, `tool_name` (`tool_allow`).
+
+        The same one predicate answers both halves of the question, because a job's tool table
+        and a job's execution must not be able to disagree: what the model cannot see it also
+        cannot call, and a name it was never offered is refused at dispatch. The ordinary agent
+        has no policy, so nothing about it changes.
+        """
+        return self.tool_allow is None or self.tool_allow(tool_name, contract_meta)
+
     def _format_tools_for_litellm(self, mcp_tools: list[Tool], external_tools: list[Tool] = None) -> list[dict]:
         """Convert the tools this step may offer to OpenAI function-calling format.
 
@@ -1999,6 +2119,13 @@ class Agent:
         sent: `core` plus whatever has been activated. The local meta tools always travel, since
         they are the model's only way to load a Skill body, ask for another group, or maintain the
         working plan.
+
+        `self.tool_allow` narrows that further, at the exit (`_filtered_by_policy`): this function
+        is the one place the per-step schema list is assembled, so a filtered tool is absent from
+        the array the model reads — not described away in the prompt. The registry's own `_meta`
+        is what the predicate answers about, never a name pattern, so a tool that declared nothing
+        (an external server's) is filtered by the same conservative rule that would otherwise have
+        made it a confirmation card nobody is there to answer.
         """
         tools = []
         visible = self.disclosure.visible()
@@ -2172,7 +2299,36 @@ class Agent:
                             }
                         )
 
-        return tools
+        return self._filtered_by_policy(tools)
+
+    def _filtered_by_policy(self, tools: list[dict]) -> list[dict]:
+        """Drop the schemas this run's `tool_allow` refuses, at the exit of the assembly above.
+
+        Applied here rather than inside the assembly because the local meta tools are
+        hand-written entries that never pass through a `visible` set: this is the one point every
+        offered schema — Core's, this process's, an external server's, and the meta tools' —
+        actually goes through. The predicate is asked with the same trusted `_meta` the registry
+        published, so nothing is decided by a tool's name.
+        """
+        if self.tool_allow is None:
+            return tools
+        return [
+            entry
+            for entry in tools
+            if self._allowed(entry["function"]["name"], self._contract_meta(entry["function"]["name"]))
+        ]
+
+    def _refused_message(self, tool_name: str) -> str:
+        """What the model is told when it calls a tool this run's policy withheld.
+
+        No group hint here: the tool is not hidden because its group is not mounted - asking
+        `ark_enable_toolset` for the group would mount nothing new and the call would fail the
+        same way. The answer says the one true thing: this run cannot use it.
+        """
+        return (
+            f"{tool_name} 在本次运行中不可用（本次运行的工具表里没有它）。"
+            f"不要改用其他名字重试；用当前已提供的工具继续，或如实说明这一步做不到。"
+        )
 
     def _format_tool_result(self, result) -> str:
         """Format one MCP result as the text the buffer holds, cut through the structure-aware envelope.

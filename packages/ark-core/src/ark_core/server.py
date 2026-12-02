@@ -205,6 +205,7 @@ class ServerRuntime:
         self._app = None
         self._plugin_host = None
         self._session_manager = None
+        self._jobs = None
         self._thread: threading.Thread | None = None
         self._uvicorn: uvicorn.Server | None = None
         self._ready = threading.Event()
@@ -294,21 +295,45 @@ class ServerRuntime:
         # Deterministic panels and plugin routes do not require a chat model.
         plugin_host = None
         session_manager = None
+        jobs = None
         try:
+            from ark_agent.jobs import JobEngine
+            from ark_agent.run_log import RunLog
             from ark_agent.sessions import SessionManager
             from ark_agent.usage import UsageTracker
             from ark_agent.v1 import create_router
             from ark_agent.plugins import PluginHost
 
             usage_tracker = UsageTracker(self.config.vault)
+            # One run log for the whole service, like `usage_tracker`: its lock is what makes
+            # concurrent appenders to `.ark/agent-runs.jsonl` whole lines. Two jobs may run at
+            # once by design (ADR 0007), so a per-Agent `RunLog` would mean two locks over one
+            # file - the interleaving a per-instance lock cannot prevent.
+            run_log = RunLog(self.config.vault)
             session_manager = SessionManager(
-                self.config, self.config.vault, timeout_minutes=30, usage_tracker=usage_tracker, core_server=server
+                self.config, self.config.vault, timeout_minutes=30, usage_tracker=usage_tracker,
+                run_log=run_log, core_server=server,
             )
             from fastapi import FastAPI
 
             v1_app = FastAPI()
             v1_app.include_router(create_router(self.config, session_manager, usage_tracker))
-            plugin_host = PluginHost(server, usage_tracker, server.context_sources, clock=self.clock)
+            # One engine for the whole service (ADR 0007): `ctx.jobs` submits into it, and
+            # `/v1/jobs` reads the same records off disk. Built before the plugin host, because
+            # every plugin's context holds a view onto it.
+            jobs = JobEngine(
+                self.config,
+                core_server=server,
+                usage_tracker=usage_tracker,
+                run_log=run_log,
+                external_mcp=session_manager.external_mcp,
+            )
+            # A job left `queued`/`running` by a previous process is `interrupted` from now on.
+            # This runs after `create_server`'s `recover_incomplete_operations`, so the killed
+            # run's partial writes are already one "Incomplete turn" commit when the record
+            # says the run was cut short - the record never disagrees with the worktree.
+            jobs.recover()
+            plugin_host = PluginHost(server, usage_tracker, server.context_sources, clock=self.clock, jobs=jobs)
             v1_app.include_router(plugin_host.router())
             app.mount("/", v1_app)  # the router already carries the /v1 prefix
         except ImportError:
@@ -325,6 +350,7 @@ class ServerRuntime:
         index.Index(self.config.vault, self.config.ai_exclude).sync()
         self._server, self._app = server, app
         self._plugin_host, self._session_manager = plugin_host, session_manager
+        self._jobs = jobs
 
     async def _start_lifecycle(self, stack: AsyncExitStack) -> None:
         """Start what must stop with the service, registered on `stack`."""
@@ -338,6 +364,10 @@ class ServerRuntime:
         if self._plugin_host is not None:
             stack.push_async_callback(self._plugin_host.stop)
             await self._plugin_host.start()
+            # After the plugins loaded, so their durable finish handlers are registered and a
+            # job interrupted by the previous process is reported to whoever now owns it.
+            if self._jobs is not None:
+                await self._jobs.start()
             self._plugin_host.report_startup()
 
     def _uvicorn_config(self) -> uvicorn.Config:

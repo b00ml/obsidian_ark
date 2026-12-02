@@ -183,6 +183,7 @@ obsidian dev:screenshot path="<tmp>.png"
 
 - `evals/run.py`：为每个用例建一个小 vault，起真实的 `ark serve`，用真实模型多轮对话，然后断言 SSE 工具调用、vault 文件、git 历史、记忆条目、`feedback.jsonl` 和用量文件，不断言回答措辞。用例：`ask`（引用来源、不写入）、`ark-protocol`（用户明确表态后才确认，摘录是用户原话）、`summarize`（总结段只加一次，再跑是替换）、`organize`（加链接、不擅自移动、内容保留）、`review-memory`（按用户反馈确认或删除，并记入 `feedback.jsonl`）、`extraction`（真实模型抽取：推断记忆带来源，用量被记录）。
 - `evals/loop.py`：把一条真实运行（`.ark/traces/<turn_id>.json`）升格成 `evals/cases/<id>.json`，再用二元 rubric 回归。设计、rubric 字段和归因表见 `docs/eval-loops.md`。`evals/cases/` 为空时门禁自动跳过。
+- `evals/gardener/`：园丁评测，**手动套件**（只在 `--only gardener` 时跑，不进 CI、不进 pre-push）。评测库是 `evals/gardener/fixture/` 里的真目录（布局与埋点见 `evals/gardener/vault.py`），五条必须项各一例、三种入口各至少一例；评分全部确定性（`evals/gardener/grades.py` 读作业报告与库内文件，不调评委模型）。需要真实模型，缺密钥按既有约定 `SKIP` 并退 0。详见 `docs/eval-loops.md` 的「手动套件：园丁评测」。
 
 ```bash
 python evals/gate.py                     # 门禁：两套用例，一个退出码（0 通过/跳过，1 失败，2 没跑起来）
@@ -239,12 +240,8 @@ python -m uv run --all-packages --group dev python evals/retrieval.py --vault <v
 
 创建符号链接需要权限（WinError 1314），相关用例用 `pytest.skip` 跳过：`test_path_guard.py`、`test_path_guard_hidden.py`、`test_review_fixes_low.py`。它们只在 CI 的 ubuntu 和 macos 上真正执行（`.github/workflows/test.yml`）。Windows 文件系统不区分大小写，`readonly` 的大小写测试在这里无论修复与否都通过，同样依赖 macOS 的 CI。
 
-## 本机已验证的基线失败（2026-11-30 复核）
+## 本机已验证的基线形态（2026-12-02 在 `a146099` 复核）
 
-下列三条在**未改动的干净基线上隔离复跑同样失败**（复核基线 `e6d152d`，与 Spec 3b 合并后的 `dce6c86` 表现一致），属本机环境形态而非回归。全量里再次出现时按既有失败对号入座，不要追查到当前改动头上；判定方法就是回到干净基线 isolated 复跑同一用例。
-
-- `packages/ark-article/tests/test_fetch.py::test_unreachable_site_fails_without_the_url_in_the_reason`——上游 502 与 locale 相关的断言形态。
-- `packages/ark-agent/tests/test_plugins_serve.py::test_plugin_security_and_current_markdown_validation`——MCP `Server returned an error response` 的状态码分歧（421 vs 502）。
-- `packages/ark-core/tests/test_inspect_cli.py::test_inspect_says_so_when_the_service_is_not_listening`——Windows `WSAEWOULDBLOCK` 连接拒绝形态。
-
-**另有一类非确定性失败**：`test_collect_background_transcription_serve.py` 的调度/重启用例在高负载下会时序超时（`time.monotonic` 断言），同一 commit 上时而全绿时而失败 1–2 条，隔离运行通过。判定方式同上：基线对照 + 隔离复跑。
+- 此前 2026-11-30 记录的三条本机失败（`test_unreachable_site_fails_without_the_url_in_the_reason`、`test_plugin_security_and_current_markdown_validation`、`test_inspect_says_so_when_the_service_is_not_listening`）均已恢复通过（3/3 绿），不再作为已知失败豁免。
+- **现行已知抖动（高负载 `-n 4` MCP 传输争用）**：单机跑全量 `-n 4`（尤其叠加其他并发进程时），偶发 `mcp.shared.exceptions.MCPError: Connection closed`（`jsonrpc_dispatcher.py`）或调度时序超时，成员每轮轮转（`test_concurrent_remembers_each_get_their_own_entry_and_commit`、`test_concurrent_writes_all_commit`、`test_collect_background_transcription_serve.py`、`test_simultaneous_executions_delete_one_snapshot_and_agree_on_what_happened`）。已在干净基线复现；判定方法为**隔离复跑该用例**，切勿在同一台机器上同时开两个全量 pytest 进程。
+- **分层门禁约定**：单票开发与单票合并只跑受影响测试文件 + `test_contract.py` + 静态检查（1–2 分钟）；全量 `pytest packages -n 4`（~10 分钟）只在整批合入与审查修复全部完成后的最终集成门禁跑一次。新 worktree 初始化统一执行 `python scripts/setup_worktree.py`（一次装齐 `.venv` 与 `ark-ui`/`ark-obsidian` 的 `node_modules`）。

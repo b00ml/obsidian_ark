@@ -70,6 +70,43 @@ BUTTON_CLASS_RES = [
     re.compile(r"createEl\(\s*['\"]button['\"][^)]*?class(?:Name)?:\s*['\"]([^'\"]+)['\"]", re.S),
 ]
 
+#: Plugin views (`plugins/*/view.js`) inline their stylesheet in `const VIEW_CSS = \`...\`;` and
+#: construct buttons through `btn('ark-...', ...)` or `el('button', 'ark-...', ...)`.
+PLUGIN_VIEW_CSS_RE = re.compile(r"const\s+VIEW_CSS\s*=\s*`([\s\S]*?)`")
+PLUGIN_BUTTON_CLASS_RE = re.compile(
+    r"""\b(?:btn\(|el\(\s*['"]button['"]\s*,)\s*['"]([^'"]+)['"]"""
+)
+PLUGIN_BARE_RULE_RE = re.compile(r"(?:^|[\n}])\s*(\.ark-[a-z0-9-]+)\s*\{([^}]*)\}")
+
+#: Pre-existing bare-class button rules in older plugin views, frozen as a ratchet: existing
+#: entries are grandfathered until those views are touched, while `gardener` and every future
+#: plugin view have zero exemptions and older views cannot add new bare-class button rules.
+LEGACY_PLUGIN_EXEMPT: dict[str, frozenset[str]] = {
+    "plugins/collect/view.js": frozenset({
+        ".ark-collect-btn",
+        ".ark-collect-btn-primary",
+        ".ark-collect-detail-action",
+        ".ark-collect-manage-btn",
+        ".ark-collect-side-chip",
+        ".ark-collect-side-link",
+        ".ark-collect-tab",
+        ".ark-collect-tag-remove",
+    }),
+    "plugins/tasks/view.js": frozenset({
+        ".ark-tasks-btn",
+        ".ark-tasks-btn-ghost",
+        ".ark-tasks-btn-primary",
+        ".ark-tasks-cal-day",
+        ".ark-tasks-cal-nav",
+        ".ark-tasks-card-title",
+        ".ark-tasks-check",
+        ".ark-tasks-dopen",
+        ".ark-tasks-fchip",
+        ".ark-tasks-flow-name",
+        ".ark-tasks-wtab",
+    }),
+}
+
 
 def _strip_comments(text: str) -> str:
     """Drop `/* ... */` so a commented-out rule never counts as a declaration."""
@@ -135,6 +172,43 @@ def button_classes() -> set[str]:
     return found
 
 
+def plugin_view_problems() -> tuple[list[str], int]:
+    """Check `plugins/*/view.js` inlined `VIEW_CSS` against the same button-cascade rule."""
+    problems: list[str] = []
+    checked = 0
+    plugins_dir = ROOT / "plugins"
+    if not plugins_dir.is_dir():
+        return problems, checked
+    for path in sorted(plugins_dir.glob("*/view.js")):
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        match = PLUGIN_VIEW_CSS_RE.search(text)
+        if not match:
+            continue
+        checked += 1
+        css = _strip_comments(match.group(1))
+        buttons: set[str] = set()
+        for bm in PLUGIN_BUTTON_CLASS_RE.finditer(text):
+            for token in bm.group(1).split():
+                if token.startswith("ark-"):
+                    buttons.add(f".{token}")
+        qualified = set(re.findall(r"button(\.ark-[a-z0-9-]+)", css))
+        bare: dict[str, set[str]] = {}
+        for rm in PLUGIN_BARE_RULE_RE.finditer(css):
+            cls, body = rm.group(1), rm.group(2)
+            props = {decl.split(":", 1)[0].strip().lower() for decl in body.split(";") if ":" in decl}
+            hit = props & SENSITIVE
+            if hit:
+                bare.setdefault(cls, set()).update(hit)
+        exempt = LEGACY_PLUGIN_EXEMPT.get(rel, frozenset())
+        for cls in sorted((buttons & bare.keys()) - qualified - exempt):
+            props = ", ".join(sorted(bare[cls]))
+            problems.append(
+                f"{rel} {cls}: bare-class rule declares {props} and no `button{cls}` restatement"
+            )
+    return problems, checked
+
+
 def main() -> int:
     css = shipped_css()
     if not css:
@@ -152,19 +226,22 @@ def main() -> int:
         props = ", ".join(sorted(rules[cls]))
         problems.append(f"{cls}: bare-class rule declares {props} and no `button{cls}` restatement")
 
+    plugin_problems, plugin_views_checked = plugin_view_problems()
+    problems.extend(plugin_problems)
+
     if problems:
         print("a <button> styled through a bare class loses to Obsidian's `button:not(.clickable-icon)`:")
         for problem in problems:
             print(f"  {problem}")
         print()
         print("fix: restate those properties on the element-qualified selector, place the rule")
-        print("after the panel-wide button reset in styles.css, and add the host-side style:")
+        print("after the panel-wide button reset in styles.css (or VIEW_CSS), and add the host-side style:")
         print("  button.ark-thing { height: 28px; min-height: 0; ... }")
         return 1
 
     print(
         f"button cascade ok ({len(buttons)} classes used on <button>, "
-        f"{len(rules)} bare-class rules checked)"
+        f"{len(rules)} bare-class rules checked, {plugin_views_checked} plugin views checked)"
     )
     return 0
 

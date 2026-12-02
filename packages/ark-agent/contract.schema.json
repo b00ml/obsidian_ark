@@ -731,6 +731,151 @@
           "title": "InlineRewriteUsage",
           "type": "object"
         },
+        "JobListResponse": {
+          "description": "GET /v1/jobs: every job in this vault, newest first - read straight from disk.",
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/components/schemas/JobRecord"
+              },
+              "title": "Data",
+              "type": "array"
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "title": "JobListResponse",
+          "type": "object"
+        },
+        "JobRecord": {
+          "description": "One background job, as `.ark/jobs/<id>.json` records it (ADR 0007).\n\nExactly the sixteen fields the record carries, and no others: this model is the record's\nwire shape, so a field added to the engine without a matching field here (or the reverse)\nis a contract change and fails both the OpenAPI snapshot and the byte comparison. `status`\nis `queued` / `running` / `succeeded` / `failed` / `interrupted` - the last one meaning the\nprocess running it died, so the run is gone but its input can be submitted again. `commit`\nis the single snapshot the whole run's writes landed as; `result` is the submitter's own\nstructured slot, null until a finish callback fills it; `exclude_tools` and `allow_tools`\nare what the submitter narrowed the job's tool table with - a deny-list and an allow-list\nrespectively - kept on the record because `rerun` rebuilds the job from here and a retry\nmust offer exactly the tools the original did. `allow_tools` is null for an ordinary job,\nwhich is not the same as an empty list: null means \"no allow-list\", `[]` means \"nothing\".",
+          "properties": {
+            "allow_tools": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Allow Tools"
+            },
+            "commit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Commit"
+            },
+            "created_at": {
+              "default": "",
+              "title": "Created At",
+              "type": "string"
+            },
+            "ended_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ended At"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            },
+            "exclude_tools": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Exclude Tools",
+              "type": "array"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "input": {
+              "title": "Input"
+            },
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "plugin": {
+              "title": "Plugin",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result"
+            },
+            "result_text": {
+              "default": "",
+              "title": "Result Text",
+              "type": "string"
+            },
+            "session_id": {
+              "default": "",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "started_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started At"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "usage": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "title": "Usage",
+              "type": "object"
+            }
+          },
+          "required": [
+            "id",
+            "plugin",
+            "kind",
+            "status"
+          ],
+          "title": "JobRecord",
+          "type": "object"
+        },
         "Message": {
           "description": "Chat message.",
           "properties": {
@@ -1831,6 +1976,89 @@
             }
           },
           "summary": "Inline Rewrite"
+        }
+      },
+      "/v1/jobs": {
+        "get": {
+          "description": "Every background job in this vault, newest first.\n\nRead straight from `.ark/jobs/*.json`, so what the panel shows and what the engine wrote\ncannot disagree, and a job left by a previous process is still listed. Read-only: there\nis no HTTP surface for submitting, rerunning or cancelling a job (ADR 0007) - a plugin\ndoes that through `ctx.jobs`.\n\n`limit` is a *count*, so it is bounded rather than trusted: `read_records(...)[:limit]`\nturns a negative value into \"everything but the last N\" (`-1` silently dropped the newest\njob, `-99` answered an empty list with a 200), which a caller would read as \"this vault\nhas no jobs\". Outside 1..500 is a 422 instead of a quietly wrong list, and the ceiling\nkeeps one poll from asking for an unbounded answer.",
+          "operationId": "list_jobs_v1_jobs_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "maximum": 500,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/JobListResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "List Jobs"
+        }
+      },
+      "/v1/jobs/{job_id}": {
+        "get": {
+          "description": "One background job record, or 404.\n\n`GET /v1/jobs` and this route are the only job surface, and they are on `/v1` only: per\nADR 0005 the external `/mcp` tool table carries no job tool.",
+          "operationId": "get_job_v1_jobs__job_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "job_id",
+              "required": true,
+              "schema": {
+                "title": "Job Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/JobRecord"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Get Job"
         }
       },
       "/v1/models": {
