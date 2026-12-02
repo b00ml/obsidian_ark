@@ -3,176 +3,193 @@
 // so the page follows the user's Obsidian theme; no gardener rules live in the shell's
 // styles.css (same contract as plugins/tasks/view.js and plugins/collect/view.js).
 //
-// Ticket 04's page: three ways to name the material (a directory, a tag, a hand-picked
-// list) plus an optional target note to merge into, a submit button, the job list with
-// status, and the parsed report. The deletion UI (ticket 05) and the plan/topic entries
-// (ticket 06) are deliberately absent - see the two seams marked below, which are labelled
-// rather than half-built.
-//
 // DESIGN.md §4 note: Obsidian's `button:not(.clickable-icon)` rule outranks a bare class,
 // so every rule that declares height/padding/background/border/color on a button is written
-// as `button.ark-gardener-…`. The literal px here are layout measures only (the 1px hairline
-// borders, the input's 160px floor, the 200px source-list cap, the 640px/240px container-query
-// breakpoints, the 2px focus ring), never a colour, size, radius or spacing - spacing is always a
-// --ark-space-* token, since DESIGN.md §2 allows no exception to the 4px grid.
+// as `.ark-gardener-view button.ark-gardener-…`. Every literal px here is a 4px-grid layout
+// measure (plus 1px hairline borders and the 2px focus ring); spacing always uses --ark-space-*.
 
 const VIEW_CSS = `
-.ark-gardener-view{display:flex;flex-direction:column;gap:var(--ark-space-3);color:var(--ark-text);font-size:var(--ark-text-base)}
-/* the view is its own query container: an Obsidian panel is not the window, so the report's
-   two-column layout keys off the panel's real width (the collect view's precedent) */
-.ark-gardener-view{container-type:inline-size}
-.ark-gardener-view :focus-visible{outline:2px solid var(--ark-accent)}
-/* author display values beat the UA [hidden] rule, so a hidden panel would render empty */
+.ark-gardener-view{container-type:inline-size;display:flex;flex-direction:column;gap:var(--ark-space-6);color:var(--ark-text);font-size:var(--ark-text-base)}
+.ark-gardener-view :focus-visible{outline:2px solid var(--ark-accent);outline-offset:1px}
 .ark-gardener-view [hidden]{display:none!important}
+.ark-gardener-view button{box-shadow:none}
 
 /* ------- header ------- */
-.ark-gardener-head{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-gardener-title{font-size:var(--ark-text-md);font-weight:600;margin:0}
-.ark-gardener-head-meta{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:0}
+.ark-gardener-head{display:flex;align-items:center;gap:var(--ark-space-3);flex-wrap:wrap}
+.ark-gardener-title{font-size:16px;font-weight:600;letter-spacing:-0.01em;margin:0;line-height:24px}
+.ark-gardener-folder{display:inline-flex;align-items:center;height:24px;padding:0 var(--ark-space-2);border-radius:var(--ark-radius-pill);background:var(--ark-bg-sunken);color:var(--ark-text-muted);font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);margin:0}
 .ark-gardener-spacer{flex:1}
+.ark-gardener-head-actions{display:flex;align-items:center;gap:var(--ark-space-2)}
 
-/* ------- the material panel: three entries, one at a time ------- */
-.ark-gardener-form{display:flex;flex-direction:column;gap:var(--ark-space-3);border:1px solid var(--ark-border);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken);padding:var(--ark-space-3)}
-.ark-gardener-entries{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
-button.ark-gardener-entry{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-sm);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
-button.ark-gardener-entry:hover{color:var(--ark-text);border-color:var(--ark-text-faint)}
-button.ark-gardener-entry-on{background:color-mix(in srgb,var(--ark-accent) 16%,transparent);border-color:var(--ark-accent);color:var(--ark-accent);font-weight:600}
+/* ------- shared button primitives (DESIGN.md §4) ------- */
+.ark-gardener-view button.ark-gardener-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--ark-space-1);height:32px;padding:0 var(--ark-space-3);border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);color:var(--ark-text);font-family:var(--ark-font);font-size:var(--ark-text-sm);font-weight:500;line-height:1;cursor:pointer;white-space:nowrap;transition:border-color var(--ark-motion),background-color var(--ark-motion),color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-btn:hover{border-color:var(--ark-text-faint);background:var(--ark-bg-sunken)}
+.ark-gardener-view button.ark-gardener-btn:disabled{opacity:.45;cursor:default}
+.ark-gardener-view button.ark-gardener-btn:disabled:hover{border-color:var(--ark-border);background:var(--ark-bg)}
 
-.ark-gardener-field{display:flex;flex-direction:column;gap:var(--ark-space-1)}
+.ark-gardener-view button.ark-gardener-run{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600}
+.ark-gardener-view button.ark-gardener-run:hover{background:color-mix(in srgb,var(--ark-accent) 88%,var(--ark-text));border-color:color-mix(in srgb,var(--ark-accent) 88%,var(--ark-text))}
+.ark-gardener-view button.ark-gardener-run:disabled:hover{background:var(--ark-accent);border-color:var(--ark-accent)}
+
+.ark-gardener-view button.ark-gardener-ghost{border-color:transparent;background:transparent;color:var(--ark-text-muted)}
+.ark-gardener-view button.ark-gardener-ghost:hover{border-color:transparent;background:var(--ark-bg-sunken);color:var(--ark-text)}
+
+.ark-gardener-view button.ark-gardener-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:1px solid transparent;border-radius:var(--ark-radius);background:transparent;color:var(--ark-text-muted);cursor:pointer;transition:background-color var(--ark-motion),color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-icon-btn:hover{background:var(--ark-bg-sunken);color:var(--ark-text)}
+
+.ark-gardener-view button.ark-gardener-btn-lg{height:36px;padding:0 var(--ark-space-4);font-size:var(--ark-text-base)}
+
+/* ------- focused single-mode composer (one bordered box, zero nested cards) ------- */
+.ark-gardener-form{display:flex;flex-direction:column;gap:var(--ark-space-4);padding:var(--ark-space-4);border:1px solid var(--ark-border-soft);border-radius:var(--ark-radius-lg);background:var(--ark-bg-sunken)}
+.ark-gardener-composer-top{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-3);flex-wrap:wrap}
+
+.ark-gardener-mode-tabs{display:inline-flex;align-items:center;gap:var(--ark-space-4)}
+.ark-gardener-view button.ark-gardener-mode-tab{position:relative;height:28px;padding:0;border:0;border-radius:0;background:transparent;color:var(--ark-text-muted);font-family:var(--ark-font);font-size:var(--ark-text-base);font-weight:500;cursor:pointer;transition:color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-mode-tab:hover{color:var(--ark-text)}
+.ark-gardener-view button.ark-gardener-mode-tab.active{color:var(--ark-text);font-weight:600}
+.ark-gardener-view button.ark-gardener-mode-tab.active::after{content:"";position:absolute;left:0;right:0;bottom:-4px;height:2px;background:var(--ark-accent);border-radius:2px}
+
+.ark-gardener-entries{display:inline-flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
+.ark-gardener-view button.ark-gardener-entry{height:28px;padding:0 var(--ark-space-3);border:1px solid transparent;border-radius:var(--ark-radius-pill);background:transparent;color:var(--ark-text-muted);font-family:var(--ark-font);font-size:var(--ark-text-sm);font-weight:500;cursor:pointer;transition:background-color var(--ark-motion),color var(--ark-motion),border-color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-entry:hover{color:var(--ark-text);background:color-mix(in srgb,var(--ark-text) 5%,transparent)}
+.ark-gardener-view button.ark-gardener-entry-on{background:var(--ark-bg);border-color:var(--ark-border);color:var(--ark-accent);font-weight:600}
+
+.ark-gardener-compose-body{display:flex;flex-direction:column;gap:var(--ark-space-3)}
+.ark-gardener-field{display:flex;flex-direction:column;gap:var(--ark-space-2)}
 .ark-gardener-row{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-gardener-label{color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
-/* layout exemption: a text field needs a floor wide enough to read a vault path in */
-.ark-gardener-input{flex:1;min-width:160px;background:var(--ark-bg);color:var(--ark-text);border:1px solid var(--ark-border);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-2);font:inherit;font-size:var(--ark-text-sm)}
-.ark-gardener-input:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 22%,transparent)}
+.ark-gardener-input{flex:1;min-width:160px;height:36px;padding:0 var(--ark-space-3);border:1px solid var(--ark-border);border-radius:var(--ark-radius);background:var(--ark-bg);color:var(--ark-text);font-family:var(--ark-font);font-size:var(--ark-text-base);transition:border-color var(--ark-motion)}
+.ark-gardener-input:focus{outline:none;border-color:var(--ark-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ark-accent) 20%,transparent)}
 .ark-gardener-input::placeholder{color:var(--ark-text-faint)}
-.ark-gardener-hint{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
-.ark-gardener-hint code{font-family:var(--ark-font-mono);color:var(--ark-text-muted)}
+.ark-gardener-input-sm{height:32px;font-size:var(--ark-text-sm)}
 
-/* the hand-picked list / a cluster's candidate list: one row per note, checkbox + path.
-   No border and no fill: DESIGN.md §1, 禁止盒子里套盒子. The material form around this list is
-   already the region's one card, and the plan section groups by whitespace (§147). Padding stays
-   because the scroll region needs its rows off the scrollbar; it is the only thing left to keep. */
-.ark-gardener-sources{display:flex;flex-direction:column;gap:var(--ark-space-1);max-height:200px;overflow-y:auto;padding:var(--ark-space-1) 0}
-.ark-gardener-source{display:flex;align-items:center;gap:var(--ark-space-2);padding:var(--ark-space-1) 0;min-width:0}
-.ark-gardener-source input{flex:none;margin:0;accent-color:var(--ark-accent)}
-.ark-gardener-source-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ark-gardener-source-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* DESIGN.md §4: every rule below that declares a property Obsidian's own
-   button:not(.clickable-icon) rule also declares must be written on the element-qualified
-   selector, or the host wins and the control renders at its 30px, off-grid height.
-   check_button_cascade.py does not scan plugins/, so this is by hand. */
-button.ark-gardener-source-pick{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--ark-space-2);border:0;background:none;color:inherit;font:inherit;text-align:left;padding:0;cursor:pointer}
-button.ark-gardener-source-pick:hover .ark-gardener-source-title{color:var(--ark-accent)}
-.ark-gardener-empty{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
+.ark-gardener-compose-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-3);flex-wrap:wrap}
+.ark-gardener-view button.ark-gardener-link-toggle{display:inline-flex;align-items:center;gap:var(--ark-space-1);height:24px;padding:0;border:0;background:transparent;color:var(--ark-text-muted);font-family:var(--ark-font);font-size:var(--ark-text-sm);cursor:pointer;transition:color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-link-toggle:hover{color:var(--ark-accent)}
+.ark-gardener-merge-label{font-size:var(--ark-text-sm);color:var(--ark-text-muted);white-space:nowrap}
 
-.ark-gardener-actions{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
-button.ark-gardener-btn{border:1px solid var(--ark-border);background:var(--ark-bg);color:var(--ark-text);border-radius:var(--ark-radius);padding:var(--ark-space-1) var(--ark-space-3);font-size:var(--ark-text-base);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),background-color var(--ark-motion),color var(--ark-motion)}
-button.ark-gardener-btn:hover{border-color:var(--ark-text-faint)}
-button.ark-gardener-btn:disabled{opacity:.6;cursor:default}
-button.ark-gardener-btn:disabled:hover{border-color:var(--ark-border)}
-button.ark-gardener-run{background:var(--ark-accent);border-color:var(--ark-accent);color:var(--ark-accent-text);font-weight:600;white-space:nowrap}
-button.ark-gardener-run:hover{background:color-mix(in srgb,var(--ark-accent) 85%,var(--ark-text))}
-button.ark-gardener-ghost{background:transparent;border-color:transparent;color:var(--ark-text-muted)}
-button.ark-gardener-ghost:hover{color:var(--ark-text);border-color:var(--ark-border)}
+/* candidate & cluster note list: no border, no fill (DESIGN.md §1) */
+.ark-gardener-count-meta{font-size:var(--ark-text-xs);color:var(--ark-text-faint);font-family:var(--ark-font-mono)}
+.ark-gardener-sources{display:flex;flex-direction:column;gap:var(--ark-space-1);max-height:192px;overflow-y:auto;padding:var(--ark-space-1) 0}
+.ark-gardener-source{display:flex;align-items:center;gap:var(--ark-space-2);min-height:32px;padding:var(--ark-space-1) var(--ark-space-2);border-radius:var(--ark-radius-sm);min-width:0;transition:background-color var(--ark-motion)}
+.ark-gardener-source:hover{background:color-mix(in srgb,var(--ark-text) 4%,transparent)}
+.ark-gardener-source input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--ark-accent);cursor:pointer}
+.ark-gardener-source-label{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--ark-space-2);cursor:pointer}
+.ark-gardener-source-title{font-size:var(--ark-text-sm);color:var(--ark-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ark-gardener-source-path{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ark-gardener-view button.ark-gardener-source-pick{flex:none;height:24px;padding:0 var(--ark-space-2);border:0;border-radius:var(--ark-radius-sm);background:transparent;color:var(--ark-text-muted);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;opacity:0;pointer-events:none;transition:opacity var(--ark-motion),color var(--ark-motion)}
+.ark-gardener-source:hover button.ark-gardener-source-pick,.ark-gardener-source:focus-within button.ark-gardener-source-pick{opacity:1;pointer-events:auto}
+.ark-gardener-view button.ark-gardener-source-pick:hover{color:var(--ark-accent)}
 
-/* feedback lines: the problem is the server's own reason, kept visible */
 .ark-gardener-problem{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm)}
 .ark-gardener-problem:empty{display:none}
 
-/* ------- job list ------- */
+/* ------- master-detail workbench ------- */
+.ark-gardener-workbench{display:flex;flex-direction:column;gap:var(--ark-space-6);min-width:0}
+@container (min-width:680px){
+  .ark-gardener-workbench{display:grid;grid-template-columns:minmax(264px,308px) minmax(0,1fr);gap:var(--ark-space-8);align-items:start}
+  .ark-gardener-rail{position:sticky;top:0;padding-right:var(--ark-space-6);border-right:1px solid var(--ark-border-soft)}
+}
+
+/* ------- left rail: jobs queue ------- */
+.ark-gardener-rail{display:flex;flex-direction:column;gap:var(--ark-space-3);min-width:0}
+.ark-gardener-jobs-head{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-2)}
+.ark-gardener-subtitle{margin:0;font-size:var(--ark-text-xs);font-weight:600;letter-spacing:0.04em;color:var(--ark-text-faint)}
+.ark-gardener-filters{display:inline-flex;align-items:center;gap:var(--ark-space-1)}
+.ark-gardener-view button.ark-gardener-filter{height:24px;padding:0 var(--ark-space-2);border:0;border-radius:var(--ark-radius-sm);background:transparent;color:var(--ark-text-faint);font-family:var(--ark-font);font-size:var(--ark-text-xs);font-weight:500;cursor:pointer;transition:color var(--ark-motion),background-color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-filter:hover{color:var(--ark-text)}
+.ark-gardener-view button.ark-gardener-filter.active{background:var(--ark-bg-sunken);color:var(--ark-text);font-weight:600}
+
 .ark-gardener-jobs{display:flex;flex-direction:column;gap:var(--ark-space-1)}
-.ark-gardener-jobs-head{display:flex;align-items:center;gap:var(--ark-space-2)}
-.ark-gardener-subtitle{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text-muted)}
-button.ark-gardener-job{display:flex;align-items:center;gap:var(--ark-space-2);width:100%;border:1px solid transparent;border-radius:var(--ark-radius);background:none;color:inherit;font:inherit;text-align:left;padding:var(--ark-space-1) var(--ark-space-2);cursor:pointer;transition:background-color var(--ark-motion),border-color var(--ark-motion)}
-button.ark-gardener-job:hover{background:var(--ark-bg-sunken)}
-button.ark-gardener-job-on{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
-.ark-gardener-job-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--ark-space-1)}
-.ark-gardener-job-title{color:var(--ark-text);font-size:var(--ark-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ark-gardener-job-sub{color:var(--ark-text-faint);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ark-gardener-status{flex:none;font-size:var(--ark-text-xs);font-weight:600;white-space:nowrap}
+.ark-gardener-job-row{display:flex;flex-direction:column;border:1px solid transparent;border-radius:var(--ark-radius);transition:background-color var(--ark-motion),border-color var(--ark-motion)}
+.ark-gardener-job-row:hover{background:var(--ark-bg-sunken)}
+.ark-gardener-job-row.active{background:var(--ark-bg-sunken);border-color:var(--ark-border)}
+
+.ark-gardener-view button.ark-gardener-job{display:flex;flex-direction:column;align-items:stretch;gap:var(--ark-space-1);width:100%;height:auto;min-height:52px;padding:var(--ark-space-3);border:0;border-radius:var(--ark-radius);background:transparent;color:inherit;font-family:var(--ark-font);text-align:left;cursor:pointer}
+.ark-gardener-job-top{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-2);min-width:0}
+.ark-gardener-job-title{flex:1;min-width:0;font-size:var(--ark-text-base);font-weight:500;line-height:1.4;color:var(--ark-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-gardener-job-on .ark-gardener-job-title{font-weight:600}
+.ark-gardener-job-sub{display:flex;align-items:center;gap:var(--ark-space-2);font-size:var(--ark-text-xs);line-height:1.4;color:var(--ark-text-faint);font-family:var(--ark-font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-gardener-job-kind{font-family:var(--ark-font);color:var(--ark-text-muted)}
+
+.ark-gardener-job-error-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-2);padding:0 var(--ark-space-3) var(--ark-space-3)}
+.ark-gardener-job-reason{flex:1;min-width:0;font-size:var(--ark-text-xs);color:var(--ark-danger);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ark-gardener-view button.ark-gardener-rerun{flex:none;height:24px;padding:0 var(--ark-space-2);border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);background:var(--ark-bg);color:var(--ark-text-muted);font-family:var(--ark-font);font-size:var(--ark-text-xs);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-rerun:hover{border-color:var(--ark-accent);color:var(--ark-accent)}
+.ark-gardener-view button.ark-gardener-rerun:disabled{opacity:.45;cursor:default}
+.ark-gardener-view button.ark-gardener-rerun:disabled:hover{border-color:var(--ark-border);color:var(--ark-text-muted)}
+
+.ark-gardener-status{display:inline-flex;align-items:center;gap:var(--ark-space-1);flex:none;font-size:var(--ark-text-xs);font-weight:500;white-space:nowrap}
 .ark-gardener-status-queued,.ark-gardener-status-running{color:var(--ark-warn)}
 .ark-gardener-status-succeeded{color:var(--ark-ok)}
 .ark-gardener-status-failed,.ark-gardener-status-interrupted{color:var(--ark-danger)}
 
-/* ------- the report ------- */
-.ark-gardener-report{display:flex;flex-direction:column;gap:var(--ark-space-3)}
-.ark-gardener-report-head{display:flex;align-items:baseline;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-gardener-report-title{font-size:var(--ark-text-sm);font-weight:600;margin:0}
-.ark-gardener-report-meta{color:var(--ark-text-faint);font-size:var(--ark-text-xs);margin:0;font-family:var(--ark-font-mono)}
-.ark-gardener-group{display:flex;flex-direction:column;gap:var(--ark-space-1)}
-.ark-gardener-group-head{color:var(--ark-text-muted);font-size:var(--ark-text-xs);font-weight:600;margin:0}
-.ark-gardener-note{display:flex;flex-direction:column;gap:var(--ark-space-1);padding:var(--ark-space-2) 0;min-width:0}
-button.ark-gardener-note-path{border:0;background:none;color:var(--ark-accent);font:inherit;font-family:var(--ark-font-mono);font-size:var(--ark-text-sm);text-align:left;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
-button.ark-gardener-note-path:hover{text-decoration:underline}
-.ark-gardener-note-sources{display:flex;flex-wrap:wrap;gap:var(--ark-space-1)}
-button.ark-gardener-src{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
-button.ark-gardener-src:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
-.ark-gardener-invalid{margin:0;color:var(--ark-warn);font-size:var(--ark-text-sm)}
-.ark-gardener-raw{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm);white-space:pre-wrap;word-break:break-word}
-.ark-gardener-failed{margin:0;color:var(--ark-danger);font-size:var(--ark-text-sm);white-space:pre-wrap;word-break:break-word}
-.ark-gardener-progress{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
+/* ------- right pane: unified inspector (document, not a card) ------- */
+.ark-gardener-detail{display:flex;flex-direction:column;gap:var(--ark-space-6);min-width:0}
+.ark-gardener-detail-head{display:flex;flex-direction:column;gap:var(--ark-space-2);padding-bottom:var(--ark-space-4);border-bottom:1px solid var(--ark-border-soft)}
+.ark-gardener-detail-title-row{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-3);flex-wrap:wrap}
+.ark-gardener-detail-title{margin:0;font-size:16px;font-weight:600;line-height:1.4;color:var(--ark-text);word-break:break-word}
+.ark-gardener-detail-meta{display:flex;align-items:center;gap:var(--ark-space-3);flex-wrap:wrap;font-size:var(--ark-text-xs);color:var(--ark-text-muted);font-family:var(--ark-font-mono)}
 
-/* ------- ticket 05: the deletion suggestions ------- */
-.ark-gardener-invalid-report{display:flex;flex-direction:column;gap:var(--ark-space-2)}
-.ark-gardener-deletions{display:flex;flex-direction:column;gap:var(--ark-space-2)}
-.ark-gardener-deletion{display:flex;align-items:flex-start;gap:var(--ark-space-2);padding:var(--ark-space-2) 0;min-width:0}
-/* the checkbox is a primary decision, never a hover-only secondary action (DESIGN.md §3) */
-.ark-gardener-deletion input{flex:none;margin:0;accent-color:var(--ark-accent)}
+.ark-gardener-report,.ark-gardener-plan{display:flex;flex-direction:column;gap:var(--ark-space-6);min-width:0}
+.ark-gardener-block{display:flex;flex-direction:column;gap:var(--ark-space-3);min-width:0}
+.ark-gardener-block-head{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-2)}
+.ark-gardener-group-head{margin:0;font-size:var(--ark-text-sm);font-weight:600;color:var(--ark-text-muted)}
+
+.ark-gardener-note-list{display:flex;flex-direction:column;gap:var(--ark-space-4)}
+.ark-gardener-note{display:flex;flex-direction:column;gap:var(--ark-space-2);min-width:0}
+.ark-gardener-note-head{display:flex;align-items:center;gap:var(--ark-space-2);min-width:0}
+.ark-gardener-note-tag{flex:none;padding:0 var(--ark-space-2);height:20px;line-height:20px;border-radius:var(--ark-radius-sm);background:var(--ark-bg-sunken);color:var(--ark-text-muted);font-size:var(--ark-text-xs);font-weight:600}
+.ark-gardener-view button.ark-gardener-note-path{height:auto;padding:0;border:0;background:transparent;color:var(--ark-accent);font-family:var(--ark-font-mono);font-size:var(--ark-text-base);font-weight:500;text-align:left;cursor:pointer;word-break:break-all}
+.ark-gardener-view button.ark-gardener-note-path:hover{text-decoration:underline}
+
+.ark-gardener-note-sources{display:flex;flex-wrap:wrap;gap:var(--ark-space-2);padding-left:var(--ark-space-1)}
+.ark-gardener-view button.ark-gardener-src{height:24px;padding:0 var(--ark-space-2);border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);background:transparent;color:var(--ark-text-muted);font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-src:hover{border-color:var(--ark-accent);color:var(--ark-accent)}
+
+/* ------- deletions (ticket 05) ------- */
+.ark-gardener-invalid-report{display:flex;flex-direction:column;gap:var(--ark-space-3)}
+.ark-gardener-deletions{display:flex;flex-direction:column;gap:var(--ark-space-3);padding-top:var(--ark-space-4);border-top:1px solid var(--ark-border-soft)}
+.ark-gardener-deletion-list{display:flex;flex-direction:column;gap:var(--ark-space-3)}
+.ark-gardener-deletion{display:flex;align-items:flex-start;gap:var(--ark-space-3);padding:var(--ark-space-2) 0;min-width:0}
+.ark-gardener-deletion input{flex:none;width:16px;height:16px;margin:4px 0 0;accent-color:var(--ark-accent);cursor:pointer}
 .ark-gardener-deletion-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--ark-space-1)}
-.ark-gardener-deletion-reason{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-xs)}
-/* DESIGN.md §4: these declare border/background/color/padding, so every one is element-qualified
-   - the host's button:not(.clickable-icon) rule outranks a bare class. check_button_cascade.py
-   does not scan plugins/, so this is by hand. */
-button.ark-gardener-absorber{border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font-mono);cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:border-color var(--ark-motion),color var(--ark-motion)}
-button.ark-gardener-absorber:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
-/* The execute button reuses the ordinary button fill on purpose: DESIGN.md §2 keeps red for
-   status only, and the invalid-report line and the failure line already spend the warn/danger
-   slots on this page. The decision is made deliberate by the checkbox, not by colouring a button. */
-.ark-gardener-outcome{flex:none;font-size:var(--ark-text-xs);font-weight:600;color:var(--ark-text-muted);font-family:var(--ark-font-mono)}
+.ark-gardener-deletion-top{display:flex;align-items:center;gap:var(--ark-space-2);flex-wrap:wrap}
+.ark-gardener-view button.ark-gardener-absorber{height:24px;padding:0 var(--ark-space-2);border:1px solid var(--ark-border);border-radius:var(--ark-radius-pill);background:var(--ark-bg-sunken);color:var(--ark-text-muted);font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:border-color var(--ark-motion),color var(--ark-motion)}
+.ark-gardener-view button.ark-gardener-absorber:hover{border-color:var(--ark-accent);color:var(--ark-accent)}
+.ark-gardener-deletion-reason{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm);line-height:1.55}
+.ark-gardener-outcome{flex:none;height:24px;line-height:24px;padding:0 var(--ark-space-2);border-radius:var(--ark-radius-sm);background:var(--ark-bg-sunken);color:var(--ark-text-muted);font-size:var(--ark-text-xs);font-weight:600;font-family:var(--ark-font-mono)}
+.ark-gardener-outcome.deleted{color:var(--ark-ok)}
+.ark-gardener-actions{display:flex;align-items:center;justify-content:space-between;gap:var(--ark-space-3);padding-top:var(--ark-space-3);flex-wrap:wrap}
+.ark-gardener-decision-summary{font-size:var(--ark-text-sm);color:var(--ark-text-muted)}
 
-@container (min-width:640px){
-  .ark-gardener-report-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--ark-space-4);align-items:start}
-}
+/* ------- plan clusters (ticket 06) ------- */
+.ark-gardener-clusters{display:flex;flex-direction:column;gap:var(--ark-space-6)}
+.ark-gardener-cluster{display:flex;flex-direction:column;gap:var(--ark-space-3);padding-top:var(--ark-space-4);border-top:1px solid var(--ark-border-soft);min-width:0}
+.ark-gardener-cluster:first-child{padding-top:0;border-top:0}
+.ark-gardener-cluster-head{display:flex;align-items:baseline;gap:var(--ark-space-2)}
+.ark-gardener-cluster-idx{font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);font-weight:600;color:var(--ark-accent);flex:none}
+.ark-gardener-cluster-name{margin:0;font-size:var(--ark-text-md);font-weight:600;color:var(--ark-text);line-height:1.4}
+.ark-gardener-cluster-count{margin-left:auto;font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);color:var(--ark-text-faint);flex:none}
+.ark-gardener-cluster-desc{margin:0;font-size:var(--ark-text-base);color:var(--ark-text-muted);line-height:1.6}
+.ark-gardener-cluster-add-row{display:flex;align-items:center;gap:var(--ark-space-2);max-width:440px}
+.ark-gardener-cluster-actions{display:flex;align-items:center;gap:var(--ark-space-2);padding-top:var(--ark-space-1);flex-wrap:wrap}
 
-/* ------- ticket 07: usage per row, the failure reason, and 重跑 ------- */
-/* One row = the job button plus whatever actions it owns; the button keeps its own rule above,
-   so the row only gains a flex context (the wrapper is not a card: no border, no background). */
-.ark-gardener-job-row{display:flex;align-items:center;gap:var(--ark-space-1)}
-.ark-gardener-job-row>button.ark-gardener-job{flex:1;min-width:0}
-.ark-gardener-job-reason{color:var(--ark-danger);font-size:var(--ark-text-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* DESIGN.md §3 would hide a row-level secondary action until hover. This one stays visible on
-   purpose: it is the only recovery affordance a broken row has, and a user who has just been
-   told a run failed must be able to see how to retry it. It is styled quiet instead. */
-button.ark-gardener-rerun{flex:none;border:1px solid var(--ark-border);background:transparent;color:var(--ark-text-muted);border-radius:var(--ark-radius-pill);padding:0 var(--ark-space-2);font-size:var(--ark-text-xs);font-family:var(--ark-font);cursor:pointer;transition:border-color var(--ark-motion),color var(--ark-motion)}
-button.ark-gardener-rerun:hover{color:var(--ark-accent);border-color:var(--ark-accent)}
-button.ark-gardener-rerun:disabled{opacity:.6;cursor:default}
-button.ark-gardener-rerun:disabled:hover{color:var(--ark-text-muted);border-color:var(--ark-border)}
+/* ------- special states ------- */
+.ark-gardener-invalid{margin:0;color:var(--ark-warn);font-size:var(--ark-text-base);font-weight:600}
+.ark-gardener-raw{margin:0;padding:var(--ark-space-3);border-radius:var(--ark-radius);background:var(--ark-bg-sunken);color:var(--ark-text-muted);font-family:var(--ark-font-mono);font-size:var(--ark-text-xs);white-space:pre-wrap;word-break:break-word;line-height:1.6}
+.ark-gardener-failed{margin:0;color:var(--ark-danger);font-size:var(--ark-text-base)}
+.ark-gardener-progress{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-base)}
+.ark-gardener-empty{margin:0;padding:var(--ark-space-2) 0;color:var(--ark-text-faint);font-size:var(--ark-text-sm)}
+.ark-gardener-hint{margin:0;color:var(--ark-text-faint);font-size:var(--ark-text-xs)}
 
-/* ------- ticket 06: the plan section -------
-   No new bordered box: the plan section groups by whitespace and type weight (DESIGN.md §1). A
-   cluster's note list reuses .ark-gardener-sources, which is a scroll region with no border and no
-   fill - the box lives on the enclosing card, never on the list (see the rule at its definition).
-   The add-note row reuses .ark-gardener-input, so nothing here invents a control. */
-.ark-gardener-plan{display:flex;flex-direction:column;gap:var(--ark-space-2)}
-.ark-gardener-plan-head{display:flex;align-items:baseline;gap:var(--ark-space-2);flex-wrap:wrap}
-.ark-gardener-clusters{display:flex;flex-direction:column;gap:var(--ark-space-3)}
-.ark-gardener-cluster{display:flex;flex-direction:column;gap:var(--ark-space-1);min-width:0}
-.ark-gardener-cluster-name{font-size:var(--ark-text-sm);font-weight:600;margin:0;color:var(--ark-text)}
-.ark-gardener-cluster-desc{margin:0;color:var(--ark-text-muted);font-size:var(--ark-text-sm)}
-.ark-gardener-cluster-actions{display:flex;align-items:center;gap:var(--ark-space-1);flex-wrap:wrap}
-
-/* DESIGN.md §3: prefers-reduced-motion 下全部取消. Every transition above names its property, so
-   this one block cancels the lot; the host's own animations are outside this rule but inside the
-   media query, which is why the selector is the view root and everything under it. */
 @media (prefers-reduced-motion: reduce){
-  .ark-gardener-view,.ark-gardener-view *{transition:none}
+  .ark-gardener-view,.ark-gardener-view *{transition:none;animation:none}
 }
 `;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
-// The exact sentence the spec pins for a report that could not be parsed. It is a constant
-// rather than an inline string so the invalid branch and any test read the same one text.
+// The exact sentence the spec pins for a report that could not be parsed.
 const INVALID_SENTENCE = '报告格式无效，删除建议不可执行';
 
 const STATUS_TEXT = {
@@ -183,8 +200,6 @@ const STATUS_TEXT = {
   interrupted: '已中断',
 };
 
-// The three entries, in the ticket's order. `plan`/topic entries are ticket 06's and are
-// intentionally absent: a half-built entry would be worse than a missing one.
 const ENTRIES = [
   { key: 'folder', label: '目录' },
   { key: 'tag', label: '标签' },
@@ -204,25 +219,31 @@ function btn(className, text) {
   return node;
 }
 
+function statusBadge(status) {
+  const badge = el('span', `ark-gardener-status ark-gardener-status-${status}`);
+  badge.innerHTML = '<svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3" fill="currentColor"/></svg>';
+  badge.append(document.createTextNode(STATUS_TEXT[status] || status));
+  return badge;
+}
+
 /** One job's material as a readable line: the folder, the tag, or how many notes were picked. */
 function materialLine(job) {
+  if (job.kind === 'plan') return job.scope === 'topic' ? `主题 · ${job.text || '—'}` : '全库规划';
   if (job.entry === 'folder') return `目录 ${job.material || '—'}`;
   if (job.entry === 'tag') return `标签 ${job.material || '—'}`;
   if (job.entry === 'paths') return `手动多选 ${job.source_count} 篇`;
-  if (job.kind === 'plan') return job.scope === 'topic' ? '主题规划' : '全库规划';
   return '整理';
 }
 
 /** The subject line: what to sort, or which note it was merged into. */
 function jobSubject(job) {
+  if (job.kind === 'plan') return job.scope === 'topic' ? `主题规划：${job.text || '—'}` : '全库规划';
   if (job.target) return `并入 ${job.target}`;
   const created = job.report && Array.isArray(job.report.created) ? job.report.created : [];
   if (created.length === 1) return created[0].path;
   if (created.length > 1) return `${created.length} 篇成熟笔记`;
   return materialLine(job);
 }
-
-/* --------------------------------------------------- ticket 07: usage and 重跑 -- */
 
 /** One job's model spend, as the record carries it (`{input, output}`). Zero is a real answer. */
 function usageLine(job) {
@@ -250,9 +271,6 @@ function canRerun(job) {
 }
 
 export function setup(ctx) {
-  // What a routed notification asked this page to open (`ark://plugin/gardener/workbench?job=<id>`,
-  // routed by the shell). It lives on the view rather than in the mount closure because the shell
-  // may reveal before or after the mount: before, `load()` consumes it; after, `onReveal` does.
   let revealTarget = null;
 
   const view = {
@@ -264,7 +282,6 @@ export function setup(ctx) {
       if (view.onReveal) view.onReveal(target.job);
     },
 
-    /** Set by `mount` while mounted, cleared on unmount; null when nothing is on screen. */
     onReveal: null,
 
     mount(container) {
@@ -275,38 +292,45 @@ export function setup(ctx) {
       let disposed = false;
       let jobs = [];
       let folder = '整理/';
-      let entry = 'folder';
-      let picked = null;          // the selected job id whose report (or plan) is open
-      let candidates = [];        // the hand-picked list's rows, from the notes endpoint
+      let composerOpen = true;
+      let mode = 'synthesize';      // 'synthesize' | 'plan'
+      let entry = 'folder';         // 'folder' | 'tag' | 'paths'
+      let mergeOpen = false;
+      let jobFilter = 'all';        // 'all' | 'synthesize' | 'plan'
+      let picked = null;
+      let candidates = [];
+      let candidateFilter = '';
       let pollTimer = null;
-      const chosen = new Set();   // paths ticked in the manual multi-select
-      // Ticket 06's cluster edits, keyed by `<plan job id>:<cluster index>`: the paths the user
-      // unticked and the paths they added. Kept here rather than in the DOM so a poll re-render
-      // cannot silently undo an edit - the plan record is immutable, the user's decision is not.
-      const clusterDrops = new Map();   // key -> Set of dropped paths
-      const clusterAdds = new Map();    // key -> array of added paths
-      const discarded = new Set();      // keys the user threw away
-      // Ticket 05's deletion ticks, keyed by `<job id>` -> Set of ticked paths. Kept here for the
-      // same reason as the cluster edits above, and more urgently: 删除始终是我的决定 (story 34),
-      // so a poll repaint that silently cleared a tick would put a real deletion one click away
-      // from a decision the user had already made. `executed` jobs drop their key (the rows become
-      // facts, and the outcome text replaces the checkboxes).
+      const chosen = new Set();
+      const clusterDrops = new Map();
+      const clusterAdds = new Map();
+      const discarded = new Set();
       const tickedDeletions = new Map();
-      // A half-typed path in a cluster's "补充一篇笔记的路径" field. The field is rebuilt by every
-      // `renderPlan()`, so its value would otherwise be lost when a poll lands mid-typing.
-      const clusterDrafts = new Map();  // key -> the text the user has typed but not submitted
+      const clusterDrafts = new Map();
 
       /* --------------------------------------------------------------- header -- */
-      const head = el('div', 'ark-gardener-head');
+      const head = el('header', 'ark-gardener-head');
       const heading = el('h2', 'ark-gardener-title', '知识园丁');
-      const folderNote = el('p', 'ark-gardener-head-meta ark-gardener-folder');
+      const folderNote = el('p', 'ark-gardener-folder');
       const spacer = el('span', 'ark-gardener-spacer');
-      const refresh = btn('ark-gardener-btn ark-gardener-ghost', '⟳');
+      const headActions = el('div', 'ark-gardener-head-actions');
+      const toggleComposer = btn('ark-gardener-btn ark-gardener-ghost ark-gardener-compose-toggle', '收起发起栏');
+      const refresh = btn('ark-gardener-icon-btn ark-gardener-refresh', '⟳');
       refresh.title = '刷新作业列表';
-      head.append(heading, folderNote, spacer, refresh);
+      refresh.setAttribute('aria-label', '刷新作业列表');
+      headActions.append(toggleComposer, refresh);
+      head.append(heading, folderNote, spacer, headActions);
 
-      /* ----------------------------------------------------------- the form -- */
-      const form = el('div', 'ark-gardener-form');
+      /* ---------------------------------------------------- single-mode form -- */
+      const form = el('section', 'ark-gardener-form');
+      const composerTop = el('div', 'ark-gardener-composer-top');
+      const modeTabs = el('div', 'ark-gardener-mode-tabs');
+      const synTab = btn('ark-gardener-mode-tab', '直接整理');
+      synTab.dataset.mode = 'synthesize';
+      const planTab = btn('ark-gardener-mode-tab', '智能规划');
+      planTab.dataset.mode = 'plan';
+      modeTabs.append(synTab, planTab);
+
       const entries = el('div', 'ark-gardener-entries');
       const entryButtons = {};
       for (const item of ENTRIES) {
@@ -316,133 +340,150 @@ export function setup(ctx) {
         entryButtons[item.key] = button;
         entries.append(button);
       }
+      composerTop.append(modeTabs, entries);
 
-      // directory panel
+      const composeBody = el('div', 'ark-gardener-compose-body');
+
+      // Synthesize: folder panel
       const folderPanel = el('div', 'ark-gardener-field');
       const folderRow = el('div', 'ark-gardener-row');
-      const folderLabel = el('label', 'ark-gardener-label', '整理哪个目录');
       const folderInput = el('input', 'ark-gardener-input');
       folderInput.type = 'text';
-      folderInput.placeholder = '笔记';
-      folderLabel.htmlFor = 'ark-gardener-folder';
       folderInput.id = 'ark-gardener-folder';
-      folderRow.append(folderLabel, folderInput);
-      folderPanel.append(folderRow, el('p', 'ark-gardener-hint',
-        '子目录一并纳入；留空即全库。只读来源，整理结果写进成熟笔记文件夹。'));
+      folderInput.placeholder = '输入目录路径，如「笔记/Agent应用」（留空整理全库）';
+      folderInput.setAttribute('aria-label', '整理目录');
+      const run = btn('ark-gardener-btn ark-gardener-run ark-gardener-btn-lg', '开始整理');
+      folderRow.append(folderInput, run);
+      folderPanel.append(folderRow);
 
-      // tag panel
+      // Synthesize: tag panel
       const tagPanel = el('div', 'ark-gardener-field');
       const tagRow = el('div', 'ark-gardener-row');
-      const tagLabel = el('label', 'ark-gardener-label', '整理哪个标签');
       const tagInput = el('input', 'ark-gardener-input');
       tagInput.type = 'text';
-      tagInput.placeholder = '结论';
-      tagLabel.htmlFor = 'ark-gardener-tag';
       tagInput.id = 'ark-gardener-tag';
-      tagRow.append(tagLabel, tagInput);
-      tagPanel.append(tagRow, el('p', 'ark-gardener-hint',
-        '按笔记的标签匹配；正文里的 #标签 同样算。'));
+      tagInput.placeholder = '输入标签名，如「结论」或「#架构」';
+      tagInput.setAttribute('aria-label', '整理标签');
+      const runTag = btn('ark-gardener-btn ark-gardener-run ark-gardener-btn-lg', '开始整理');
+      tagRow.append(tagInput, runTag);
+      tagPanel.append(tagRow);
 
-      // manual multi-select panel
+      // Synthesize: manual multi-select panel
       const pathsPanel = el('div', 'ark-gardener-field');
       const pathsRow = el('div', 'ark-gardener-row');
-      const pathsLabel = el('label', 'ark-gardener-label', '多选要整理的笔记');
-      const pathsLoad = btn('ark-gardener-btn ark-gardener-ghost ark-gardener-load', '载入笔记列表');
-      const pathsCount = el('span', 'ark-gardener-hint');
-      pathsRow.append(pathsLabel, pathsLoad, pathsCount);
+      const pathsLoad = btn('ark-gardener-btn ark-gardener-load', '载入笔记列表');
+      const pathsSearch = el('input', 'ark-gardener-input ark-gardener-input-sm');
+      pathsSearch.type = 'text';
+      pathsSearch.placeholder = '筛选笔记标题或路径…';
+      pathsSearch.hidden = true;
+      const pathsSpacer = el('span', 'ark-gardener-spacer');
+      const pathsCount = el('span', 'ark-gardener-count-meta');
+      const runPaths = btn('ark-gardener-btn ark-gardener-run', '开始整理');
+      pathsRow.append(pathsLoad, pathsSearch, pathsSpacer, pathsCount, runPaths);
       const pathsBox = el('div', 'ark-gardener-sources');
-      pathsPanel.append(pathsRow, pathsBox, el('p', 'ark-gardener-hint',
-        '点「载入笔记列表」列出库内笔记，勾选要整理的几篇。'));
+      pathsPanel.append(pathsRow, pathsBox);
 
-      // the target note and the submit row
+      // Optional merge target
+      const composeFoot = el('div', 'ark-gardener-compose-foot');
+      const mergeToggle = btn('ark-gardener-link-toggle', '+ 并入已有成熟笔记（可选）');
+      composeFoot.append(mergeToggle);
+
       const targetField = el('div', 'ark-gardener-field');
       const targetRow = el('div', 'ark-gardener-row');
-      const targetLabel = el('label', 'ark-gardener-label', '并入已有笔记（可选）');
-      const targetInput = el('input', 'ark-gardener-input');
-      targetInput.type = 'text';
-      targetInput.placeholder = '整理/某篇成熟笔记.md';
+      const targetLabel = el('label', 'ark-gardener-merge-label', '并入目标');
       targetLabel.htmlFor = 'ark-gardener-target';
+      const targetInput = el('input', 'ark-gardener-input ark-gardener-input-sm');
+      targetInput.type = 'text';
       targetInput.id = 'ark-gardener-target';
+      targetInput.placeholder = '整理/某篇成熟笔记.md（留空则新建成熟笔记）';
       targetRow.append(targetLabel, targetInput);
-      targetField.append(targetRow, el('p', 'ark-gardener-hint',
-        '填了就并入这篇笔记（用 patch 带内容哈希），不新建文件。'));
+      targetField.append(targetRow);
+      targetField.hidden = true;
 
-      const actions = el('div', 'ark-gardener-actions');
-      // The base class carries the box (padding/radius/font); `ark-gardener-run` only adds the
-      // accent fill. Without it the page's primary action renders at the host's 30px, off-grid
-      // height - `check_button_cascade.py` does not scan plugins/, so this is by hand (DESIGN.md §4).
-      const run = btn('ark-gardener-btn ark-gardener-run', '开始整理');
-      const problem = el('p', 'ark-gardener-problem');
-      actions.append(run, problem);
-
-      // Ticket 06's entry: one topic box plus the vault-plan button, in the same form as the three
-      // material entries because it is the other way to name what to work on. The seam ticket 04
-      // left beside `reportSection` is where this lands.
+      // Plan mode panel
       const planField = el('div', 'ark-gardener-field');
       const planRow = el('div', 'ark-gardener-row');
-      const planLabel = el('label', 'ark-gardener-label', '主题 / 任务 / 问题');
       const planInput = el('input', 'ark-gardener-input');
       planInput.type = 'text';
-      planInput.placeholder = '把最近一周采集的内容整合一下';
-      planLabel.htmlFor = 'ark-gardener-plan-text';
       planInput.id = 'ark-gardener-plan-text';
-      const planRun = btn('ark-gardener-btn ark-gardener-plan-run', '规划');
-      const planVault = btn('ark-gardener-btn ark-gardener-plan-vault', '全库规划');
-      planRow.append(planLabel, planInput, planRun, planVault);
-      planField.append(planRow, el('p', 'ark-gardener-hint',
-        '先只读标题、目录、标签与标题大纲，列出主题簇；确认某一簇之后才开始整理。'));
+      planInput.placeholder = '输入想整理的主题、任务或问题，先只读大纲分簇…';
+      planInput.setAttribute('aria-label', '主题 / 任务 / 问题');
+      const planRun = btn('ark-gardener-btn ark-gardener-run ark-gardener-btn-lg ark-gardener-plan-run', '主题规划');
+      const planVault = btn('ark-gardener-btn ark-gardener-btn-lg ark-gardener-plan-vault', '全库规划');
+      planRow.append(planInput, planRun, planVault);
+      planField.append(planRow);
 
-      form.append(entries, folderPanel, tagPanel, pathsPanel, targetField, planField, actions);
+      const problem = el('p', 'ark-gardener-problem');
+      composeBody.append(folderPanel, tagPanel, pathsPanel, composeFoot, targetField, planField, problem);
+      form.append(composerTop, composeBody);
 
-      /* -------------------------------------------------------------- jobs -- */
-      const jobsSection = el('section', 'ark-gardener-jobs');
+      /* ----------------------------------------- master-detail workbench -- */
+      const workbench = el('div', 'ark-gardener-workbench');
+
+      // Left rail: jobs
+      const rail = el('aside', 'ark-gardener-rail');
       const jobsHead = el('div', 'ark-gardener-jobs-head');
       const jobsTitle = el('h3', 'ark-gardener-subtitle', '整理作业');
-      const jobsCount = el('span', 'ark-gardener-hint');
-      jobsHead.append(jobsTitle, jobsCount);
+      const filters = el('div', 'ark-gardener-filters');
+      const filterButtons = {};
+      for (const [key, label] of [['all', '全部'], ['synthesize', '整理'], ['plan', '规划']]) {
+        const fb = btn('ark-gardener-filter', label);
+        fb.dataset.filter = key;
+        fb.onclick = () => { jobFilter = key; renderJobs(); };
+        filterButtons[key] = fb;
+        filters.append(fb);
+      }
+      jobsHead.append(jobsTitle, filters);
       const jobList = el('div', 'ark-gardener-jobs');
-      jobsSection.append(jobsHead, jobList);
+      rail.append(jobsHead, jobList);
 
-      /* ------------------------------------------------------------ report -- */
+      // Right pane: unified inspector (holds detail head + either reportSection or planSection)
+      const detail = el('main', 'ark-gardener-detail');
       const reportSection = el('section', 'ark-gardener-report');
-      // Ticket 05's deletion renders are appended below as their own functions (renderDeletions,
-      // renderInvalidReport); `renderReport` calls them from its two branches and owns no deletion
-      // markup itself.
-
-      // Ticket 06's own region, appended after the report and rendered by `renderPlan` alone.
-      // Kept as a separate section on purpose: a plan is not a report, and a page that mixed the
-      // two would show a cluster list above a synthesise report with nothing saying which is
-      // which. This is the one region ticket 06 adds; nothing above it is restructured.
       const planSection = el('section', 'ark-gardener-plan');
-      const planHead = el('div', 'ark-gardener-plan-head');
-      const planTitle = el('h3', 'ark-gardener-report-title', '主题规划');
-      const planMeta = el('p', 'ark-gardener-report-meta');
-      planHead.append(planTitle, planMeta);
       const clustersBox = el('div', 'ark-gardener-clusters');
-      planSection.append(planHead, clustersBox);
+      planSection.append(clustersBox);
+      detail.append(reportSection, planSection);
 
-      container.append(style, head, form, jobsSection, reportSection, planSection);
+      workbench.append(rail, detail);
+      container.append(style, head, form, workbench);
 
       /* ------------------------------------------------------------ render -- */
       function renderEntryPanels() {
+        form.hidden = !composerOpen;
+        toggleComposer.textContent = composerOpen ? '收起发起栏' : '+ 新建任务';
+
+        synTab.classList.toggle('active', mode === 'synthesize');
+        planTab.classList.toggle('active', mode === 'plan');
+        entries.hidden = mode !== 'synthesize';
+
         for (const item of ENTRIES) {
           entryButtons[item.key].classList.toggle('ark-gardener-entry-on', entry === item.key);
           entryButtons[item.key].setAttribute('aria-pressed', String(entry === item.key));
         }
-        folderPanel.hidden = entry !== 'folder';
-        tagPanel.hidden = entry !== 'tag';
-        pathsPanel.hidden = entry !== 'paths';
+        folderPanel.hidden = mode !== 'synthesize' || entry !== 'folder';
+        tagPanel.hidden = mode !== 'synthesize' || entry !== 'tag';
+        pathsPanel.hidden = mode !== 'synthesize' || entry !== 'paths';
+        composeFoot.hidden = mode !== 'synthesize';
+        targetField.hidden = mode !== 'synthesize' || !mergeOpen;
+        mergeToggle.textContent = mergeOpen ? '− 收起并入目标' : '+ 并入已有成熟笔记（可选）';
+        planField.hidden = mode !== 'plan';
       }
 
       function renderCandidates() {
         pathsBox.replaceChildren();
+        pathsSearch.hidden = !candidates.length;
         if (!candidates.length) {
           pathsBox.append(el('p', 'ark-gardener-empty', '还没有载入笔记列表。'));
           pathsCount.textContent = '';
           return;
         }
         pathsCount.textContent = `已选 ${chosen.size} / ${candidates.length}`;
-        for (const note of candidates) {
+        const kw = candidateFilter.trim().toLowerCase();
+        const visible = candidates.filter(note =>
+          !kw || (note.title || '').toLowerCase().includes(kw) || note.path.toLowerCase().includes(kw)
+        );
+        for (const note of visible) {
           const row = el('div', 'ark-gardener-source');
           const box = el('input');
           box.type = 'checkbox';
@@ -452,60 +493,70 @@ export function setup(ctx) {
             else chosen.delete(note.path);
             pathsCount.textContent = `已选 ${chosen.size} / ${candidates.length}`;
           };
-          const pick = btn('ark-gardener-source-pick');
-          pick.append(
+          const label = el('label', 'ark-gardener-source-label');
+          label.append(
             el('span', 'ark-gardener-source-title', note.title || note.path),
             el('span', 'ark-gardener-source-path', note.path),
           );
+          label.onclick = () => { box.click(); };
+          const pick = btn('ark-gardener-source-pick', '打开');
           pick.title = '在 Obsidian 中打开';
           pick.onclick = () => ctx.openNote(note.path);
-          row.append(box, pick);
+          row.append(box, label, pick);
           pathsBox.append(row);
         }
       }
 
       function renderJobs() {
         jobList.replaceChildren();
-        jobsCount.textContent = jobs.length ? `${jobs.length} 个` : '';
-        if (!jobs.length) {
-          jobList.append(el('p', 'ark-gardener-empty', '还没有整理作业。'));
+        const visibleJobs = jobs.filter(j => jobFilter === 'all' || j.kind === jobFilter);
+        jobsTitle.textContent = visibleJobs.length ? `作业 · ${visibleJobs.length}` : '整理作业';
+        for (const [k, fb] of Object.entries(filterButtons)) {
+          fb.classList.toggle('active', jobFilter === k);
+        }
+        if (!visibleJobs.length) {
+          jobList.append(el('p', 'ark-gardener-empty', jobs.length ? '当前筛选下没有作业。' : '还没有整理作业。'));
           return;
         }
-        for (const job of jobs) {
+        for (const job of visibleJobs) {
+          const wrapper = el('div', 'ark-gardener-job-row');
+          if (job.id === picked) wrapper.classList.add('active');
           const row = btn('ark-gardener-job');
           if (job.id === picked) row.classList.add('ark-gardener-job-on');
-          const main = el('div', 'ark-gardener-job-main');
-          const usage = usageLine(job);
-          main.append(
+
+          const top = el('div', 'ark-gardener-job-top');
+          top.append(
             el('span', 'ark-gardener-job-title', jobSubject(job)),
-            el('span', 'ark-gardener-job-sub',
-              `${materialLine(job)} · ${(job.created_at || '').replace('T', ' ').slice(0, 16)}`
-              + (usage ? ` · ${usage}` : '')),
+            statusBadge(job.status),
           );
-          // `interrupted` and `failed` rows carry their reason in the list, not only in the
-          // report: the one sentence that explains a dead run is worth reading without a click.
-          if (canRerun(job) && job.error) {
-            main.append(el('span', 'ark-gardener-job-reason', job.error));
-          }
-          const status = el('span', `ark-gardener-status ark-gardener-status-${job.status}`,
-            STATUS_TEXT[job.status] || job.status);
-          row.append(main, status);
-          // Selecting a row repaints all three regions: the report (05/07), the plan (06), and
-          // the list itself. A plan row must not leave a stale synthesise report painted above it.
+
+          const sub = el('div', 'ark-gardener-job-sub');
+          const usage = usageLine(job);
+          const time = (job.created_at || '').replace('T', ' ').slice(5, 16);
+          sub.append(
+            el('span', 'ark-gardener-job-kind', job.kind === 'plan' ? '规划' : '整理'),
+            el('span', '', `· ${time}` + (usage ? ` · ${usage}` : '')),
+          );
+          row.append(top, sub);
           row.onclick = () => { picked = job.id; renderJobs(); renderReport(); renderPlan(); };
-          const wrapper = el('div', 'ark-gardener-job-row');
           wrapper.append(row);
-          if (canRerun(job)) wrapper.append(rerunButton(job));
+
+          if (canRerun(job)) {
+            const errBar = el('div', 'ark-gardener-job-error-bar');
+            errBar.append(el('span', 'ark-gardener-job-reason', job.error || ''));
+            errBar.append(rerunButton(job));
+            wrapper.append(errBar);
+          }
           jobList.append(wrapper);
         }
       }
 
       /** The 重跑 button of one dead run: submit the same input again, then re-read the list. */
-      function rerunButton(job) {
-        const button = btn('ark-gardener-rerun', '重跑');
+      function rerunButton(job, label = '重跑', className = 'ark-gardener-rerun') {
+        const button = btn(className, label);
         button.title = '用相同的输入再跑一次';
         button.onclick = async event => {
-          event.stopPropagation();  // the row's own click opens the report; this is not that
+          event.stopPropagation();
           button.disabled = true;
           problem.textContent = '';
           try {
@@ -514,8 +565,6 @@ export function setup(ctx) {
               headers: JSON_HEADERS,
             });
             if (disposed) return;
-            // The new run opens on its own report: the user asked for it, and watching the
-            // new row is the only reason to press the button.
             picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
             await load();
           } catch (error) {
@@ -527,48 +576,68 @@ export function setup(ctx) {
         return button;
       }
 
-      function noteRow(path, sources) {
+      function detailHeader(job) {
+        const headBox = el('div', 'ark-gardener-detail-head');
+        const titleRow = el('div', 'ark-gardener-detail-title-row');
+        titleRow.append(
+          el('h3', 'ark-gardener-detail-title', jobSubject(job)),
+          statusBadge(job.status),
+        );
+        const meta = el('div', 'ark-gardener-detail-meta');
+        meta.append(
+          el('span', '', job.kind === 'plan' ? '智能规划' : '知识整理'),
+          el('span', '', materialLine(job)),
+          el('span', '', (job.created_at || '').replace('T', ' ').slice(0, 16)),
+        );
+        const usage = usageLine(job);
+        if (usage) meta.append(el('span', '', usage));
+        headBox.append(titleRow, meta);
+        return headBox;
+      }
+
+      function noteRow(path, sources, badge) {
         const wrap = el('div', 'ark-gardener-note');
+        const nHead = el('div', 'ark-gardener-note-head');
+        if (badge) nHead.append(el('span', 'ark-gardener-note-tag', badge));
         const open = btn('ark-gardener-note-path', path);
         open.title = '在 Obsidian 中打开';
         open.onclick = () => ctx.openNote(path);
-        const list = el('div', 'ark-gardener-note-sources');
-        for (const source of sources) {
-          const chip = btn('ark-gardener-src', source);
-          chip.title = '在 Obsidian 中打开来源';
-          chip.onclick = () => ctx.openNote(source);
-          list.append(chip);
+        nHead.append(open);
+        wrap.append(nHead);
+
+        if (sources && sources.length) {
+          const list = el('div', 'ark-gardener-note-sources');
+          for (const source of sources) {
+            const chip = btn('ark-gardener-src', source);
+            chip.title = '在 Obsidian 中打开来源';
+            chip.onclick = () => ctx.openNote(source);
+            list.append(chip);
+          }
+          wrap.append(list);
         }
-        wrap.append(open, list);
         return wrap;
       }
 
       function renderReport() {
         reportSection.replaceChildren();
         if (!picked) {
-          reportSection.append(el('p', 'ark-gardener-empty', '选择一个作业查看整理报告。'));
+          reportSection.hidden = false;
+          reportSection.append(el('p', 'ark-gardener-empty', '从左侧选择一个作业，查看整理报告或规划主题簇。'));
           return;
         }
         const job = jobs.find(item => item.id === picked);
         if (!job) {
+          reportSection.hidden = false;
           reportSection.append(el('p', 'ark-gardener-empty', '这个作业已不在列表里。'));
           return;
         }
         if (job.kind === 'plan') {
-          // A plan has no report; its clusters are in the plan section below. Saying so here is
-          // the honest answer, and it keeps the report pane from reading a plan's raw text as an
-          // unusable report.
-          reportSection.append(el('p', 'ark-gardener-empty', '这是一个规划作业，主题簇在下方的「主题规划」里。'));
+          reportSection.hidden = true;
           return;
         }
-        const reportHead = el('div', 'ark-gardener-report-head');
-        reportHead.append(
-          el('h3', 'ark-gardener-report-title', '整理报告'),
-          el('p', 'ark-gardener-report-meta',
-            `${STATUS_TEXT[job.status] || job.status} · ${materialLine(job)}`
-            + (job.target ? ` · 并入 ${job.target}` : '')),
-        );
-        reportSection.append(reportHead);
+        reportSection.hidden = false;
+        reportSection.append(detailHeader(job));
+
         if (job.status === 'queued' || job.status === 'running') {
           reportSection.append(el('p', 'ark-gardener-progress',
             job.status === 'queued'
@@ -578,69 +647,45 @@ export function setup(ctx) {
         }
         if (job.status === 'failed' || job.status === 'interrupted') {
           reportSection.append(el('p', 'ark-gardener-failed', job.error || '作业失败，没有原因记录。'));
-          if (job.result_text) reportSection.append(el('p', 'ark-gardener-raw', job.result_text));
+          if (job.result_text) reportSection.append(el('pre', 'ark-gardener-raw', job.result_text));
+          const actions = el('div', 'ark-gardener-cluster-actions');
+          actions.append(rerunButton(job, '用相同输入重跑', 'ark-gardener-btn ark-gardener-run'));
+          reportSection.append(actions);
           return;
         }
         if (!job.report_is_valid || !job.report) {
-          // The one branch that renders an unusable report. It builds its own subtree in
-          // `renderInvalidReport` and returns nothing else, which is what makes "no checkbox"
-          // structural: there is no shared node the valid branch and this one both append to.
           reportSection.append(renderInvalidReport(job));
           return;
         }
-        const groups = el('div', 'ark-gardener-report-groups');
+
         const created = job.report.created || [];
         const modified = job.report.modified || [];
-        if (created.length) {
-          const group = el('div', 'ark-gardener-group');
-          group.append(el('p', 'ark-gardener-group-head', `新建 ${created.length} 篇`));
-          for (const note of created) group.append(noteRow(note.path, note.sources || []));
-          groups.append(group);
-        }
-        if (modified.length) {
-          const group = el('div', 'ark-gardener-group');
-          group.append(el('p', 'ark-gardener-group-head', `修改 ${modified.length} 篇`));
-          for (const note of modified) group.append(noteRow(note.path, note.sources || []));
-          groups.append(group);
-        }
-        reportSection.append(groups);
+        const notesBlock = el('div', 'ark-gardener-block');
+        notesBlock.append(el('h4', 'ark-gardener-group-head', `产出笔记 · ${created.length + modified.length} 篇`));
         if (!created.length && !modified.length) {
-          reportSection.append(el('p', 'ark-gardener-empty', '这次整理没有写入任何笔记。'));
+          notesBlock.append(el('p', 'ark-gardener-empty', '这次整理没有写入任何笔记。'));
+        } else {
+          const list = el('div', 'ark-gardener-note-list');
+          for (const note of created) list.append(noteRow(note.path, note.sources || [], '新建'));
+          for (const note of modified) list.append(noteRow(note.path, note.sources || [], '修改'));
+          notesBlock.append(list);
         }
-        reportSection.append(renderDeletions(job));
+        reportSection.append(notesBlock, renderDeletions(job));
       }
 
       /* ------------------------------------------------- ticket 05: deletions -- */
-      // Everything below is ticket 05's, appended in one block so the ticket-04 render above stays
-      // untouched (tickets 06 and 07 add their own blocks the same way).
-
-      /** The invalid-report subtree: the pinned sentence plus the model's own answer, and nothing
-       *  else. It takes no checkbox and no button, and it is a *separate* construction from
-       *  `renderDeletions` - so "an unusable report renders no deletion option" cannot regress by
-       *  a shared helper learning to emit one. */
       function renderInvalidReport(job) {
         const wrap = el('div', 'ark-gardener-invalid-report');
         wrap.append(el('p', 'ark-gardener-invalid', INVALID_SENTENCE));
-        if (job.result_text) wrap.append(el('p', 'ark-gardener-raw', job.result_text));
+        if (job.result_text) wrap.append(el('pre', 'ark-gardener-raw', job.result_text));
         return wrap;
       }
 
-      /** The deletion suggestions: one row per suggestion with its source, its absorber, its
-       *  reason and a checkbox, plus the execute button (or the per-row outcomes once executed). */
       function renderDeletions(job) {
         const wrap = el('div', 'ark-gardener-deletions');
         const rows = job.report && Array.isArray(job.report.deletions) ? job.report.deletions : [];
         const executed = job.execution !== null && job.execution !== undefined;
-        const head = el('p', 'ark-gardener-group-head', '删除建议');
-        wrap.append(head);
-        if (!rows.length) {
-          wrap.append(el('p', 'ark-gardener-empty', '这次整理没有删除建议。'));
-          return wrap;
-        }
-        // The user's ticks outlive this render: they live in `tickedDeletions`, so a poll that
-        // repaints the pane re-creates the checkboxes from the record rather than from the DOM.
-        // Intersected with this run's own suggestions so a stale key cannot tick a row that is
-        // gone, and dropped once an execution is on record (the rows are facts by then).
+
         const paths = rows.map(row => row.path);
         if (executed) {
           tickedDeletions.delete(job.id);
@@ -650,60 +695,93 @@ export function setup(ctx) {
           else tickedDeletions.delete(job.id);
         }
         const ticked = () => tickedDeletions.get(job.id) || new Set();
+
+        const delHead = el('div', 'ark-gardener-block-head');
+        delHead.append(el('h4', 'ark-gardener-group-head', `删除建议 · ${rows.length} 条`));
+        if (!executed && rows.length > 0) {
+          const allChecked = rows.every(r => ticked().has(r.path));
+          const toggleAll = btn('ark-gardener-link-toggle', allChecked ? '取消全选' : '全选');
+          toggleAll.onclick = () => {
+            const next = new Set();
+            if (!allChecked) rows.forEach(r => next.add(r.path));
+            if (next.size) tickedDeletions.set(job.id, next);
+            else tickedDeletions.delete(job.id);
+            renderReport();
+          };
+          delHead.append(toggleAll);
+        }
+        wrap.append(delHead);
+
+        if (!rows.length) {
+          wrap.append(el('p', 'ark-gardener-empty', '这次整理没有删除建议。'));
+          return wrap;
+        }
+
+        const list = el('div', 'ark-gardener-deletion-list');
         const boxes = new Map();
         for (const row of rows) {
-          const entry = el('div', 'ark-gardener-deletion');
-          // The outcome replaces the checkbox once an execution is recorded: after it, the row is
-          // a fact, not a choice - which is also why a second click cannot delete anything.
+          const entryNode = el('div', 'ark-gardener-deletion');
           if (executed) {
-            entry.append(el('span', 'ark-gardener-outcome', row.outcome || '未选'));
+            const tag = el('span', `ark-gardener-outcome${row.outcome === '已删除' ? ' deleted' : ''}`, row.outcome || '未选');
+            entryNode.append(tag);
           } else {
             const box = el('input', 'ark-gardener-deletion-pick');
             box.type = 'checkbox';
             box.checked = ticked().has(row.path);
             box.setAttribute('aria-label', `删除 ${row.path}`);
+            box.dataset.path = row.path;
             boxes.set(row.path, box);
-            entry.append(box);
+            entryNode.append(box);
           }
           const body = el('div', 'ark-gardener-deletion-body');
+          const top = el('div', 'ark-gardener-deletion-top');
           const open = btn('ark-gardener-note-path', row.path);
           open.title = '在 Obsidian 中打开被删除的来源';
           open.onclick = () => ctx.openNote(row.path);
-          const absorber = btn('ark-gardener-absorber', `并入 ${row.absorbed_by}`);
+          const absorber = btn('ark-gardener-absorber', `→ 并入 ${row.absorbed_by}`);
           absorber.title = '在 Obsidian 中打开吸收它的成熟笔记';
           absorber.onclick = () => ctx.openNote(row.absorbed_by);
-          body.append(open, absorber, el('p', 'ark-gardener-deletion-reason', row.reason));
-          entry.append(body);
-          wrap.append(entry);
+          top.append(open, absorber);
+          body.append(top, el('p', 'ark-gardener-deletion-reason', row.reason));
+          entryNode.append(body);
+          list.append(entryNode);
         }
+        wrap.append(list);
+
         if (executed) {
           wrap.append(el('p', 'ark-gardener-hint', '这次执行已经记录，重复点执行不会再次删除。'));
           return wrap;
         }
+
         const actions = el('div', 'ark-gardener-actions');
-        const run = btn('ark-gardener-btn ark-gardener-delete-run', '执行删除');
-        const problem = el('p', 'ark-gardener-problem');
         const chosenPaths = () => paths.filter(path => ticked().has(path));
-        const sync = () => { run.disabled = chosenPaths().length === 0; };
+        const summary = el('span', 'ark-gardener-decision-summary');
+        const runBtn = btn('ark-gardener-btn ark-gardener-delete-run', '执行删除');
+        const delProblem = el('p', 'ark-gardener-problem');
+        const sync = () => {
+          const count = chosenPaths().length;
+          runBtn.disabled = count === 0;
+          runBtn.textContent = count ? `执行删除 (${count})` : '执行删除';
+          summary.textContent = count
+            ? `已勾选 ${count} 篇，执行后将生成单一可撤销快照`
+            : '勾选要清理的来源笔记，删除始终由你决定';
+        };
         for (const [path, box] of boxes) {
           box.onchange = () => {
-            // The Set is the state; the checkbox only reflects it. `dataset.path` is for the
-            // tests and for a reader of the DOM, not the source of truth.
             const next = new Set(ticked());
             if (box.checked) next.add(path);
             else next.delete(path);
             if (next.size) tickedDeletions.set(job.id, next);
             else tickedDeletions.delete(job.id);
-            box.dataset.path = path;
             sync();
           };
         }
-        run.disabled = chosenPaths().length === 0;
-        run.onclick = () => {
+        sync();
+        runBtn.onclick = () => {
           const selected = chosenPaths();
           if (!selected.length) return;
-          run.disabled = true;
-          problem.textContent = '';
+          runBtn.disabled = true;
+          delProblem.textContent = '';
           ctx.request('/delete', {
             method: 'POST',
             headers: JSON_HEADERS,
@@ -712,32 +790,27 @@ export function setup(ctx) {
             if (!disposed) void load();
           }).catch(error => {
             if (!disposed) {
-              problem.textContent = `执行失败：${error.message}`;
-              run.disabled = false;
+              delProblem.textContent = `执行失败：${error.message}`;
+              runBtn.disabled = false;
             }
           });
         };
-        actions.append(run, problem);
+        actions.append(summary, runBtn, delProblem);
         wrap.append(actions);
         return wrap;
       }
 
       /* ------------------------------------------------------- ticket 06: plan -- */
-      // The plan section has its own renderer and its own container. It reads the same `jobs`
-      // array; it never touches reportSection, jobsSection or the form's own state.
-
-      /** The plan job this section shows: the picked one when it is a plan, else the newest. */
       function visiblePlan() {
         const current = picked ? jobs.find(item => item.id === picked) : null;
         if (current && current.kind === 'plan') return current;
-        return jobs.find(item => item.kind === 'plan') || null;
+        return null;
       }
 
       function clusterKey(jobId, index) {
         return `${jobId}:${index}`;
       }
 
-      /** A cluster's notes after the user's edits: the plan's list, minus drops, plus adds. */
       function clusterNotes(job, cluster, index) {
         const key = clusterKey(job.id, index);
         const dropped = clusterDrops.get(key) || new Set();
@@ -748,53 +821,56 @@ export function setup(ctx) {
       }
 
       function notePick(path, checked, onToggle) {
-        const row = el('label', 'ark-gardener-source');
+        const row = el('div', 'ark-gardener-source');
         const box = el('input');
         box.type = 'checkbox';
         box.checked = checked;
         box.onchange = () => onToggle(box.checked);
-        const title = el('span', 'ark-gardener-source-path', path);
-        row.append(box, title);
+        const label = el('label', 'ark-gardener-source-label');
+        label.append(el('span', 'ark-gardener-source-path', path));
+        label.onclick = () => { box.click(); };
+        const open = btn('ark-gardener-source-pick', '打开');
+        open.title = '在 Obsidian 中打开';
+        open.onclick = () => ctx.openNote(path);
+        row.append(box, label, open);
         return row;
       }
 
       function renderCluster(job, cluster, index) {
         const key = clusterKey(job.id, index);
-        const wrap = el('div', 'ark-gardener-cluster');
+        const wrap = el('article', 'ark-gardener-cluster');
         wrap.dataset.cluster = String(index);
-        wrap.append(
-          el('h4', 'ark-gardener-cluster-name', cluster.name),
-          el('p', 'ark-gardener-cluster-desc', cluster.description),
-        );
 
-        // The candidate list: a real checkbox per note, so the user can drop one by unticking it.
-        const list = el('div', 'ark-gardener-sources');
         const drawn = clusterNotes(job, cluster, index);
+        const cHead = el('div', 'ark-gardener-cluster-head');
+        cHead.append(
+          el('span', 'ark-gardener-cluster-idx', String(index + 1).padStart(2, '0')),
+          el('h4', 'ark-gardener-cluster-name', cluster.name),
+          el('span', 'ark-gardener-cluster-count', `${drawn.length} 篇`),
+        );
+        wrap.append(cHead, el('p', 'ark-gardener-cluster-desc', cluster.description));
+
+        const list = el('div', 'ark-gardener-sources');
         for (const path of drawn) {
           list.append(notePick(path, !(clusterDrops.get(key) || new Set()).has(path), checked => {
             const dropped = clusterDrops.get(key) || new Set();
             if (checked) dropped.delete(path);
             else dropped.add(path);
             clusterDrops.set(key, dropped);
-            // The added list may hold this path too; a re-tick must not double it.
             const added = (clusterAdds.get(key) || []).filter(item => item !== path);
             clusterAdds.set(key, added);
             renderPlan();
           }));
         }
         if (!drawn.length) {
-          list.append(el('p', 'ark-gardener-empty', '这一簇已经没有笔记了，取消勾选的可以重新勾上。'));
+          list.append(el('p', 'ark-gardener-empty', '这一簇已经没有笔记了，可在下方补充路径或丢弃。'));
         }
         wrap.append(list);
 
-        // Adding a note: a path the plan left out. It is a plain text field because the page has
-        // no vault picker of its own, and the server re-resolves the path anyway (an unknown or
-        // AI-excluded one is refused with its own reason).
-        const addRow = el('div', 'ark-gardener-row');
-        const addInput = el('input', 'ark-gardener-input');
+        const addRow = el('div', 'ark-gardener-cluster-add-row');
+        const addInput = el('input', 'ark-gardener-input ark-gardener-input-sm');
         addInput.type = 'text';
         addInput.placeholder = '补充一篇笔记的路径';
-        // Re-created on every render, so a poll landing mid-typing would otherwise clear it.
         addInput.value = clusterDrafts.get(key) || '';
         addInput.oninput = () => {
           if (addInput.value) clusterDrafts.set(key, addInput.value);
@@ -815,15 +891,12 @@ export function setup(ctx) {
         wrap.append(addRow);
 
         const row = el('div', 'ark-gardener-cluster-actions');
-        // DESIGN.md §2: the page's one accent belongs to 开始整理, so a per-cluster 确认 is a
-        // plain button. A list of N accent buttons would spend the 10% on a repeated affordance
-        // and leave the form's primary action indistinguishable.
-        const keep = btn('ark-gardener-btn ark-gardener-cluster-keep', '确认');
+        const keep = btn('ark-gardener-btn ark-gardener-cluster-keep', '确认并开始整理');
         keep.onclick = () => { void confirmCluster(job, cluster, index, keep); };
         const drop = btn('ark-gardener-btn ark-gardener-ghost ark-gardener-cluster-drop', '丢弃');
         drop.onclick = () => { discarded.add(key); renderPlan(); };
-        const problem = el('p', 'ark-gardener-problem ark-gardener-cluster-problem');
-        row.append(keep, drop, problem);
+        const clusterProblem = el('p', 'ark-gardener-problem ark-gardener-cluster-problem');
+        row.append(keep, drop, clusterProblem);
         wrap.append(row);
         return wrap;
       }
@@ -831,15 +904,15 @@ export function setup(ctx) {
       async function confirmCluster(job, cluster, index, button) {
         const key = clusterKey(job.id, index);
         const paths = clusterNotes(job, cluster, index);
-        const problem = clustersBox.querySelector(
+        const clusterProblem = clustersBox.querySelector(
           `.ark-gardener-cluster[data-cluster="${index}"] .ark-gardener-cluster-problem`,
         );
         if (!paths.length) {
-          if (problem) problem.textContent = '这一簇没有勾选任何笔记。';
+          if (clusterProblem) clusterProblem.textContent = '这一簇没有勾选任何笔记。';
           return;
         }
         button.disabled = true;
-        if (problem) problem.textContent = '';
+        if (clusterProblem) clusterProblem.textContent = '';
         try {
           const accepted = await ctx.request('/confirm', {
             method: 'POST',
@@ -851,12 +924,10 @@ export function setup(ctx) {
             }),
           });
           if (disposed) return;
-          discarded.add(key);  // confirmed: the cluster is no longer pending
-          picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
+          discarded.add(key);
           await load();
         } catch (error) {
-          // The server's own reason, on this cluster's own row: an excluded or vanished path.
-          if (!disposed && problem) problem.textContent = `提交失败：${error.message}`;
+          if (!disposed && clusterProblem) clusterProblem.textContent = `提交失败：${error.message}`;
         } finally {
           if (!disposed) button.disabled = false;
         }
@@ -864,14 +935,19 @@ export function setup(ctx) {
 
       function renderPlan() {
         clustersBox.replaceChildren();
-        planMeta.textContent = '';
+        const prevHead = planSection.querySelector('.ark-gardener-detail-head');
+        if (prevHead) prevHead.remove();
+        const prevState = planSection.querySelectorAll(':scope > p, :scope > pre, :scope > .ark-gardener-cluster-actions');
+        for (const n of prevState) n.remove();
+
         const job = visiblePlan();
         if (!job) {
-          clustersBox.append(el('p', 'ark-gardener-empty', '还没有规划作业。'));
+          planSection.hidden = true;
           return;
         }
-        const where = job.scope === 'topic' ? `主题 · ${job.text || '—'}` : '全库';
-        planMeta.textContent = `${STATUS_TEXT[job.status] || job.status} · ${where}`;
+        planSection.hidden = false;
+        planSection.insertBefore(detailHeader(job), clustersBox);
+
         if (job.status === 'queued' || job.status === 'running') {
           clustersBox.append(el('p', 'ark-gardener-progress',
             job.status === 'queued'
@@ -881,14 +957,15 @@ export function setup(ctx) {
         }
         if (job.status === 'failed' || job.status === 'interrupted') {
           clustersBox.append(el('p', 'ark-gardener-failed', job.error || '作业失败，没有原因记录。'));
-          if (job.result_text) clustersBox.append(el('p', 'ark-gardener-raw', job.result_text));
+          if (job.result_text) clustersBox.append(el('pre', 'ark-gardener-raw', job.result_text));
+          const actions = el('div', 'ark-gardener-cluster-actions');
+          actions.append(rerunButton(job, '用相同输入重跑', 'ark-gardener-btn ark-gardener-run'));
+          clustersBox.append(actions);
           return;
         }
         if (!job.plan_is_valid) {
-          // Ticket 06's hard rule: an unusable plan means **no confirm path at all** - not a
-          // disabled button, not a disabled checkbox. The raw answer stays readable.
           clustersBox.append(el('p', 'ark-gardener-invalid', '规划格式无效，没有可确认的主题簇'));
-          if (job.result_text) clustersBox.append(el('p', 'ark-gardener-raw', job.result_text));
+          if (job.result_text) clustersBox.append(el('pre', 'ark-gardener-raw', job.result_text));
           return;
         }
         const clusters = Array.isArray(job.clusters) ? job.clusters : [];
@@ -922,7 +999,6 @@ export function setup(ctx) {
         }
       }
 
-      /** Poll only while something is unsettled, so an idle page costs nothing. */
       function schedulePoll() {
         if (pollTimer) clearTimeout(pollTimer);
         pollTimer = null;
@@ -934,8 +1010,6 @@ export function setup(ctx) {
 
       async function loadCandidates() {
         try {
-          // The plugin's own route resolves the vault's note list; the view never reassembles
-          // a data_dir prefix (docs/plugins.md: every route answers vault-relative paths).
           const data = await ctx.request('/notes');
           if (disposed) return;
           candidates = Array.isArray(data.notes) ? data.notes : [];
@@ -950,7 +1024,7 @@ export function setup(ctx) {
 
       async function submit() {
         problem.textContent = '';
-        run.disabled = true;
+        for (const b of [run, runTag, runPaths]) b.disabled = true;
         const body = { entry };
         if (entry === 'folder') body.folder = folderInput.value.trim();
         if (entry === 'tag') body.tag = tagInput.value.trim();
@@ -967,10 +1041,9 @@ export function setup(ctx) {
           picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
           await load();
         } catch (error) {
-          // The server's own reason, kept visible: it names the empty folder or the missing path.
           if (!disposed) problem.textContent = `提交失败：${error.message}`;
         } finally {
-          if (!disposed) run.disabled = false;
+          if (!disposed) for (const b of [run, runTag, runPaths]) b.disabled = false;
         }
       }
 
@@ -993,14 +1066,21 @@ export function setup(ctx) {
           picked = accepted && typeof accepted.id === 'string' ? accepted.id : picked;
           await load();
         } catch (error) {
-          // The server's own reason: an empty vault, or a topic with no text.
           if (!disposed) problem.textContent = `规划提交失败：${error.message}`;
         } finally {
           if (!disposed) for (const button of buttons) button.disabled = false;
         }
       }
 
+      toggleComposer.onclick = () => { composerOpen = !composerOpen; renderEntryPanels(); };
+      synTab.onclick = () => { mode = 'synthesize'; renderEntryPanels(); };
+      planTab.onclick = () => { mode = 'plan'; renderEntryPanels(); };
+      mergeToggle.onclick = () => { mergeOpen = !mergeOpen; renderEntryPanels(); };
+      pathsSearch.oninput = () => { candidateFilter = pathsSearch.value; renderCandidates(); };
+
       run.onclick = () => { void submit(); };
+      runTag.onclick = () => { void submit(); };
+      runPaths.onclick = () => { void submit(); };
       refresh.onclick = () => { void load(); };
       pathsLoad.onclick = () => { void loadCandidates(); };
       planRun.onclick = () => { void submitPlan('topic'); };
@@ -1014,33 +1094,15 @@ export function setup(ctx) {
         if (event.key === 'Enter') { event.preventDefault(); void submitPlan('topic'); }
       };
 
-      /** Open one job's report by id, from a routed notification.
-       *
-       * All three regions repaint, because the page is three panes over one `picked` id and a
-       * notice names *one* job. Painting only the report and the list left the plan section
-       * showing whichever plan it had chosen before (`visiblePlan` falls back to the newest plan
-       * when `picked` is not one), so a notice routed to a plan job scrolled to a row while the
-       * cluster list above it belonged to a different run. The row's own click handler has always
-       * painted all three; this is the same set.
-       */
       function revealJob(jobId) {
         revealTarget = null;
         picked = jobId;
-        // Paint only once the list actually holds this job. On the mount path `revealTarget` is
-        // consumed *before* `void load()` resolves, so `jobs` is still [] here: painting then would
-        // write "这个作业已不在列表里。" - the opposite of what the notice just promised - and a load
-        // that subsequently fails would leave that sentence standing for good. The load that
-        // follows paints the panes, so there is nothing to do in that case.
         const job = jobs.find(item => item.id === jobId);
         renderJobs();
         if (job) {
           renderReport();
           renderPlan();
         }
-        // The report region is below the job list on a narrow panel; bring the region that
-        // actually belongs to this job into view, so the notice's promise ("open the page at that
-        // report") holds without scrolling. A plan's answer is in the plan section, not the
-        // report pane - which only says where to look.
         const target = job && job.kind === 'plan' ? planSection : reportSection;
         target.scrollIntoView?.({ block: 'nearest' });
       }
@@ -1055,13 +1117,17 @@ export function setup(ctx) {
 
       return () => {
         disposed = true;
-        // Only clear the slot if it is still ours: a second mount without the first disposer
-        // (a plugin re-mount, or a caller that only drops the node) would otherwise have its
-        // reveal handler wiped by the older disposer, and both closures would arm their own poll.
         if (view.onReveal === revealJob) view.onReveal = null;
         if (pollTimer) clearTimeout(pollTimer);
         pollTimer = null;
+        toggleComposer.onclick = null;
+        synTab.onclick = null;
+        planTab.onclick = null;
+        mergeToggle.onclick = null;
+        pathsSearch.oninput = null;
         run.onclick = null;
+        runTag.onclick = null;
+        runPaths.onclick = null;
         refresh.onclick = null;
         pathsLoad.onclick = null;
         planRun.onclick = null;
@@ -1069,6 +1135,7 @@ export function setup(ctx) {
         planInput.onkeydown = null;
         for (const input of [folderInput, tagInput, targetInput]) input.onkeydown = null;
         for (const button of Object.values(entryButtons)) button.onclick = null;
+        for (const button of Object.values(filterButtons)) button.onclick = null;
         container.classList.remove('ark-gardener-view');
       };
     },

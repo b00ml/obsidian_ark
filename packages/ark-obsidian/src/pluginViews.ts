@@ -171,7 +171,7 @@ export class PluginViews {
         if (plugin.state !== 'enabled' || !plugin.view) continue;
         const retained: Array<() => void> = [];
         try {
-          const module = await this.loadModule(await (await this.request(plugin.view)).text());
+          const module = await this.loadModule(await (await this.request(plugin.view, { cache: 'no-store' })).text());
           if (generation !== this.generation) return;
           const dispose = await module.setup({
             registerView: view => {

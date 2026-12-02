@@ -606,22 +606,22 @@ describe('the gardener workbench view', () => {
     // repaint, so the wait could not fail for the reason it means to test.
     await vi.waitFor(() => expect(container.querySelector('.ark-gardener-report .ark-gardener-note-path')).not.toBeNull());
 
-    const text = container.textContent!;
-    const path = container.querySelector('.ark-gardener-note-path') as HTMLButtonElement;
-    const sources = [...container.querySelectorAll('.ark-gardener-src')].map(b => b.textContent);
+    const reportEl = container.querySelector('.ark-gardener-report')!;
+    const path = reportEl.querySelector('.ark-gardener-note-path') as HTMLButtonElement;
+    const sources = [...reportEl.querySelectorAll('.ark-gardener-src')].map(b => b.textContent);
     click(path);
-    click(container.querySelector('.ark-gardener-src'));
+    click(reportEl.querySelector('.ark-gardener-src'));
 
     expect(saveResult('gardener-view-report', {
-      hasTitle: text.includes('整理报告'),
-      hasCreatedGroup: text.includes('新建 1 篇'),
+      hasTitle: reportEl.querySelector('.ark-gardener-detail-title')?.textContent === '整理/甲乙两篇的实证结论.md',
+      hasCreatedTag: reportEl.querySelector('.ark-gardener-note-tag')?.textContent === '新建',
       notePath: path.textContent,
       sources,
       openedNotes: h.openNote.mock.calls.map(call => call[0]),
       noDeletionUi: container.querySelectorAll('input[type="checkbox"]').length === 0,
     })).toEqual({
       hasTitle: true,
-      hasCreatedGroup: true,
+      hasCreatedTag: true,
       notePath: '整理/甲乙两篇的实证结论.md',
       sources: ['笔记/甲.md', '笔记/乙.md'],
       openedNotes: ['整理/甲乙两篇的实证结论.md', '笔记/甲.md'],
@@ -633,15 +633,17 @@ describe('the gardener workbench view', () => {
     const h = harness(served(library));
     const container = await mounted(h);
     click(jobRows(container)[2]);
-    await vi.waitFor(() => expect(container.textContent).toContain('修改 1 篇'));
+    await vi.waitFor(() =>
+      expect(container.querySelector('.ark-gardener-report .ark-gardener-note-tag')?.textContent).toBe('修改'));
 
     // Scope the group assertions to the report section: the static form hints mention
     // 新建/并入 too, so a whole-container substring test would pass for the wrong reason.
-    const reportText = container.querySelector('.ark-gardener-report')!.textContent!;
+    const reportEl = container.querySelector('.ark-gardener-report')!;
+    const tags = [...reportEl.querySelectorAll('.ark-gardener-note-tag')].map(n => n.textContent);
     expect(saveResult('gardener-view-merged', {
-      hasModified: reportText.includes('修改 1 篇'),
-      hasCreated: reportText.includes('新建'),
-      notePath: (container.querySelector('.ark-gardener-note-path') as HTMLButtonElement).textContent,
+      hasModified: tags.includes('修改'),
+      hasCreated: tags.includes('新建'),
+      notePath: (reportEl.querySelector('.ark-gardener-note-path') as HTMLButtonElement).textContent,
       subject: (jobRows(container)[2]!.querySelector('.ark-gardener-job-title') as HTMLElement).textContent,
     })).toEqual({
       hasModified: true,
@@ -748,14 +750,14 @@ describe('the gardener workbench view', () => {
     const subs = [...container.querySelectorAll('.ark-gardener-job-sub')].map(node => node.textContent);
 
     // `reported` spent 10 in / 5 out, `merged` 8 in / 4 out, `invalidReport` 3 in / 2 out, and
-    // the running job and the failed one have spent nothing yet - zero renders no column.
+    // the running job and the failed one have spent nothing yet - zero renders no suffix.
     expect(saveResult('gardener-view-usage', {
-      reported: subs.find(text => String(text).includes('手动多选 2 篇')),
+      reported: subs[1],
       running: subs[0],
       hasUsagePerRow: subs.filter(text => String(text).includes('入 /')).length,
     })).toEqual({
-      reported: '手动多选 2 篇 · 2026-12-01 09:00 · 10 入 / 5 出',
-      running: '目录 笔记 · 2026-12-01 10:00',
+      reported: '整理· 12-01 09:00 · 10 入 / 5 出',
+      running: '整理· 12-01 10:00',
       hasUsagePerRow: 3,
     });
   });
@@ -915,16 +917,16 @@ describe('the gardener workbench view', () => {
     await vi.waitFor(() => expect(planNames()).toContain('旧主题的簇'));
 
     expect(saveResult('gardener-view-reveal-plan', {
-      // The default view is the newest plan; the notice named the other one.
       beforeReveal,
       afterReveal: planNames(),
       pickedStatus: (container.querySelector('.ark-gardener-job-on .ark-gardener-status') as HTMLElement).textContent,
-      planMeta: container.querySelector('.ark-gardener-plan .ark-gardener-report-meta')?.textContent,
+      hasTopicMeta: (container.querySelector('.ark-gardener-plan .ark-gardener-detail-meta')?.textContent ?? '')
+        .includes('主题 · 旧主题'),
     })).toEqual({
-      beforeReveal: ['最新规划的簇'],
+      beforeReveal: [],
       afterReveal: ['旧主题的簇'],
       pickedStatus: '已完成',
-      planMeta: '已完成 · 主题 · 旧主题',
+      hasTopicMeta: true,
     });
   });
 
@@ -996,6 +998,7 @@ describe('the gardener workbench view', () => {
   it('renders a finished plan as clusters with name, description and checkable notes', async () => {
     const h = harness(served({ folder: '整理/', jobs: [planned] }));
     const container = await mounted(h);
+    click(jobRows(container)[0]);
 
     await vi.waitFor(() => expect(clusters(container).length).toBe(2));
     const rows = clusters(container);
@@ -1009,8 +1012,8 @@ describe('the gardener workbench view', () => {
       descriptions,
       firstNotes: clusterBoxes(container, 0).map(box => box.checked),
       firstPaths: [...rows[0]!.querySelectorAll('.ark-gardener-source-path')].map(n => n.textContent),
-      // The plan job has no report: selecting the plan in the job list must not paint one.
-      reportSectionText: container.querySelector('.ark-gardener-report')!.textContent,
+      // The plan job has no report: selecting the plan in the job list hides the report pane.
+      reportSectionHidden: (container.querySelector('.ark-gardener-report') as HTMLElement).hidden,
       hasConfirm: rows.every(row => row.querySelector('.ark-gardener-cluster-keep') !== null),
       hasDiscard: rows.every(row => row.querySelector('.ark-gardener-cluster-drop') !== null),
     })).toEqual({
@@ -1021,7 +1024,7 @@ describe('the gardener workbench view', () => {
       ],
       firstNotes: [true, true],
       firstPaths: ['笔记/甲.md', '笔记/乙.md'],
-      reportSectionText: '选择一个作业查看整理报告。',
+      reportSectionHidden: true,
       hasConfirm: true,
       hasDiscard: true,
     });
@@ -1041,6 +1044,7 @@ describe('the gardener workbench view', () => {
       throw Error(url);
     });
     const container = await mounted(h);
+    click(jobRows(container)[0]);
     await vi.waitFor(() => expect(clusters(container).length).toBe(2));
 
     const addInput = () => clusters(container)[0]!.querySelector('.ark-gardener-input') as HTMLInputElement;
@@ -1073,6 +1077,7 @@ describe('the gardener workbench view', () => {
       return new Response(JSON.stringify({ folder: '整理/', jobs: [planned] }));
     });
     const container = await mounted(h);
+    click(jobRows(container)[0]);
     await vi.waitFor(() => expect(clusters(container).length).toBe(2));
 
     // Untick the second note, then confirm the first cluster.
@@ -1097,6 +1102,7 @@ describe('the gardener workbench view', () => {
       return new Response(JSON.stringify({ folder: '整理/', jobs: [plannedTopic] }));
     });
     const container = await mounted(h);
+    click(jobRows(container)[0]);
     await vi.waitFor(() => expect(clusters(container).length).toBe(1));
 
     const addInput = clusters(container)[0]!.querySelector('.ark-gardener-input') as HTMLInputElement;
@@ -1125,6 +1131,7 @@ describe('the gardener workbench view', () => {
       return new Response(JSON.stringify({ folder: '整理/', jobs: [planned] }));
     });
     const container = await mounted(h);
+    click(jobRows(container)[0]);
     await vi.waitFor(() => expect(clusters(container).length).toBe(2));
 
     click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-keep'));
@@ -1159,6 +1166,7 @@ describe('the gardener workbench view', () => {
       return new Response(JSON.stringify({ folder: '整理/', jobs: [planned] }));
     });
     const container = await mounted(h);
+    click(jobRows(container)[0]);
     await vi.waitFor(() => expect(clusters(container).length).toBe(2));
 
     click(clusters(container)[0]!.querySelector('.ark-gardener-cluster-drop'));
@@ -1175,6 +1183,7 @@ describe('the gardener workbench view', () => {
   it('an unusable plan shows its raw text and offers no confirm path', async () => {
     const h = harness(served({ folder: '整理/', jobs: [brokenPlan] }));
     const container = await mounted(h);
+    click(jobRows(container)[0]);
     const section = planSection(container);
     await vi.waitFor(() => expect(section.querySelector('.ark-gardener-invalid')).not.toBeNull());
 
@@ -1203,6 +1212,7 @@ describe('the gardener workbench view', () => {
       clusters: [], plan_is_valid: false, cluster_count: 0, result_text: '' };
     const h = harness(served({ folder: '整理/', jobs: [queued] }));
     const container = await mounted(h);
+    click(jobRows(container)[0]);
     const section = planSection(container);
     await vi.waitFor(() => expect(section.querySelector('.ark-gardener-progress')).not.toBeNull());
 
@@ -1246,7 +1256,7 @@ describe('the gardener workbench deletion suggestions', () => {
       executeDisabledUntilTicked: (pane.querySelector('.ark-gardener-delete-run') as HTMLButtonElement)?.disabled,
     })).toEqual({
       sources: ['笔记/甲.md', '笔记/乙.md'],
-      absorbers: ['并入 整理/甲乙两篇的实证结论.md', '并入 整理/甲乙两篇的实证结论.md'],
+      absorbers: ['→ 并入 整理/甲乙两篇的实证结论.md', '→ 并入 整理/甲乙两篇的实证结论.md'],
       reasons: ['结论已全部并入该笔记', '结论已全部并入该笔记'],
       checkboxes: 2,
       executeLabel: '执行删除',
@@ -1393,6 +1403,6 @@ describe('the gardener workbench deletion suggestions', () => {
       text: pane.textContent,
       checkboxes: pane.querySelectorAll('input[type="checkbox"]').length,
       hasExecute: pane.querySelector('.ark-gardener-delete-run') !== null,
-    })).toEqual({ text: '删除建议这次整理没有删除建议。', checkboxes: 0, hasExecute: false });
+    })).toEqual({ text: '删除建议 · 0 条这次整理没有删除建议。', checkboxes: 0, hasExecute: false });
   });
 });

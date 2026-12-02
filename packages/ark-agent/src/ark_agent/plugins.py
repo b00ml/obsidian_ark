@@ -925,8 +925,8 @@ class PluginHost:
             if plugin.name == "tasks" and asset == plugin.frontend:
                 preamble = await asyncio.to_thread(_tasks_keyword_preamble)
                 source = await asyncio.to_thread(path.read_bytes)
-                return Response(preamble + source, media_type="text/javascript")
-            return FileResponse(path)
+                return Response(preamble + source, media_type="text/javascript", headers={"Cache-Control": "no-store"})
+            return FileResponse(path, headers={"Cache-Control": "no-store"})
 
         @router.post("/{name}/jobs/{job_id}/rerun", response_model=JobRerunResponse)
         async def rerun(name: str, job_id: str):
