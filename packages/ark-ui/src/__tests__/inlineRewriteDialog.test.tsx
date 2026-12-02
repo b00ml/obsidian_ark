@@ -253,7 +253,7 @@ describe('InlineRewriteDialog · the ask itself', () => {
 
   it('switching preset asks again with that action and aborts the previous ask', async () => {
     const gate = deferred<InlineRewriteResult>();
-    const first = vi.fn(() => gate.promise);
+    const first = vi.fn<(ask: InlineRewriteAsk) => Promise<InlineRewriteResult>>(() => gate.promise);
     const mounted = mount({ request: first });
 
     buttonByText(mounted.container, '精简').click();
@@ -277,7 +277,7 @@ describe('InlineRewriteDialog · the ask itself', () => {
     await flush();
 
     expect(first).toHaveBeenCalledTimes(2);
-    expect(first.mock.calls[0][0].action).toBe('concise');
+    expect(first.mock.calls[0]![0].action).toBe('concise');
     expect(lastAsk(first).action).toBe('expand');
   });
 
