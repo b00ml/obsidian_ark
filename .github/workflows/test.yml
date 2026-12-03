@@ -20,8 +20,8 @@ jobs:
         with:
           python-version: "3.12"
       # Parallel: every test builds its own temp vault and binds a random port, so the workers do
-      # not collide. Serial this suite is about two hours; at -n 8 it is about half an hour.
-      - run: uv run --frozen --all-packages pytest packages -q --no-header -rs -n 8
+      # not collide. Use 4 workers on macOS (3 vCPU runner) to avoid CPU oversubscription flakes.
+      - run: uv run --frozen --all-packages pytest packages -q --no-header -rs -n ${{ matrix.os == 'macos-latest' && 4 || 8 }}
 
   lint:
     runs-on: ubuntu-latest
