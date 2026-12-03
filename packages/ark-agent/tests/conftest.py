@@ -493,6 +493,8 @@ def _build_template(root: Path) -> Path:
     vault.mkdir()
     (vault / "note.md").write_text("# note\n", encoding="utf-8", newline="\n")
     _git(vault, "init", "-q")
+    _git(vault, "config", "gc.auto", "0")
+    _git(vault, "config", "maintenance.auto", "false")
     _git(vault, "add", "-A")
     _git(vault, "commit", "-q", "-m", "initial")
     return vault
@@ -522,7 +524,7 @@ def make_vault(root: Path) -> Path:
             # No fixture ran yet in this worker (a direct call from a test): build the
             # template now, so later calls in the same worker copy it too.
             _template = _build_template(root.parent / "template-vault")
-        shutil.copytree(_template, vault)
+        shutil.copytree(_template, vault, ignore=shutil.ignore_patterns("*.lock"))
     return vault
 
 
