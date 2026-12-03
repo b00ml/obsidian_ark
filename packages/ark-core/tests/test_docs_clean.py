@@ -9,6 +9,14 @@ CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def test_docs_contain_no_control_characters():
-    files = [ROOT / "README.md", ROOT / "GLOSSARY.md", *ROOT.glob("docs/**/*.md"), *ROOT.glob("examples/**/*.md"), *ROOT.glob("skills/**/*.md")]
-    bad = [str(f.relative_to(ROOT)) for f in files if CONTROL.search(f.read_text(encoding="utf-8"))]
+    files = [
+        ROOT / "README.md",
+        ROOT / "INSTALL-FOR-AGENT.md",
+        ROOT / "GLOSSARY.md",
+        *ROOT.glob("Publish_docs/**/*.md"),
+        *ROOT.glob("docs/**/*.md"),
+        *ROOT.glob("examples/**/*.md"),
+        *ROOT.glob("skills/**/*.md"),
+    ]
+    bad = [str(f.relative_to(ROOT)) for f in files if f.exists() and CONTROL.search(f.read_text(encoding="utf-8"))]
     assert not bad, f"control characters in {bad}"

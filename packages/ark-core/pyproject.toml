@@ -1,6 +1,6 @@
 [project]
 name = "ark-core"
-version = "0.0.0"
+version = "0.1.0"
 description = "Ark Core: MCP server over a personal vault"
 requires-python = ">=3.12"
 dependencies = [

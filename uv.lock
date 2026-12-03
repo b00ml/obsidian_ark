@@ -262,7 +262,7 @@ dev = [
 
 [[package]]
 name = "ark-article"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "packages/ark-article" }
 dependencies = [
     { name = "httpx" },
@@ -287,7 +287,7 @@ dev = [{ name = "ark-testkit", editable = "packages/ark-testkit" }]
 
 [[package]]
 name = "ark-bili"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "packages/ark-bili" }
 dependencies = [
     { name = "bilibili-api-python" },
@@ -325,7 +325,7 @@ dev = [{ name = "ark-testkit", editable = "packages/ark-testkit" }]
 
 [[package]]
 name = "ark-core"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "packages/ark-core" }
 dependencies = [
     { name = "litellm" },
@@ -342,7 +342,7 @@ requires-dist = [
 
 [[package]]
 name = "ark-testkit"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "packages/ark-testkit" }
 dependencies = [
     { name = "mcp" },
@@ -353,7 +353,7 @@ requires-dist = [{ name = "mcp", specifier = ">=2,<3" }]
 
 [[package]]
 name = "ark-workspace"
-version = "0.0.0"
+version = "0.1.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]

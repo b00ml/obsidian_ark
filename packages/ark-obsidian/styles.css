@@ -95,30 +95,36 @@ body {
   display: flex;
   align-items: center;
   gap: var(--ark-space-1);
-  padding: var(--ark-space-2) var(--ark-space-4);
+  padding: var(--ark-space-1) var(--ark-space-3);
   border-bottom: 1px solid var(--ark-border-soft);
   background: var(--ark-bg);
+  overflow-x: auto;
+  scrollbar-width: none;
   flex: none;
+}
+
+.ark-nav::-webkit-scrollbar {
+  display: none;
 }
 
 .ark-nav-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: var(--ark-space-2);
-  /* 36px on the 4px grid: the row had shrunk to 28px and read as a control strip rather than
-     the panel's primary navigation next to 14px body text. */
-  height: 36px;
-  padding: 0 var(--ark-space-3);
+  flex: none;
+  gap: var(--ark-space-1);
+  height: 28px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
   border: none;
   border-radius: var(--ark-radius-sm);
   background: transparent;
   color: var(--ark-text-muted);
   font-family: inherit;
-  /* 13.5px, not 12px: labels sit beside the panel's 13.5px base text now. */
-  font-size: var(--ark-text-base);
+  font-size: var(--ark-text-sm);
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--ark-motion) ease, color var(--ark-motion) ease;
 }
@@ -142,7 +148,7 @@ body {
   position: absolute;
   left: var(--ark-space-2);
   right: var(--ark-space-2);
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   border-radius: 1px;
   background: var(--ark-accent);
@@ -157,14 +163,14 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   color: currentColor;
 }
 
 .ark-nav-icon svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .ark-nav-badge {
@@ -2021,6 +2027,14 @@ input.ark-inline-rewrite-instruction:focus-visible {
   outline-offset: 1px;
 }
 
+button.ark-nav-btn {
+  height: 28px;
+  min-height: 0;
+  padding: 0 var(--ark-space-2);
+  font-size: var(--ark-text-sm);
+  line-height: 1;
+}
+
 button.ark-nav-btn-active,
 button.ark-nav-btn-active:hover {
   color: var(--ark-text);
@@ -3028,6 +3042,13 @@ button.ark-turn-actions-undo:hover {
   border-color: var(--ark-border);
   background: var(--ark-bg-sunken);
   color: var(--ark-danger);
+}
+
+/* Widen the diff modal beyond Obsidian's 560px dialog default so both columns of prose stay
+   readable side by side instead of wrapping every few words. */
+.modal.ark-turn-diff-modal {
+  width: min(92vw, 1160px);
+  max-width: 92vw;
 }
 
 /* The diff modal's mount: the shared `SplitDiffView` owns every pixel inside it. `min-height` is

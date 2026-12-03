@@ -104,7 +104,7 @@ def _doctor(args) -> None:
     if config.agent_session_tokens or config.agent_daily_tokens:
         print("OK    budget    [budget.agent] is set")
     else:
-        print("WARN  budget    no [budget.agent]: the chat endpoint refuses requests until one is set")
+        print("INFO  budget    no [budget.agent] configured (unlimited)")
     for tier, model in (("fast", config.fast_model), ("deep", config.deep_model)):
         if model:
             print(f"INFO  model     {tier} = {model}")

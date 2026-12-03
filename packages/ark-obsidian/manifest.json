@@ -1,9 +1,10 @@
 {
   "id": "ark",
   "name": "Ark",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "minAppVersion": "1.0.0",
-  "description": "Ark knowledge base interface",
-  "author": "Ark contributors",
+  "description": "Local-first AI knowledge workbench for Obsidian: inline annotation co-authoring, Git snapshot undo, knowledge gardener, and multi-host MCP.",
+  "author": "b00ml",
+  "authorUrl": "https://b00ml.github.io/",
   "isDesktopOnly": true
 }

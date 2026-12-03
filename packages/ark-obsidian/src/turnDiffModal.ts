@@ -49,7 +49,8 @@ export class TurnDiffModal extends Modal {
   }
 
   onOpen(): void {
-    const { contentEl, titleEl } = this;
+    const { contentEl, modalEl, titleEl } = this;
+    modalEl?.addClass?.('ark-turn-diff-modal');
     titleEl.setText(`本轮改动 ${this.commit.slice(0, 8)}`);
     const mount = contentEl.createDiv({ cls: 'ark-turn-diff' });
     const unmount = mountSplitDiffView(mount, { loading: true });

@@ -69,16 +69,17 @@ ark-core、ark-agent 仍是两个独立的包，边界照旧（§3.2）；部署
 ```
 main/                未来公开仓库的根目录
   packages/
-    ark-core/        四子系统 + MCP server
-    ark-agent/       loop + /v1 SSE + 调度器 + 插件宿主
-    ark-obsidian/    TS 插件 + 插件视图加载
+    ark-core/        四子系统 + 批注受管存储 + MCP server
+    ark-agent/       loop + /v1 SSE + 调度器 + 插件宿主 + 后台异步作业引擎
+    ark-ui/          Preact 共享组件原语 + --ark-* 语义 Token + 视觉验收工装
+    ark-obsidian/    TS 插件 + CM6 批注适配器 + 插件视图加载
     ark-bili/        扩展：B 站元信息、字幕、转写（M1 起在 packages/ 下，不单设 extensions/）
     ark-article/     扩展：公众号/网页文章抓取清洗（同上）
     ark-testkit/     扩展包共用的测试夹具（stdio MCP 客户端、假的 HTTP 上游）
   plugins/           Ark 插件，每个一个目录：后端（Python）+ 界面（TS），见 §10.3
-    tasks/           任务管理（M2b）
-    workshop/        产出工坊（M3）
-    collect/         采集（M3）
+    tasks/           任务管理（M2b 已交付）
+    collect/         采集（M3 已交付）
+    gardener/        知识园丁（Spec 4 已交付）
   skills/            SKILL.md，所有宿主共用
   examples/          各宿主的连接示例（astrbot/、codex/、dsh/）
   evals/             手写用例（run.py）+ 轨迹升格的回归用例（cases/、loop.py）+ 门禁（gate.py）
@@ -635,7 +636,7 @@ ark-agent 读取自身的连接配置与 Skill（见 §6），外部宿主使用
 **首批插件**（只列定位；数据格式、外部依赖和验收各自单独设计）：
 
 - **任务管理**（`tasks`，M2b 已交付）：任务存为 `<data_dir>/tasks/` 下的笔记，每项一个 Markdown 文件，frontmatter 记 `id`（系统生成 `t-<UTC日期>-<8位hex>`）、`title`（非空）、`status`（`todo`/`doing`/`done`，新建默认待办）、`due_at`（可空，必须带 UTC 偏移）、`start_at`（可空带偏移起点，仅显式传入时写入，`null` 清除、键缺省不动；plan/split 不推断；不触发提醒与调度）、`parent`（可空，指向同插件任务 ID）、`tags`（可空字符串列表：创建缺省不落键、显式 `null` 落键，列表写入去重保序且原样保留不裁剪；更新 `null` 清除、键缺省不动；手工标签原值不改写，非法值进 `problems`；其余字段有效的任务仍参与列表、父子关系、今日、回顾与提醒，但不匹配标签、不计入标签分布；API 显式传入非法值则拒绝且不写入；plan/split 不推断）、`created_at`（创建时刻）、`completed_at`（可空完成时刻：经 API 置为 done 时打戳，离开 done 即清除，手工写入的值保留不覆盖，非法值进 `problems`），正文保存描述；未知 frontmatter 与手写正文跨更新保留。当前文件始终权威：手改、撤销、删除都在下一次查询、扫描或操作中生效，无效记录（无偏移时间、非法状态、重复 ID、父任务缺失或成环）进 `problems` 报告、不猜测不改写。父任务完成不自动完成子任务，反之亦然。能力：`tasks_list_tasks`/`tasks_today`/`tasks_create_task`/`tasks_update_task`/`tasks_plan_tasks`/`tasks_split_task` 六个 MCP 工具（外部宿主与自带 agent 共用），`GET/POST/PATCH /v1/plugins/tasks/tasks` 插件 HTTP，Obsidian 任务视图（三列看板、拖动改状态、创建与编辑表单、父子标记、打开笔记）；`plan_tasks`/`split_task` 经 `ctx.llm` 各用一次预算内模型调用，整份输出校验后才写入，不推断截止时间、不覆盖既有任务、不自动标记父任务完成，每次调用一个可整体撤销的快照（聊天轮内并入该轮）。今日上下文：未完成且有截止的任务按"自身偏移的今日"与"已逾期"分列写进 `context.md`，随任务操作与分钟级扫描（UTC cron）同步，内容未变不写；提醒：截止时间即提醒时间，到期判定为绝对时间比较，`reminder_id = 任务ID@截止时间`，按标识去重与确认；回顾：手动生成——`POST /v1/plugins/tasks/reviews`（body `period=week|month|year`，可选 `tags` 字符串列表——须全部带有（AND 语义）——与 `query` 关键词——标题与描述的 casefold 子串；参数缺省、`null` 或空白时不约束，聚合与未筛选完全一致，非法类型拒绝；筛选激活时正文带一行「回顾筛选」口径说明，未筛选不出现）以当刻现算覆盖写 `reviews/<周期>.md` 回顾笔记（周报 `2026-W48.md`、月报 `2026-11.md` 覆盖刚完整结束的周期，年报 `2026.md` 为当前自然年全年聚合），完成清单按 `completed_at` 自身 UTC 偏移的日历日归期，条目为 `[[任务ID|标题]]` 链接，每次生成一个可整体撤销的快照（重复生成即覆盖），`reviews/` 整树不作为任务列出；自动调度已移除，手工放置的文件不动。作为第一个插件，用来检验 API 够不够。
-- **产出工坊**（`workshop`，M3）：每个产出需求一个 `<data_dir>/workshop/` 下的笔记，写明周期、prompt 或 Skill、输入范围、输出位置和是否发邮件；插件把它们注册成定时任务。每日摘要是它的第一个模板。
+- **产出工坊**（`workshop`，已于 Spec 4 裁撤）：原计划的定时简报与浮章重排属伪需求，写作与梳理诉求已并入划词批注共笔（Spec 3b）及下述 `gardener` 插件。
 - **采集**（`collect`，M3 手动采集列表，首版已交付）：采集条目存为 `<data_dir>/collect/` 下的笔记，每条一个 Markdown 文件，frontmatter 记来源链接（原样保留）、来源类型、处理状态、采集时刻与生命周期（`lifecycle: active|archived|discarded`，与处理状态正交，无键旧文件视同 active）。网页文章按规范化链接识别身份：只忽略跟踪参数与页内片段，能区分文章的参数保留；B 站按 `bili:<BV号>:p<N>` 识别（未指定分 P 视同第 1 个，`p=2` 是另一条；短链经 `bili_meta` 解析后按规范 BV 复核身份）。重复与并发提交（含仅跟踪参数或片段不同、同一 BV 的无 p 与 p=1）命中同一条记录，不产生重复条目或笔记。提交即处理：文章经 `article_fetch`、B 站经 `bili_meta`+`bili_transcript` 取内容，一次预算内模型调用产出三节摘要，经 Core 写边界写入 `收件箱/采集/` 的摘要笔记；B 站无可用字幕时启动可选本地转写，条目落 `pending` 并记任务号。服务端按分钟检查待转写任务，完成后按条目记录的模板自动续接摘要与写入，不依赖 Obsidian 页面；页面只读取状态。转写失败或重启导致任务丢失时，条目落 `failed`，记录原因，保留手动重试入口。服务启动时也会将已领取但中断的转写条目标为可重试失败，不覆盖中断前已生成的笔记。提交、列出与去重经 `GET/POST /v1/plugins/collect/entries` 插件 HTTP；共享 MCP 宿主也可用 `collect_submit(url, title?, template?)` 提交同一管线、用只读 `collect_status(id)` 查询同一记录，提交返回完整公开条目及是否新建，状态查询仅返回回执字段，不产生第二条数据路径。归档/丢弃/恢复是 `PATCH /v1/plugins/collect/entries` 上只动 lifecycle 一键的状态迁移：条目移出主列表但保留来源、处理结果与摘要笔记，恢复不重新采集，重复提交命中归档/丢弃条目时定位原记录、切到对应视图、不自动恢复。分类与标签是 Collect 局部元数据：分类定义在插件数据目录的保留名文件 `categories.md`（frontmatter 一个列表），条目按名引用（`category`）并带自由 `tags`；改名在同一请求操作内同步改写定义与全部条目引用，删除只把引用置回未分类；条目元数据走同一路由的 `set_meta` 动作（三态语义：新值/null/键省略），`GET/POST/PATCH/DELETE /v1/plugins/collect/categories` 管理定义；全部写入都在插件数据目录内，不改 Vault 其他笔记。Obsidian 采集视图提交链接、在主列表/已归档/已丢弃视图间浏览整理并阅读摘要；订阅等后续能力随对应票落地。AstrBot 的 QQ 私聊示例用共享 Collect 工具提交链接；独立总结流程仍保留。
 - **知识园丁**（`gardener`，已交付）：把一批指定笔记整理成成熟笔记，并把整理报告交回工作台页面。没有模型可见的专用工具，也不写自己的数据目录：一次整理就是一个后台异步作业（`ctx.jobs`），写入由作业内的模型经 Core 的 `write` / `patch` 完成，整次整理合为一个可撤销快照。两种作业：`synthesize`（输入是一批来源，产出成熟笔记与 `gardener-report` 报告）与 `plan`（输入是范围 `{scope: "vault"}` 或 `{scope: "topic", text}`，只读标题、目录、标签与标题大纲，产出经 `gardener-plan` 围栏交回的若干主题簇，每簇 `{name, description, notes}`；主题入口只产一个簇）。规划的元数据边界由作业工具表保证，而且是 **allowlist**：`ctx.jobs.submit(..., allow_tools=("query_notes", "outline", "ark_plan"))` 让模型看得见、调得到的只有这三个——`read`、`search`、`recall`、全部写工具、两个挂载工具与批注组都不在其中。排除法在这里不够：批注组声明了 `keywords: ("批注", "改稿", "revise")`，而规划提示词逐篇带着候选笔记的**标题**，一篇名为 `笔记/批注写法整理.md` 的笔记曾因此让 `ark_annotations_list`（把正文以 `原文：「…」` 引回）与 `ark_annotations_resolve`（vault 写入）进入规划作业的工具表，两者都不是 `external_write`，排除法从未点名；allowlist 没有这个洞，因为它按「只允许这些」而不是「减掉这些」判。规划结果在解析时按提交时快照的可见笔记再过滤一次，`[core] ai_exclude` 与 `ark_ai: false` 的笔记不进入任何候选或簇。每个确认的簇各自提交一个 `synthesize` 作业；确认前的候选清单可增删。报告/规划缺失或不合格时作业仍记 `succeeded`，记录的 `result` 为空，页面显示原文并注明格式无效、不出现执行入口。设置项 `folder`（默认 `整理/`）决定新建成熟笔记的位置，提交时快照进作业 `input`。流程与写法由 `skills/gardener/` 与 `skills/gardener-plan/` 两个 Skill 规定，作业启动时经提示词首行的 `/<skill>` 强制装载。确定性评测在 `evals/gardener/`（专用评测库 + 七条真模型用例，评分全部确定性、不调评委模型），接入 `evals/gate.py` 的**手动套件** `--only gardener`：CI 与 pre-push 都不跑它。
 
@@ -877,6 +878,12 @@ M2a 的人工验收暴露出一个缺口：`ark/agent-runs.jsonl` 只有轮次�
 5. `ark.error` 后端双形状（预算=`code+message`，模型/服务=`error+category`），前端只认前者——模型失败在面板炸成 `undefined.trim` 而非显示真实错误。前端先归一化两形状过渡（`09c1227`）；Spec 3a 契约门禁落地时后端已统一为规范形状 `{code, message, category?, turn_id?}`（`343c42f`），全部 `ark.*` 载荷以 `packages/ark-agent/contract.schema.json` 快照为线上权威，legacy `{error, category}` 形状不再是契约的一部分。
 
 **挂起项（按用户裁量）**：审批附言（2-1/2-2/2-3）的实机载体待外部 MCP 工具自然使用（本 vault 对话流外部写稀少，机制自动化已覆盖）；collect/tasks 视图的挂载按钮未接入（能力已交付）；水位压缩、容灾切换、think 净化为自然观察项；`ark_plan` 为模型自主选用，短任务未触发（机制自动化已覆盖，用户裁量：分钟级任务价值有限，留待长程任务）。
+
+### Spec 3a / 3b / 4 修订（2026-11-29 ～ 2026-12-02）：共享 UI 与契约门禁、划词批注共笔、知识园丁
+
+- **Spec 3a（`ui-foundation-and-contract`，2026-11-29 已交付并实机验收，`41b8d60`）**：确立 `main/DESIGN.md`（4px 栅格、90:10 中性色、`button.` 选择器卫生）；新增 `packages/ark-ui/`（Preact + `--ark-*` 语义 Token + `SplitDiffView` 词级对照 + 真实 Chromium harness）；在 `ark-agent` 落地 `contract.schema.json` 前后端 Pydantic 单源契约门禁，并随后于 2026-12-02 完成顶部导航压缩与宽双栏 Diff 弹窗打磨。
+- **Spec 3b（`coauthoring-and-annotations`，已交付，`dce6c86` / `185387e`）**：落地 `ark_core.annotations`（`ark/annotations/<path_hash>.json` 弹性锚定、`move` 伴随迁移、排除出普通检索）与 `/v1/annotations/*`、`POST /v1/creation/inline` HTTP 边界（ADR 0005：不暴露到外部 `/mcp`、日常 UI 编辑不刷 Git commit）；Obsidian 端通过 CM6 薄适配器提供彩色下划线与划词轻浮条（`添加到对话` / `快捷润色` / `加批注` / `删减`）及原生「批注」Tab；`skills/revise/SKILL.md` 保证按批注改稿与批注核销落入单个 Git 快照，`undo` 同步还原正文与批注状态。
+- **Spec 4（`knowledge-gardener`，2026-12-02 已交付并实机验收，`dc554de`）**：按 ADR 0007 在宿主落地通用后台异步作业引擎 `ctx.jobs`（`.ark/jobs/<id>.json`，最多 2 并发排队，重启标 `interrupted` 可重跑，不挂载 `external_write`，规划作业通过 `allow_tools` 白名单严格锁死元数据边界）；Core 新增 `delete` 工具（支持替换吸收并全库重写入链，只读目录拒删）；上线 `plugins/gardener/` 三种入口（目录/标签/手动多选、主题入口、全库规划）与「删除建议默认全不勾选，人工勾选后单快照删除并自动修全库双链」；在 `accept-vault` 完成 Obsidian CLI 实机三入口 + 勾选删重 + `unresolved` 零断链交叉校验及 `evals/gardener/` 确定性评测（见 `docs/agents/deploy-checklist.md`）。
 
 ### 仍待定，等数据再定
 

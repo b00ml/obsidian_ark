@@ -85,6 +85,9 @@ def test_a_missing_chat_model_warns_but_does_not_fail(tmp_path, capsys):
 
     assert code == 0
     assert "WARN" in out
+    assert "INFO  budget" in out
+    assert "unlimited" in out
+    assert "refuses requests" not in out
 
 
 def test_an_explicit_config_path_is_respected(tmp_path, capsys, fake_model):

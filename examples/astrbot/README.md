@@ -1,6 +1,6 @@
 # AstrBot 接入示例
 
-在个人 QQ 私聊中查笔记、提交链接到 Collect、使用 Tasks。AstrBot 自己处理 QQ 消息，通过一个 Streamable HTTP MCP 连接直连 Ark Core；不经 Ark Agent 的 `/v1/chat/completions`，也不使用 `/v1/actions`。**状态：2026-11-23 用户确认个人 QQ 私聊验收通过（AstrBot Desktop v4.29.4）**。更换环境仍按[真实 QQ 验收](../../docs/acceptance-astrbot.md)。
+在个人 QQ 私聊中查笔记、提交链接到 Collect、使用 Tasks。AstrBot 自己处理 QQ 消息，通过一个 Streamable HTTP MCP 连接直连 Ark Core；不经 Ark Agent 的 `/v1/chat/completions`，也不使用 `/v1/actions`。**状态：2026-11-23 用户确认个人 QQ 私聊验收通过（AstrBot Desktop v4.29.4）**。更换环境仍须先完成真实 QQ 验收的白名单拦截预检。
 
 ## 先锁定 QQ 入口
 
@@ -9,7 +9,7 @@
 1. 为 QQ 适配器建专用配置档（profile），把该适配器的**全部会话**路由到此档（配置路由可用 `<适配器实例 ID>::`，这不是白名单值）。确认没有更具体的路由把群或其他私聊送回默认档；默认档和其他入口不用 Ark 人格或工具。
 2. 在该档的「访问控制 → 白名单」启用检查（`platform_settings.enable_id_white_list: true`）及拦截日志（`id_whitelist_log: true`）。`id_whitelist` **只填一条** AstrBot 日志中核对过的获准私聊完整会话 ID，格式为 `<适配器实例 ID>:FriendMessage:<获准用户的 QQ 账号 ID>`。不要填裸 QQ 号、昵称、通配符或任何群 ID；不要允许任何群。`wl_ignore_admin_on_friend` 和 `wl_ignore_admin_on_group` **都设为 `false`**。
 3. `dashboard.host` 设为 `127.0.0.1`，检查 `DASHBOARD_HOST` / `ASTRBOT_DASHBOARD_HOST` 没有把实际监听改到外部地址。更换初始管理密码，保持登录认证，不启用 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH` 或旧同名开关 `DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH`。从宿主机外验证 WebUI 不可达，不用端口转发、隧道或反向代理暴露它。Core 和同机 QQ 适配器也不对外暴露。QQ 白名单**不保护 WebChat**；它不是这个接入的入口，保持 WebChat 不使用 Ark 人格或工具。
-4. 完成[验收清单的拦截预检](../../docs/acceptance-astrbot.md#入口拦截先不接-ark)。空白名单（包括只填空白）会跳过检查；QQ 登录不可用、会话身份不确定、群或非获准账号未实际拦截时，保持 Ark 断开。连上一次性验收 Vault 后还须重跑负向测试，有任何可疑行为立即断开；未验收前不接个人 Vault。更换适配器、路由或版本后重验，不能用人格提示词作为权限控制。
+4. 先用未在白名单的账号与群聊实测拦截预检（确保不接 Ark 前能准确拦截）。空白名单（包括只填空白）会跳过检查；QQ 登录不可用、会话身份不确定、群或非获准账号未实际拦截时，保持 Ark 断开。连上一次性验收 Vault 后还须重跑负向测试，有任何可疑行为立即断开；未验收前不接个人 Vault。更换适配器、路由或版本后重验，不能用人格提示词作为权限控制。
 
 **ChatUI 说明：** v4.29.4 没有单独的“禁用 WebChat MCP 工具”开关；内置 ChatUI 使用本机 WebUI 会话所选的配置文件/人格，默认人格可能包含全部可用工具。此单人本机验收把经过认证且仅监听回环地址的 ChatUI 视作知识库所有者的管理入口；这不等于严格限制为“只能从 QQ 使用”。WebUI 不可被其他设备访问，不能用转发、隧道或反向代理绕过此约束。若需求改为连本机所有者也只能从 QQ 使用，当前验收不要连接 Ark，须先另行设计渠道隔离。源码见 [Agent 工具选择](https://github.com/AstrBotDevs/AstrBot/blob/v4.29.4/astrbot/core/astr_main_agent.py)。
 

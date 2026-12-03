@@ -164,7 +164,7 @@ chat = "openai/fake"
 chat_api_base = "{fake_model.api_base}"
 
 [budget.agent]
-session_tokens = 10000
+session_tokens = 50000
 daily_tokens = 100000
 """,
         encoding="utf-8",

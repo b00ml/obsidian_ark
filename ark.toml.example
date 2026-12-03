@@ -1,0 +1,40 @@
+# Ark Vault 配置文件示例（放入你的 Obsidian Vault 根目录并重命名为 ark.toml）
+# 注意：API Key 与 ARK_TOKEN 请放在同目录的 .env 中，切勿写入本文件。
+
+vault = "."
+readonly = ["raw/"]
+
+[core]
+listen = "127.0.0.1:8650"
+# 采集扩展（独立只读子进程，经 ark-core 统一暴露工具）
+extensions = ["ark-bili", "ark-article"]
+# 局域网/Tailscale 远程访问时放行对应 Host（默认仅本机回环可用）
+# allowed_hosts = ["100.x.y.z:8650"]
+# AI 检索隐私阀门：目录内笔记对 search / recall / query_notes / 反向链接不可见
+# ai_exclude = ["私人", "日记"]
+
+[model]
+# 推荐默认：DeepSeek（在 .env 中填写 DEEPSEEK_API_KEY）
+chat = "deepseek/deepseek-chat"
+# 也支持 OpenAI / Anthropic 或任意 OpenAI 兼容端点：
+# chat = "openai/gpt-4o"
+# chat = "anthropic/claude-sonnet-4-20250514"
+# chat_api_base = "https://your-openai-compatible-endpoint/v1"
+
+# 可选分层模型（未配置时自动回退到 chat）
+# fast = "deepseek/deepseek-chat"
+# deep = "deepseek/deepseek-reasoner"
+
+[plugins]
+# 内置 Ark 插件：任务管理（tasks）、内容采集（collect）、知识园丁（gardener）
+enabled = ["tasks", "collect", "gardener"]
+data_dir = "Ark 工作区"
+
+# 可选：不填 [budget.agent] 表示无限制；如需限制单轮/单日 token 上限可取消注释
+# [budget.agent]
+# session_tokens = 200000
+# daily_tokens = 2000000
+
+# 可选：无需确认卡片即可自动放行的外部 MCP 工具（支持通配符）
+# [actions]
+# auto_approve = []

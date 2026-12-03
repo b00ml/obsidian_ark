@@ -22,10 +22,10 @@ class _DshLoader(yaml.SafeLoader):
 _DshLoader.add_constructor("tag:yaml.org,2002:js", lambda loader, node: _JsExpr(loader.construct_scalar(node)))
 
 
-def _readme_section(heading: str) -> str:
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+def _hosts_section(heading: str) -> str:
+    text = (ROOT / "Publish_docs" / "hosts.md").read_text(encoding="utf-8")
     match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.DOTALL | re.MULTILINE)
-    assert match, f"README.md has no '## {heading}' section"
+    assert match, f"Publish_docs/hosts.md has no '## {heading}' section"
     return match.group(1)
 
 
@@ -82,14 +82,14 @@ def test_host_examples_carry_no_plaintext_token_or_bilibili_credentials():
 
 
 def test_readme_marks_codex_unaccepted_and_dsh_supported():
-    codex = _readme_section("接入 Codex")
+    codex = _hosts_section("接入 Codex")
     assert "状态：已跳过，未验收" in codex
     assert "手动验收" in codex
-    assert "状态：已支持" in _readme_section("接入 dsh")
+    assert "状态：已支持" in _hosts_section("接入 dsh")
 
 
 def test_readme_manual_acceptance_lists_steps_and_release_prerequisite():
-    section = _readme_section("Codex 与 dsh 的手动验收")
+    section = _hosts_section("Codex 与 dsh 的手动验收")
     for phrase in ("没找到", "撤销", "Comments", "首次公开发布"):
         assert phrase in section
 
@@ -143,6 +143,6 @@ def test_astrbot_example_documents_deployment_premises():
 
 
 def test_readme_links_to_the_astrbot_acceptance_checklist():
-    section = _readme_section("接入 AstrBot")
+    section = _hosts_section("接入 AstrBot")
     assert "个人 QQ 私聊" in section
-    assert "docs/acceptance-astrbot.md" in section
+    assert "examples/astrbot/README.md" in section
