@@ -1,48 +1,84 @@
-# Ark v2
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="Ark — 本地优先的 Obsidian AI 知识工作台与多宿主个人大脑">
+</p>
 
-**本地优先（Local-First）的 Obsidian AI 知识工作台与多宿主个人大脑**  
-Markdown 唯一真源 · 单操作 Git 快照撤销 · 划词批注共笔 · 后台知识园丁 · 多宿主共享 MCP
+<p align="center">
+  <a href="https://github.com/b00ml/obsidian_ark/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/version-v0.1.0-4f8a8b.svg" alt="Version v0.1.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License MIT"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12+-blue.svg" alt="Python 3.12+"></a>
+  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-Desktop-7c3aed.svg" alt="Obsidian Desktop"></a>
+  <a href="https://b00ml.github.io/projects/ark-workbench/demo/"><img src="https://img.shields.io/badge/在线体验-免登录交互原型-4f8a8b.svg" alt="Online Demo"></a>
+  <a href="https://www.bilibili.com/video/BV1BhkkzgEe9?vd_source=295f4888dedbd35883657ef967892dcb"><img src="https://img.shields.io/badge/Bilibili-演示视频-fb7299.svg" alt="Bilibili Video"></a>
+</p>
 
-[![Version](https://img.shields.io/badge/version-v0.1.0-blue.svg)](https://github.com/b00ml/obsidian_ark/releases/tag/v0.1.0)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![Obsidian](https://img.shields.io/badge/Obsidian-Desktop-7c3aed.svg)](https://obsidian.md/)
-
-> **在线体验与演示**（链接与截图将在发布后回填）：
-> - 在线免登录交互原型：[Ark Workbench Demo](https://b00ml.github.io/projects/ark-workbench/demo/)
-> - 产品概念介绍：[Ark Workbench Product](https://b00ml.github.io/projects/ark-workbench/product/)
-> - 演示视频：B 站演示视频（待回填）
-> - 界面截图：对话与划词批注共笔 / 词级红绿 Diff 撤销 / 知识园丁工作台（待回填）
+<p align="center">
+  <a href="https://b00ml.github.io/projects/ark-workbench/demo/"><strong>在线免登录交互原型</strong></a> ·
+  <a href="https://www.bilibili.com/video/BV1BhkkzgEe9?vd_source=295f4888dedbd35883657ef967892dcb"><strong>B 站完整演示视频</strong></a> ·
+  <a href="https://b00ml.github.io/projects/ark-workbench/product/"><strong>产品概念页</strong></a> ·
+  <a href="INSTALL-FOR-AGENT.md"><strong>Agent 自动安装协议</strong></a> ·
+  <a href="Publish_docs/install-human.md"><strong>人类安装指南</strong></a>
+</p>
 
 ---
 
-## 快速开始：两条安装路径
+## 界面实录与在线体验
 
-你可以自己按 5 步完成安装，也可以直接把本仓库的自动安装协议交给你的 AI 编码助手代劳。
+无需本地部署，可直接打开 **[Ark 在线免登录交互原型](https://b00ml.github.io/projects/ark-workbench/demo/)** 体验完整工作流，或观看 B 站演示视频 **[《Obsidian——Ark，本地优先，承载多端多源知识，让AI时代的收集、整理与复用闭环。》](https://www.bilibili.com/video/BV1BhkkzgEe9?vd_source=295f4888dedbd35883657ef967892dcb)**。
 
-### 路径 A：我是人类，自己动手 5 步安装
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./assets/readme/showcase-workbench.png" width="100%" alt="Ark Obsidian 侧栏八大能力工作台与左侧 Markdown 真源">
+      <br><sub><b>八大能力工作台</b>：左栏纯 Markdown 真源，右栏对话、批注、采集、园丁与任务</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./assets/readme/showcase-diff.png" width="100%" alt="Ark 划词批注批量改稿后的双栏词级 Diff 与单操作 Git 快照撤销">
+      <br><sub><b>词级 Diff 与单操作撤销</b>：多条划词批注一次改稿，红删绿增逐词核对、一键整体回滚</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./assets/readme/showcase-collect.png" width="100%" alt="Ark 三栏多源采集台：支持网页与 B 站视频自动摘要和失败重试">
+      <br><sub><b>多端多源采集（collect）</b>：网页与 B 站视频自动提取要点入库，异常链接保留原址重试</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./assets/readme/showcase-gardener.png" width="100%" alt="Ark 知识园丁：后台综合成熟笔记，删除建议必须经人勾选确认">
+      <br><sub><b>可控知识园丁（gardener）</b>：后台将碎片笔记合成为成熟笔记，删除建议必须经人勾选</sub>
+    </td>
+  </tr>
+</table>
 
-前置依赖：Python 3.12+、[`uv`](https://docs.astral.sh/uv/)、Git、Obsidian 桌面版、任意 LiteLLM 兼容模型 API Key（推荐 DeepSeek）。
+---
 
-完整图文与排错指南见 **[人类安装指南](Publish_docs/install-human.md)**，核心流程如下：
+## 快速开始：推荐交给 AI Agent 自动安装
 
-1. **安装后端依赖**：`uv sync --all-packages`
-2. **初始化知识库（Vault）**：在你的 Obsidian Vault 根目录运行 `ark init`，按 [`ark.toml.example`](ark.toml.example) 与 [`.env.example`](.env.example) 填入模型与 API Key，运行 `ark doctor --probe` 验证连通性
-3. **启动本机服务**：`ark serve --config <你的Vault>/ark.toml`（默认监听 `http://127.0.0.1:8650`）
-4. **安装 Obsidian 插件**：从 [GitHub Releases](https://github.com/b00ml/obsidian_ark/releases/tag/v0.1.0) 下载 `ark-obsidian-v0.1.0.zip`，解压到 `<你的Vault>/.obsidian/plugins/ark/`，在 Obsidian 启用并填入服务地址与 `.env` 中的 `ARK_TOKEN`
-5. **闭环验证**：打开 Ark 侧栏发起一次只读问答，并在任意笔记划词留一条批注
+Ark 针对 AI 编码助手（Claude Code / Cursor / Codex / DeepSeek Harness）提供了确定性的安装与验收协议。**推荐优先使用路径 A**，让你的 Agent 自动完成环境检查、服务启动、插件部署与闭环验收。
 
-### 路径 B：交给你的 AI Agent 自动安装（Claude Code / Cursor / Codex / DSH）
+### 路径 A（推荐）：交给 AI Agent 自动安装
 
-将本仓库克隆到本地后，把下面这段指令直接发给你的 AI 编程助手，它会按 **[`INSTALL-FOR-AGENT.md`](INSTALL-FOR-AGENT.md)** 中的确定性步骤与安全红线完成部署并自动验收：
+将本仓库克隆到本地后，把下面这段指令直接发给你的 AI 编程助手，它会严格按 **[`INSTALL-FOR-AGENT.md`](INSTALL-FOR-AGENT.md)** 的步骤与安全红线完成部署并汇报结果：
 
 ```text
 请阅读本仓库根目录的 INSTALL-FOR-AGENT.md，严格按其中的步骤与安全红线，帮我把 Ark 后端服务和 Obsidian 插件安装并配置到我的本地知识库，全部验收通过后汇报结果。
 ```
 
+### 路径 B：人类手动 5 步安装
+
+前置依赖：Python 3.12+、[`uv`](https://docs.astral.sh/uv/)、Git、Obsidian 桌面版、任意 LiteLLM 兼容模型 API Key（推荐 DeepSeek）。完整图文与排错见 **[人类安装指南](Publish_docs/install-human.md)**：
+
+1. **安装后端依赖**：`uv sync --all-packages`
+2. **初始化 Vault**：在你的 Obsidian Vault 根目录运行 `ark init`，按 [`ark.toml.example`](ark.toml.example) 与 [`.env.example`](.env.example) 填入模型与 API Key（UTF-8 无 BOM），运行 `ark doctor --probe` 验证连通性
+3. **启动本机服务**：`ark serve --config <你的Vault>/ark.toml`（默认监听 `http://127.0.0.1:8650`）
+4. **安装 Obsidian 插件**：从 [GitHub Releases](https://github.com/b00ml/obsidian_ark/releases/tag/v0.1.0) 下载 `ark-obsidian-v0.1.0.zip`，解压到 `<你的Vault>/.obsidian/plugins/ark/`，在 Obsidian 启用并填入服务地址与 `.env` 中的 `ARK_TOKEN`
+5. **闭环验证**：打开 Ark 侧栏发起一次只读问答，并在任意笔记划词留一条批注
+
 ---
 
-## 核心能力
+## 机制与核心能力
+
+<p align="center">
+  <img src="./assets/readme/architecture.svg" width="100%" alt="Ark 单进程双协议架构：Obsidian、Claude Code、Codex、DSH、AstrBot QQ 通过 ark serve 共享同一本地 Markdown Vault">
+</p>
 
 | 能力 | 解决什么问题 | 核心机制 |
 |---|---|---|
@@ -59,8 +95,8 @@ Markdown 唯一真源 · 单操作 Git 快照撤销 · 划词批注共笔 · 后
 
 | 文档 | 内容说明 |
 |---|---|
+| [Agent 自动安装协议](INSTALL-FOR-AGENT.md) | 面向 Claude Code / Cursor / Codex / DSH 的机器可执行安装 SOP（推荐） |
 | [人类安装指南](Publish_docs/install-human.md) | 5 步安装主路径、可选配置与高频排错 FAQ |
-| [Agent 自动安装协议](INSTALL-FOR-AGENT.md) | 面向 Claude Code / Cursor / Codex / DSH 的机器可执行安装 SOP |
 | [功能使用指南](Publish_docs/usage.md) | 对话、划词批注共笔、词级 Diff 撤销、知识园丁、采集与任务、隐私阀门 |
 | [架构与安全设计](Publish_docs/architecture.md) | 单进程双协议边界、Markdown 真源、单快照、记忆隔离与确认机制 |
 | [配置参考](Publish_docs/configuration.md) | `ark.toml`、`.env`、`mcp.json`、Ark 插件与采集扩展完整配置项 |

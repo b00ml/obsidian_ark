@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="340" viewBox="0 0 1200 340"
+     role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">Ark — Local-First Obsidian AI Knowledge Workbench</title>
+  <desc id="hero-desc">Ark hero banner: local-first Obsidian AI knowledge workbench and multi-host personal brain with Markdown as single source of truth, single-op Git snapshot undo, and inline annotation co-editing.</desc>
+
+  <!-- Safe self-contained surface for both GitHub light & dark themes -->
+  <rect x="1" y="1" width="1198" height="338" rx="20" fill="#ffffff" stroke="#e2e2e2" stroke-width="1.5"/>
+
+  <!-- Subtle left accent bar -->
+  <rect x="1" y="40" width="4" height="260" rx="2" fill="#4f8a8b"/>
+
+  <!-- Left: Project Identity & Value -->
+  <g id="identity-block" transform="translate(56, 48)">
+    <!-- Brand Mark [A] + Category -->
+    <rect x="0" y="0" width="36" height="36" rx="8" fill="#4f8a8b"/>
+    <text x="18" y="25" text-anchor="middle"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="22" font-weight="700" fill="#ffffff">A</text>
+    <text x="50" y="24"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="16" font-weight="600" letter-spacing="0.8" fill="#4f8a8b">LOCAL-FIRST PKM · OBSIDIAN + MCP</text>
+
+    <!-- Project Name + Version -->
+    <text x="0" y="106"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="64" font-weight="800" letter-spacing="-1" fill="#222222">Ark</text>
+    <rect x="132" y="68" width="84" height="32" rx="16" fill="#f7f7f7" stroke="#e2e2e2" stroke-width="1.2"/>
+    <text x="174" y="89" text-anchor="middle"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="16" font-weight="600" fill="#666666">v0.1.0</text>
+
+    <!-- Concrete Value Proposition -->
+    <text x="0" y="152"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="24" font-weight="600" fill="#222222">本地优先的 Obsidian AI 知识工作台与多宿主个人大脑</text>
+    <text x="0" y="186"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="20" font-weight="400" fill="#666666">Markdown 唯一真源 · 单操作 Git 快照撤销 · 划词批注共笔</text>
+
+    <!-- 4-stage loop cue -->
+    <g transform="translate(0, 224)">
+      <rect x="0" y="0" width="96" height="34" rx="8" fill="#f7f7f7" stroke="#e2e2e2" stroke-width="1"/>
+      <text x="48" y="23" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="18" font-weight="600" fill="#222222">01 收集</text>
+
+      <path d="M 104 17 L 122 17" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round"/>
+      <path d="M 117 12 L 123 17 L 117 22" fill="none" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <rect x="130" y="0" width="96" height="34" rx="8" fill="#f7f7f7" stroke="#e2e2e2" stroke-width="1"/>
+      <text x="178" y="23" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="18" font-weight="600" fill="#222222">02 整理</text>
+
+      <path d="M 234 17 L 252 17" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round"/>
+      <path d="M 247 12 L 253 17 L 247 22" fill="none" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <rect x="260" y="0" width="96" height="34" rx="8" fill="#f7f7f7" stroke="#e2e2e2" stroke-width="1"/>
+      <text x="308" y="23" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="18" font-weight="600" fill="#222222">03 共笔</text>
+
+      <path d="M 364 17 L 382 17" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round"/>
+      <path d="M 377 12 L 383 17 L 377 22" fill="none" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <rect x="390" y="0" width="96" height="34" rx="8" fill="#4f8a8b"/>
+      <text x="438" y="23" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="18" font-weight="600" fill="#ffffff">04 复用</text>
+    </g>
+  </g>
+
+  <!-- Right: Native Single-Process Architecture Proof -->
+  <g id="native-proof" transform="translate(696, 40)">
+    <rect x="0" y="0" width="448" height="260" rx="12" fill="#f7f7f7" stroke="#e2e2e2" stroke-width="1.2"/>
+
+    <!-- Top Row: Multi-Host -->
+    <text x="24" y="34"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="16" font-weight="600" fill="#666666">MULTI-HOST CLIENTS</text>
+    <g transform="translate(24, 48)">
+      <rect x="0" y="0" width="124" height="36" rx="8" fill="#ffffff" stroke="#e2e2e2" stroke-width="1.2"/>
+      <text x="62" y="24" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+            font-size="18" font-weight="600" fill="#222222">Obsidian</text>
+
+      <rect x="136" y="0" width="142" height="36" rx="8" fill="#ffffff" stroke="#e2e2e2" stroke-width="1.2"/>
+      <text x="207" y="24" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+            font-size="18" font-weight="600" fill="#222222">Claude / Codex</text>
+
+      <rect x="290" y="0" width="110" height="36" rx="8" fill="#ffffff" stroke="#e2e2e2" stroke-width="1.2"/>
+      <text x="345" y="24" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+            font-size="18" font-weight="600" fill="#222222">DSH / QQ</text>
+    </g>
+
+    <!-- Connector down -->
+    <path d="M 224 88 L 224 108" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round"/>
+    <path d="M 218 103 L 224 110 L 230 103" fill="none" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Middle: ark serve -->
+    <g transform="translate(24, 114)">
+      <rect x="0" y="0" width="400" height="52" rx="8" fill="#4f8a8b"/>
+      <text x="20" y="33"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="20" font-weight="700" fill="#ffffff">ark serve</text>
+      <text x="380" y="32" text-anchor="end"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="18" font-weight="500" fill="#e6f2f2">/v1/* HTTP + /mcp</text>
+    </g>
+
+    <!-- Connector down -->
+    <path d="M 224 170 L 224 190" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round"/>
+    <path d="M 218 185 L 224 192 L 230 185" fill="none" stroke="#4f8a8b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Bottom: Vault Truth Source -->
+    <g transform="translate(24, 196)">
+      <rect x="0" y="0" width="400" height="44" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+      <text x="200" y="28" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="18" font-weight="600" fill="#222222">Vault .md 真源 · Git 快照撤销 · 隐私隔离</text>
+    </g>
+  </g>
+</svg>
