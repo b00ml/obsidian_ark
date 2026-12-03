@@ -66,6 +66,7 @@ export function enqueueServeLifecycle<T>(task: () => Promise<T>): Promise<T> {
 const arkDir = (vaultPath: string) => join(vaultPath, '.ark');
 const pidFilePath = (vaultPath: string) => join(arkDir(vaultPath), 'serve.pid');
 const identityFilePath = (vaultPath: string) => join(arkDir(vaultPath), 'serve.identity.json');
+const coreLockPath = (vaultPath: string) => join(arkDir(vaultPath), 'core.lock');
 const logFilePath = (vaultPath: string) => join(arkDir(vaultPath), 'serve.log');
 
 function portOf(serverUrl: string): number {
@@ -90,6 +91,21 @@ function readPid(vaultPath: string): number | null {
   } catch {
     return null;
   }
+}
+
+function readCoreLockPid(vaultPath: string): number | null {
+  const path = coreLockPath(vaultPath);
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf-8')) as { pid?: unknown };
+    return typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function isArkServeCommand(commandLine: string): boolean {
+  return /(ark_core|\bark(?:\.exe)?)\b.*\bserve\b/i.test(commandLine);
 }
 
 function readIdentity(vaultPath: string): ServeIdentity | null {
@@ -142,7 +158,13 @@ interface LiveProcess {
 function queryProcess(pid: number): Promise<LiveProcess | null> {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') {
-      resolve(null);
+      execFile('ps', ['-p', String(pid), '-o', 'command='], { timeout: 5_000, encoding: 'utf-8' }, (error, stdout) => {
+        if (error || !stdout || !String(stdout).trim()) {
+          resolve(null);
+          return;
+        }
+        resolve({ exe: '', commandLine: String(stdout).trim() });
+      });
       return;
     }
     const script =
@@ -213,14 +235,16 @@ function killTree(pid: number): Promise<void> {
   });
 }
 
-/** Check if a serve process is running (by pidfile or by this plugin's child). */
+/** Check if a serve process is running (by pidfile, this plugin's child, or core.lock). */
 export function isServeRunning(vaultPath: string): boolean {
   if (child !== null && child.exitCode === null) return true;
   const pid = readPid(vaultPath);
-  if (pid === null) return false;
-  if (alive(pid)) return true;
-  forgetIdentity(vaultPath); // stale record: the holder is gone
-  return false;
+  if (pid !== null) {
+    if (alive(pid)) return true;
+    forgetIdentity(vaultPath); // stale record: the holder is gone
+  }
+  const lockPid = readCoreLockPid(vaultPath);
+  return lockPid !== null && alive(lockPid);
 }
 
 /** The last lines of `.ark/serve.log`, for reporting why a start failed. */
@@ -468,7 +492,31 @@ export function stopServe(vaultPath: string): Promise<StopOutcome> {
   return enqueueServeLifecycle(async () => {
     const identity = readIdentity(vaultPath);
     const pid = readPid(vaultPath) ?? identity?.pid ?? null;
-    if (pid === null) return { status: 'not-running' };
+
+    if (pid === null) {
+      // Fallback for CLI / Agent / autostart-launched `ark serve`: read `.ark/core.lock`
+      // and verify the live process command line before terminating.
+      const lockPid = readCoreLockPid(vaultPath);
+      if (lockPid === null || !alive(lockPid)) return { status: 'not-running' };
+      const live = await queryProcess(lockPid);
+      if (live === null) {
+        return {
+          status: 'refused',
+          reason: 'identity-unverified',
+          detail: `无法读取 pid=${lockPid} 的命令行，不能确认它是 ark serve，没有终止任何进程。`,
+        };
+      }
+      if (!isArkServeCommand(live.commandLine)) {
+        return {
+          status: 'refused',
+          reason: 'identity-mismatch',
+          detail: `pid=${lockPid} 的命令行是「${live.commandLine || '(不可读)'}」，与 ark serve 不符，没有终止任何进程。`,
+        };
+      }
+      await killTree(lockPid);
+      return { status: 'stopped', pid: lockPid };
+    }
+
     if (!alive(pid)) {
       forgetIdentity(vaultPath);
       return { status: 'not-running' };
@@ -495,7 +543,7 @@ export function stopServe(vaultPath: string): Promise<StopOutcome> {
         };
       }
       const exeOk = !identity.exe || live.exe.toLowerCase() === identity.exe.toLowerCase();
-      const isArkServe = live.commandLine.includes('ark_core') && live.commandLine.includes('serve');
+      const isArkServe = isArkServeCommand(live.commandLine);
       if (!exeOk || !isArkServe) {
         return {
           status: 'refused',

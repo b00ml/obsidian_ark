@@ -65,6 +65,20 @@ describe('stopServe identity checks', () => {
     if (outcome.status === 'refused') expect(outcome.reason).toBe('identity-mismatch');
     expect(existsSync(join(arkDir, 'serve.pid'))).toBe(true);
   });
+
+  it('ignores a stale core.lock without deleting it', async () => {
+    writeFileSync(join(arkDir, 'core.lock'), JSON.stringify({ pid: 999999, port: 8650 }), 'utf-8');
+    expect(await stopServe(vault)).toEqual({ status: 'not-running' });
+    expect(existsSync(join(arkDir, 'core.lock'))).toBe(true);
+  });
+
+  it('refuses a live core.lock pid whose command line is not ark serve', async () => {
+    writeFileSync(join(arkDir, 'core.lock'), JSON.stringify({ pid: process.pid, port: 8650 }), 'utf-8');
+    const outcome = await stopServe(vault);
+    expect(outcome.status).toBe('refused');
+    if (outcome.status === 'refused') expect(outcome.reason).toBe('identity-mismatch');
+    expect(existsSync(join(arkDir, 'core.lock'))).toBe(true);
+  });
 });
 
 describe('isServeRunning', () => {
