@@ -72,6 +72,8 @@ jobs:
 
   obsidian:
     runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Shanghai
     defaults:
       run:
         working-directory: packages/ark-obsidian
