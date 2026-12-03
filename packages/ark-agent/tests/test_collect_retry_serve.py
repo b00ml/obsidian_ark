@@ -400,7 +400,7 @@ def test_a_retry_onto_an_existing_summary_note_refuses_before_writing_anything(s
     existing = "pre-existing note content, not collect's"
     server = start_collect(start_serve, fake_model, upstream, files={NOTE_PATH: existing})
     with httpx.Client(base_url=server.base, headers=server.headers, timeout=60) as http:
-        failed = http.post(ENTRIES, json={"url": SHORT_LINK}).json()["entry"]
+        failed = http.post(ENTRIES, json={"url": SHORT_LINK, "title": "Python tips"}).json()["entry"]
         entry_id = failed["id"]
         assert failed["status"] == "failed"
         calls_before = len(fake_model.requests)
