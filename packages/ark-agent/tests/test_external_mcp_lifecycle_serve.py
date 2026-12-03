@@ -19,6 +19,7 @@ reap its children), so the whole file keeps the genuine `ark serve` child proces
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -166,6 +167,12 @@ def system_prompt(fake_model) -> str:
 
 
 def alive(pid: int) -> bool:
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
     out = subprocess.run(
         ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,

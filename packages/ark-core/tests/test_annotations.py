@@ -449,8 +449,11 @@ def test_migrating_to_the_same_path_is_refused(tmp_path):
 
 
 def test_editing_a_remark_changes_its_words_and_intent_in_place(tmp_path):
+    import time
+
     vault = _committed_vault(tmp_path)
     created = _one_annotation(vault)
+    time.sleep(0.005)
 
     updated = annotations.update(
         vault, NOTE_PATH, created["id"], comment="改成更短的一句。", tag="rewrite"
